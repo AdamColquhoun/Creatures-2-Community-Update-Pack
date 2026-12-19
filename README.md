@@ -69,3 +69,12 @@ Builds all 15 executables with clang (Microsoft ABI) and lld; MinGW GCC compiles
 The resources are copied at build time from your own copy of the game (`C2_ORIGINAL_DIR`), so no game data is in this
 repository apart from the title image above (from the game's `Title.bmp`), and running the executables needs a legal copy of Creatures 2. See [docs/BUILD.md](docs/BUILD.md), which
 also lists every change made so that the code links.
+
+## Licence and rights
+
+This is an unofficial, non-commercial preservation project, not affiliated with or endorsed by the owners of
+Creatures 2. Creatures, Creatures 2 and their characters, artwork and design belong to their respective rights holders.
+
+The [MIT licence](LICENSE) covers only this project's own work: the reconstruction, comments, documentation and build
+tools. It grants no rights in Creatures 2 itself. The title image is the game's own artwork. If you hold rights in
+Creatures 2 and object to this project, please open an issue and it will be taken down.

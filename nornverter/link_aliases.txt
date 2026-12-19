@@ -1,0 +1,9 @@
+# NornVerter.exe: names the reconstructed code uses for code that the source defines under another name. Each pair is
+# at the same address in the original (docs/link-gaps.md). CMakeLists.txt passes the options to lld-link, without
+# these comment lines.
+# 0x0040b070 (`ret 4`, shared by the empty Serialize overrides)
+/alternatename:?Serialize@CBacterium@@UAEXAAVCArchive@@@Z=?Serialize@SimpleObject@@UAEXAAVCArchive@@@Z
+/alternatename:?Serialize@MapData@@UAEXAAVCArchive@@@Z=?Serialize@SimpleObject@@UAEXAAVCArchive@@@Z
+# 0x0040b990 (`ret`, shared by the empty functions without arguments)
+/alternatename:?Register@Entity@@QAEXXZ=?Kill@Lift@@UAEXXZ
+/alternatename:?Unregister@Entity@@QAEXXZ=?Kill@Lift@@UAEXXZ

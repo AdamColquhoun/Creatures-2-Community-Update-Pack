@@ -1,0 +1,87 @@
+# Creatures2.exe: names the reconstructed code uses for code or data that the source defines under another name.
+# Each pair is at the same address in the original (docs/link-gaps.md). CMakeLists.txt passes the options to
+# lld-link, without these comment lines.
+# 0x00409d10
+/alternatename:?Format@MacroTargetBody@@QAEHPADHH@Z=?DumpCells@CBrain@@QAEHPADHH@Z
+# 0x0041a030 (empty, as CEyeView::OnPaletteChanged, which the original folds with it)
+/alternatename:?OnPaletteChanged@ViewCamera@@QAEXPAVCWnd@@@Z=?OnPaletteChanged@CEyeView@@QAEXPAVCWnd@@@Z
+# 0x0041e1e0
+/alternatename:?Remove@ObjectList@@QAEXPAVObject@@H@Z=?RemoveEvent@CEventStatusBar@@QAEXPAVObject@@H@Z
+# 0x0041e9c0
+/alternatename:?Retarget@EyeView@@QAEXXZ=?Retarget@CEyeView@@QAEXXZ
+# 0x0041ec10
+/alternatename:?SavePosition@EyeView@@QAEXXZ=?SavePosition@CEyeView@@QAEXXZ
+# 0x0041ec80
+/alternatename:?OnQueryNewPalette@ViewCamera@@QAEHXZ=?OnQueryNewPalette@CEyeView@@QAEHXZ
+# 0x0041f8c0
+/alternatename:?InitialiseKit@@YAXXZ=?OnNcPaint@CFlatToolBar@@QAEXXZ
+# 0x00420840
+/alternatename:?ProcessKeyboardInput@@YAXXZ=?HandleTypedKey@@YAXXZ
+# 0x00420ff0
+/alternatename:?NewMoniker@@YAKKKKKKK@Z=?Breed@CGenome@@SAKKKIIII@Z
+# 0x004217f0
+/alternatename:?ReadRange@CGeneReader@@QAEIHH@Z=?ReadRange@CGenome@@QAEIHH@Z
+# 0x0042e3a0
+/alternatename:?CanOpenKit@MainFrame@@QAEHH@Z=?CanOpenKit@CMainFrame@@QAEHH@Z
+# 0x0042e870
+/alternatename:?UpdateCreatureMenu@@YAXXZ=?UpdateCreatureMenu@CMainFrame@@QAEHXZ
+# 0x0042eef0
+/alternatename:?UpdateTitle@MainFrame@@QAEXXZ=?UpdateTitle@CMainFrame@@QAEXXZ
+# 0x00439800
+/alternatename:?FindByHandle@@YAPAXI@Z=?FindByHandle@Object@@SAPAV1@K@Z
+# 0x00439be0
+/alternatename:?Handle18@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle1c@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle20@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle24@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle28@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle2c@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle30@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle34@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle38@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x00439be0
+/alternatename:?Handle3c@Object@@UAEXPAX@Z=?Handle14@Object@@UAEXPAX@Z
+# 0x0044eb40
+/alternatename:?UpdateCreatureBar@MainFrame@@QAEXXZ=?UpdateCreaturePane@@YAXXZ
+# 0x004519c0
+/alternatename:?GetPointerPosition@MainView@@QAEXPAH0@Z=?GetPointerPosition@SFCView@@QAEXPAH0@Z
+# 0x00451a20
+/alternatename:?OnPaletteChanged@MainView@@QAEXPAVCWnd@@@Z=?OnPaletteChanged@SFCView@@QAEXPAVCWnd@@@Z
+# 0x00451a40
+/alternatename:?OnQueryNewPalette@MainView@@QAEHXZ=?OnQueryNewPalette@SFCView@@QAEHXZ
+# 0x00451f10
+/alternatename:?GetScrollVelocity@MainView@@QAE?AVCPoint@@XZ=?GetScrollVelocity@SFCView@@QAE?AVCPoint@@XZ
+# 0x00452540
+/alternatename:?SetRedrawMode@MainView@@QAEXH@Z=?SetRedrawMode@SFCView@@QAEXH@Z
+# 0x004527d0
+/alternatename:?Redraw@MainView@@QAEXXZ=?Redraw@SFCView@@QAEXXZ
+# 0x004529a0
+/alternatename:?GetToolTip@MainView@@QAEHPAD@Z=?GetToolTip@SFCView@@QAEHPAD@Z
+# 0x00455530
+/alternatename:?GetCarryPoint@Object@@QAEXPAH00@Z=?GetCarryPoint@Skeleton@@QAEXPAH00@Z
+# 0x004582d0
+/alternatename:?CheckCrashDetector@@YIXPAE@Z=?ArmCrashDetector@SFCApp@@QAEXXZ
+# 0x004598f0
+/alternatename:?OpenGalleryFile@@YAPAVCFile@@H@Z=?OpenGalleryFile@@YAPAVCFile@@K@Z
+# 0x0045a950
+/alternatename:?FreeImageMemory@@YAXXZ=?FreeImageMemory@@YIXXZ
+# 0x004641a8
+/alternatename:?g_rtcMainFrame@@3UCRuntimeClass@@B=?classCMainFrame@CMainFrame@@2UCRuntimeClass@@B
+# 0x00466678
+/alternatename:?g_rtcSFCView@@3UCRuntimeClass@@B=?classSFCView@SFCView@@2UCRuntimeClass@@B
+# 0x004738f8
+/alternatename:?g_rtcSFCDoc@@3UCRuntimeClass@@B=?classSFCDoc@SFCDoc@@2UCRuntimeClass@@B
+# 0x0048050c
+/alternatename:?g_defaultEntityField14@@3HA=?g_worldHeight@@3HA
+# 0x004805a4
+/alternatename:?g_defaultEntityField10@@3HA=?g_worldWidth@@3HA
+# 0x00481e1c
+/alternatename:?g_mainView@@3PAVMainView@@A=?g_mainView@@3PAUMainView@@A

@@ -1,0 +1,22 @@
+// Hatchery.exe connection to the running Creatures 2 game: an MFC COleDispatchDriver for the game's automation server
+// "SFC2.OLE", used to send CAOS macros (e.g. "dde: putv paus") and read back their text replies. Members are in
+// game_link.cpp. Embedded at +0x44 of the Hatchery main window; constructed and destroyed inline there.
+#pragma once
+#include "mfc_min.h"
+#include "layout_check.h"
+
+// A live link to the game for sending CAOS macros.
+class GameLink : public COleDispatchDriver {
+public:
+    BSTR buffer;  // +0x08 0x2000-byte BSTR allocated by Connect, freed by Disconnect
+
+    BOOL Macro(short type, LPCSTR macro, BSTR* reply);  // automation method, DISPID 10
+    BOOL Connect();
+    void Disconnect();
+    LPCSTR SendMacro(LPCSTR macro);
+    LPCSTR SendMacroOnce(LPCSTR macro);
+};
+VALIDATE_SIZE(GameLink, 0xc);
+VALIDATE_OFFSET(GameLink, m_lpDispatch, 0x0);
+VALIDATE_OFFSET(GameLink, m_bAutoRelease, 0x4);
+VALIDATE_OFFSET(GameLink, buffer, 0x8);

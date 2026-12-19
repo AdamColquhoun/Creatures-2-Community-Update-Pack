@@ -1,0 +1,17 @@
+# Imports the shim headers do not carry an ordinal for, with the evidence. symbol <TAB> dll:ordinal or dll:export
+# MFC42.DLL
+?GetMessageMap@CCmdTarget@@UBEPBUAFX_MSGMAP@@XZ	mfc42:3353	MFC42.DLL's CCmdTarget vtable (set by the constructor, ordinal 290) slot +0x30 is export 3353
+??_U@YAPAXI@Z	mfc42:823	MSVC 5 has no operator new[]: new T[n] calls operator new, MFC42 #823 (Creatures2.exe Macro::Serialize 0x4222b5)
+??_V@YAXPAX@Z	mfc42:825	delete[] is operator delete, MFC42 #825
+??3@YAXPAXI@Z	mfc42:825	sized delete: the size is an extra caller-cleaned argument, so plain operator delete works
+??_V@YAXPAXI@Z	mfc42:825	sized delete[], as above
+?AfxGetModuleState@@YGPAVAFX_MODULE_STATE@@XZ	mfc42:1168	the originals' AfxInitialize (Launcher.exe 0x00407ab0) calls 0x004075ea: jmp [MFC42 #1168]
+?AfxWinMain@@YGHPAUHINSTANCE__@@0PADH@Z	mfc42:1576	the original's WinMain (Launcher.exe 0x00407a98) calls 0x00407af0: jmp [MFC42 #1576]
+# MSVCRT.DLL: names MinGW's headers give the 32-bit time_t functions
+__time32	msvcrt:time	XP's time_t is 32-bit
+__ctime32	msvcrt:ctime
+__findfirst32	msvcrt:_findfirst
+__findnext32	msvcrt:_findnext
+__fstat32	msvcrt:_fstat
+__CxxThrowException@8	msvcrt:_CxxThrowException	stdcall in the code, exported undecorated
+_hypot	msvcrt:_hypot	the code calls hypot; XP's msvcrt exports it only as _hypot

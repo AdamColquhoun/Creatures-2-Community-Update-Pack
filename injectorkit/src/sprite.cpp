@@ -1,0 +1,225 @@
+// InjectorKit.exe S16 sprite image (the same library as in the other kits).
+// One image of a Creatures .s16 file: 16-bit pixels (RGB565 or RGB555), an optional
+// transparency mask, and blitters into a 24-bit DIB section.
+// Class declaration: src/sprite.h (Dib: src/dib.h).
+#include <windows.h>
+#include <stdlib.h>
+#include <string.h>
+#include "sprite.h"
+#include "kit.h"
+#include "mfc_min.h"
+
+// RE_CLASS(Sprite)
+// RE_HOOK(~Sprite, 0x004099b0)
+// RE_HOOK(Create, 0x004099f0)
+// (not paired in InjectorKit.exe: Load, OwnerKit.exe 0x0040b240)
+// (not paired in InjectorKit.exe: IsOpaque, Hatchery.exe 0x00405510)
+// RE_HOOK(BuildMask, 0x00409ad0)
+// RE_HOOK(InitColourTables, 0x00409ba0)
+// RE_HOOK(ClipToDib, 0x00409c10)
+// RE_HOOK(DrawOpaque, 0x0040a030)
+// RE_HOOK(DrawBlended, 0x00409cb0)  // from BreedersKit.exe
+// (not paired in InjectorKit.exe: Draw, BreedersKit.exe 0x0040c250)
+
+// Dib::format of a 24-bit BGR surface (src/dib.cpp); the only format the converting blitters handle.
+enum { DIB_FORMAT_RGB24 = 6 };
+
+// colour-expansion tables, built once by InitColourTables (one address each: a comment binds only the next line)
+static BYTE g_expand6To8[64]; // 0x00412880 i * 255 / 63
+static BYTE g_expand5To8[32]; // 0x004128c0 i * 255 / 31
+static BOOL g_colourTablesReady; // 0x004128e0
+
+// Frees the pixels and the mask.
+// 0x004099b0
+Sprite::~Sprite()
+{
+    delete[] pixels;
+    pixels = NULL;
+    delete[] mask;
+    mask = NULL;
+}
+
+// Makes the sprite from raw 16-bit pixels; throws CKitException when out of memory.
+// 0x004099f0
+// Copies srcPixels (if any) and builds the mask with the first pixel as the transparent colour.
+void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
+{
+    UINT count = srcWidth * srcHeight;
+    char text[1024];
+    try {
+        mask = NULL;
+        pixels = new WORD[count];
+        height = srcHeight;
+        rgb565 = srcRgb565;
+        width = srcWidth;
+        if (srcPixels != NULL)
+            memcpy(pixels, srcPixels, count * sizeof(WORD));
+        if (buildMask)
+            BuildMask(pixels[0]);
+    }
+    catch (CMemoryException* e) {
+        e->Delete();
+        throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+    }
+}
+
+// .s16 file layout (src/sprite_file.cpp): DWORD flags (bit 0: RGB565), WORD count, then count entries of
+// { DWORD offset; WORD width; WORD height; }.
+static const LONG S16_ENTRY_SIZE = 8;  // sizeof(S16Entry) in src/sprite_file.cpp
+static const DWORD S16_FLAG_RGB565 = 1;
+
+// Builds the transparency mask.
+// 0x00409ad0
+// Mask byte 0 where the pixel is `transparent`, 0xff elsewhere.
+void Sprite::BuildMask(WORD transparent)
+{
+    char text[1024];
+    try {
+        delete[] mask;
+        mask = NULL;
+        UINT count = width * height;
+        mask = new BYTE[count];
+        for (UINT i = 0; i < count; i++)
+            mask[i] = (pixels[i] == transparent) ? 0 : 0xff;
+    }
+    catch (CMemoryException* e) {
+        e->Delete();
+        throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+    }
+}
+
+// Fills the 5- and 6-bit to 8-bit colour lookup tables the first time it is called.
+// 0x00409ba0
+void Sprite::InitColourTables()
+{
+    if (!g_colourTablesReady) {
+        for (int i = 0; i < 32; i++)
+            g_expand5To8[i] = (BYTE)(i * 255 / 31);
+        for (int i = 0; i < 64; i++)
+            g_expand6To8[i] = (BYTE)(i * 255 / 63);
+        g_colourTablesReady = TRUE;
+    }
+}
+
+// Clips a block to a DIB's edges.
+// 0x00409c10
+// Clips a w x h block drawn at (x, y) to the DIB, moving srcX / srcY along;
+// w / h become 0 when nothing is left.
+void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int* srcY, int* w, int* h)
+{
+    if (*x < 0) {
+        *srcX -= *x;
+        *w += *x;
+        *x = 0;
+    }
+    int dibWidth = dib->info->bmiHeader.biWidth;
+    if (*x + *w > dibWidth)
+        *w = dibWidth - *x;
+    if (*w < 0)
+        *w = 0;
+
+    if (*y < 0) {
+        *srcY -= *y;
+        *h += *y;
+        *y = 0;
+    }
+    int dibHeight = abs(dib->info->bmiHeader.biHeight);
+    if (*y + *h > dibHeight)
+        *h = dibHeight - *y;
+    if (*h < 0)
+        *h = 0;
+}
+
+// Draws the sprite semi-transparently (the Agents page greys out agents that are not available this way).
+// 0x00409cb0
+// Alpha-blends the opaque pixels into a 24-bit DIB (alpha 255 = sprite only).
+void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
+{
+    int w = width;
+    int h = height;
+    BYTE invAlpha = 255 - alpha;  // LOGIC NOTE: the blend divides by 256 (>> 8), so even alpha 255 darkens slightly
+    int srcX = 0;
+    int srcY = 0;
+    ClipToDib(dib, &x, &y, &srcX, &srcY, &w, &h);
+    if (w <= 0 || h <= 0 || dib->format != DIB_FORMAT_RGB24)
+        return;
+
+    if (!g_colourTablesReady)
+        InitColourTables();
+
+    const WORD* srcRow = pixels + srcY * width + srcX;
+    const BYTE* maskRow = mask + srcY * width + srcX;
+    if (rgb565 == TRUE) {
+        for (int row = 0; row < h; row++, srcRow += width, maskRow += width) {
+            BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
+            for (int col = 0; col < w; col++, d += 3) {
+                if (maskRow[col] != 0) {
+                    WORD p = srcRow[col];
+                    d[0] = (BYTE)((g_expand5To8[p & 0x1f] * alpha + d[0] * invAlpha) >> 8);
+                    d[1] = (BYTE)((g_expand6To8[(p >> 5) & 0x3f] * alpha + d[1] * invAlpha) >> 8);
+                    d[2] = (BYTE)((g_expand5To8[p >> 11] * alpha + d[2] * invAlpha) >> 8);
+                }
+            }
+        }
+    } else {
+        for (int row = 0; row < h; row++, srcRow += width, maskRow += width) {
+            BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
+            for (int col = 0; col < w; col++, d += 3) {
+                if (maskRow[col] != 0) {
+                    WORD p = srcRow[col];
+                    d[0] = (BYTE)((g_expand5To8[p & 0x1f] * alpha + d[0] * invAlpha) >> 8);
+                    d[1] = (BYTE)((g_expand5To8[(p >> 5) & 0x1f] * alpha + d[1] * invAlpha) >> 8);
+                    d[2] = (BYTE)((g_expand5To8[(p >> 10) & 0x1f] * alpha + d[2] * invAlpha) >> 8);
+                }
+            }
+        }
+    }
+}
+
+// Draws the sprite with no transparency.
+// 0x0040a030
+// Draws every pixel. A 24-bit DIB gets the pixels expanded to BGR, any other
+// format gets the raw 16-bit pixels copied.
+void Sprite::DrawOpaque(const Dib* dib, int x, int y)
+{
+    int w = width;
+    int h = height;
+    int srcX = 0;
+    int srcY = 0;
+    ClipToDib(dib, &x, &y, &srcX, &srcY, &w, &h);
+    if (w <= 0 || h <= 0)
+        return;
+
+    const WORD* srcRow = pixels + srcY * width + srcX;
+    if (dib->format == DIB_FORMAT_RGB24) {
+        if (!g_colourTablesReady)
+            InitColourTables();
+
+        if (rgb565 == TRUE) {
+            for (int row = 0; row < h; row++, srcRow += width) {
+                BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
+                for (int col = 0; col < w; col++, d += 3) {
+                    WORD p = srcRow[col];
+                    d[0] = g_expand5To8[p & 0x1f];
+                    d[1] = g_expand6To8[(p >> 5) & 0x3f];
+                    d[2] = g_expand5To8[p >> 11];
+                }
+            }
+        } else {
+            for (int row = 0; row < h; row++, srcRow += width) {
+                BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
+                for (int col = 0; col < w; col++, d += 3) {
+                    WORD p = srcRow[col];
+                    d[0] = g_expand5To8[p & 0x1f];
+                    d[1] = g_expand5To8[(p >> 5) & 0x1f];
+                    d[2] = g_expand5To8[(p >> 10) & 0x1f];
+                }
+            }
+        }
+    } else {
+        for (int row = 0; row < h; row++, srcRow += width) {
+            BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
+            memcpy(d, srcRow, w * sizeof(WORD));
+        }
+    }
+}

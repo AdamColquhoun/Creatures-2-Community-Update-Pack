@@ -1,0 +1,34 @@
+// Hatchery.exe S16 sprite image: one picture from a Creatures .s16 file. Members are in sprite.cpp.
+#pragma once
+#include <windows.h>
+#include "layout_check.h"
+#include "dib.h"
+
+// One 16-bit image with a transparency mask.
+class Sprite {
+public:
+    WORD* pixels;  // +0x00 width * height 16-bit pixels
+    BYTE* mask;    // +0x04 width * height bytes: 0 = transparent, 0xff = opaque
+    int width;     // +0x08
+    int height;    // +0x0c
+    BOOL rgb565;   // +0x10 S16 header flag bit 0: TRUE = RGB565, FALSE = RGB555
+
+    // No out-of-line constructor exists; 0x00406090 zeroes pixels/mask right after
+    // operator new(0x14), i.e. this inline constructor.
+    Sprite() : pixels(NULL), mask(NULL) {}
+    ~Sprite();
+    void Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask);
+    bool IsOpaque(int x, int y);
+    void BuildMask(WORD transparent);
+    static void InitColourTables();
+    static void __stdcall ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int* srcY, int* w, int* h);
+    void DrawBlended(const Dib* dib, int x, int y, BYTE alpha);
+    void DrawOpaque(const Dib* dib, int x, int y);
+    void Draw(const Dib* dib, int x, int y);
+};
+VALIDATE_SIZE(Sprite, 0x14);
+VALIDATE_OFFSET(Sprite, pixels, 0x0);
+VALIDATE_OFFSET(Sprite, mask, 0x4);
+VALIDATE_OFFSET(Sprite, width, 0x8);
+VALIDATE_OFFSET(Sprite, height, 0xc);
+VALIDATE_OFFSET(Sprite, rgb565, 0x10);

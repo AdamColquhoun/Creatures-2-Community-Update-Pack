@@ -1,0 +1,6 @@
+// Minimal <new> for the clang (MSVC ABI) build, which compiles without Microsoft's C++ standard library.
+// The reconstruction only needs placement new (used by MFC's collection templates).
+#pragma once
+#include <stddef.h>
+inline void* operator new(size_t, void* where) noexcept { return where; }
+inline void operator delete(void*, void*) noexcept {}

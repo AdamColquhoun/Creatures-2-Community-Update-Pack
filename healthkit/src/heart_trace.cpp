@@ -1,0 +1,94 @@
+// HealthKit.exe heartbeat trace (the same code as ScienceKit.exe's): the scrolling heartbeat line of the fitness page.
+// Declarations: src/heart_trace.h.
+#include <windows.h>
+#include "heart_trace.h"
+#include "dib.h"
+
+// RE_CLASS(HeartTrace)
+// RE_HOOK(HeartTrace, 0x004088e0)
+// RE_HOOK(~HeartTrace, 0x00408900)
+// RE_HOOK(SetSize, 0x00408910)
+// RE_HOOK(Draw, 0x00408960)
+// RE_HOOK(Step, 0x00408a30)
+
+static const int kBeatLength = 16;  // steps of one beat; after them the line stays flat
+static const int kIdlePhase = 100;  // m_phase of a new trace: no beat yet
+static const BYTE kBrightGreen = 0xff;
+static const BYTE kDimGreen = 0;
+
+// 0x00415470 (.data): the beat's shape, in half heights; a damped oscillation. Step reads entries 1..15 (it moves the
+// phase on before it reads), so the first entry is never used.
+static float s_beatShape[kBeatLength] = {1.0f, 0.0f, -1.0f, 0.0f, 0.5f, 0.0f, -0.5f, 0.0f,
+                                         0.25f, 0.0f, -0.25f, 0.0f, 0.125f, 0.0f, -0.125f, 0.0f};
+
+// An empty, flat trace; no beat yet.
+// 0x004088e0
+HeartTrace::HeartTrace()
+{
+    // m_width and m_height stay unset until SetSize
+    m_samples = NULL;
+    m_newest = 0;
+    m_phase = kIdlePhase;
+    m_dimGreen = kDimGreen;
+    m_brightGreen = kBrightGreen;
+}
+
+// Frees the samples.
+// 0x00408900
+HeartTrace::~HeartTrace()
+{
+    if (m_samples != NULL)
+        delete[] m_samples;
+}
+
+// Sets the trace's size and clears it to a flat line.
+// 0x00408910
+void HeartTrace::SetSize(int width, int height)
+{
+    m_width = width;
+    m_height = height;
+    // ORIGINAL BUG: a second call leaks the previous buffer and keeps m_newest, which may now be past the end
+    m_samples = new int[width];
+    for (int i = 0; i < m_width; i++)
+        m_samples[i] = 0;
+}
+
+// Draws the trace into a picture at (x, y).
+// 0x00408960: one column per sample, faded from m_brightGreen (newest) towards m_dimGreen (oldest). A sample that differs
+// from the one on its left is joined to it by a line; the others are single pixels.
+void HeartTrace::Draw(Dib* dib, int x, int y)
+{
+    for (int i = 0; i < m_width; i++)
+    {
+        int age = m_newest - i;
+        if (age < 0)
+            age += m_width;
+        BYTE green = (BYTE)(m_brightGreen - (m_brightGreen - m_dimGreen) * age / m_width);
+        int middle = m_height / 2;
+        if (i != 0 && m_samples[i - 1] != m_samples[i])
+        {
+            dib->DrawLine(x + i - 1, y + middle + m_samples[i - 1], x + i, y + middle + m_samples[i], RGB(0, green, 0));
+        }
+        else
+        {
+            // ORIGINAL QUIRK: written as a 24-bit BGR pixel whatever the Dib's format
+            BYTE* pixel = dib->origin + (y + middle + m_samples[i]) * dib->pitch + (x + i) * dib->bytesPerPixel;
+            pixel[0] = 0;
+            pixel[1] = green;
+            pixel[2] = 0;
+        }
+    }
+}
+
+// Moves the trace on one sample, following the beat's shape after a heartbeat.
+// 0x00408a30: scrolls the trace by one sample
+void HeartTrace::Step()
+{
+    m_phase++;
+    m_newest = (m_newest + 1) % m_width;
+    if (m_phase < kBeatLength)
+        m_samples[m_newest] = (int)(m_height / 2 * s_beatShape[m_phase]);
+    else
+        m_samples[m_newest] = 0;
+}
+

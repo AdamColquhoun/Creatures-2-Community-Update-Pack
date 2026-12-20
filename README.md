@@ -1,4 +1,4 @@
-# Creatures 2 (1998): reconstructed source code
+# Creatures 2 (1998): Reconstructed Source Code
 
 ![Creatures 2 title screen](docs/title.png)
 

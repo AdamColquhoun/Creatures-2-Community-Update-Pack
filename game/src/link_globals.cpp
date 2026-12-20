@@ -2,7 +2,7 @@
 //
 // ADDED FOR LINKING (not reconstructed code): each is declared, with its meaning, in the header named beside it;
 // the original addresses are in the comments. The starting values are the original's: the bytes at that address
-// in Creatures2.exe, or what its start-up code stores (g_invalidPoint, the stimulus templates). See docs/BUILD.md.
+// in Creatures2.exe, or what its start-up code stores (g_invalidPoint, the stimulus templates). See docs/BUILDING.md.
 #include <windows.h>
 #include "creature.h"
 #include "entity.h"

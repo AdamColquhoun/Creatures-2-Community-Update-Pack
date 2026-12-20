@@ -22,11 +22,11 @@ To link executables that run you also need your own copy of the game: the build 
 
 ```sh
 # Reference build: compiles and links; C2_ORIGINAL_DIR is the folder holding your Creatures2.exe and the kits
-cmake -S . -B build-clang -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-clang-msvc-i686.cmake -DC2_ORIGINAL_DIR=/path/to/Creatures2
+cmake -S . -B build-clang -DCMAKE_TOOLCHAIN_FILE=toolchain/clang-msvc-i686.cmake -DC2_ORIGINAL_DIR=/path/to/Creatures2
 cmake --build build-clang -j
 
 # GCC build (libraries only)
-cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw-i686.cmake
+cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=toolchain/mingw-i686.cmake
 cmake --build build-mingw -j
 
 # One executable only
@@ -57,7 +57,7 @@ the original code on Windows XP. The flags in `CMakeLists.txt` are the ones used
 | `-include windows.h` | The sources assume the Win32 headers are already included. |
 | `-mstack-probe-size=65536` (Emergency only) | `Emergency.exe` has no stack-probe helper (`_chkstk`). |
 
-The helper headers are in `cmake/msvc-shim/`. Only MinGW's Win32 headers are used; no MinGW library is.
+The helper headers are in `toolchain/msvc-shim/`. Only MinGW's Win32 headers are used; no MinGW library is.
 
 **GCC build (MinGW-w64).** It uses a different C++ ABI, so its output cannot call `MFC42.DLL` and cannot be linked
 into executables. It is there as a second compiler: it catches non-portable code, and its warnings (especially `-Wmaybe-uninitialized`)
@@ -90,11 +90,11 @@ The reference build links each executable from its library, with these parts (`C
 1. **Import libraries.** MFC42.DLL exports by number only. `mfc_ordinals.py` reads the `// ordinal N` comments in the
    program's MFC headers and pairs each with the exact name clang gives the declaration; `make_implibs.py` writes
    `mfc42.lib`, and `msvcrt.lib` and `msvcirt.lib` from the export lists, with `llvm-dlltool`.
-2. **Start-up code**, `cmake/runtime/c2_crt0.cpp`. New code, not reconstructed: Visual C++'s start-up library was
+2. **Start-up code**, `toolchain/crt0/c2_crt0.cpp`. New code, not reconstructed: Visual C++'s start-up library was
    linked into every original, and it is Microsoft's. This replacement does the same steps in the same order, and
    supplies the few helpers the originals carried in their own image (see the file).
 3. **Resources**, copied by `extract_res.py` from the original executable in `C2_ORIGINAL_DIR`.
-4. **Names the code uses but does not define** ([link-gaps.md](link-gaps.md)): `<program>/link_aliases.txt` and
+4. **Names the code uses but does not define** ([link-gaps.md](link-gaps.md)): `<program>/link/link_aliases.txt` and
    `<program>/src/link_globals.cpp`, for Creatures2.exe and NornVerter.exe.
 5. `lld-link`, with the originals' image header: Windows 4.0 subsystem, loaded at 0x400000.
 
@@ -119,17 +119,17 @@ its vtables. A standalone link has to supply them itself, and that exposed thing
 is listed here. None changes what a reconstructed function does; the corrections bring data and declarations into line
 with the original executables.
 
-**New files** (not reconstructed code): `cmake/runtime/c2_crt0.cpp`, `tools/link/`, `creatures2/src/link_globals.cpp`,
-`nornverter/src/link_globals.cpp` (each global with its original address and starting value), and
-`creatures2/link_aliases.txt`, `nornverter/link_aliases.txt`.
+**New files** (not reconstructed code): `toolchain/crt0/c2_crt0.cpp`, `tools/link/`, `game/src/link_globals.cpp`,
+`kits/nornverter/src/link_globals.cpp` (each global with its original address and starting value), and
+`game/link/link_aliases.txt`, `kits/nornverter/link/link_aliases.txt`.
 
 **Definitions added to the source:**
-- The application objects `theApp`: `launcher/src/launcher_app.cpp` (0x0040c698) and `creatures2/src/sfc_app.cpp`
+- The application objects `theApp`: `kits/launcher/src/launcher_app.cpp` (0x0040c698) and `game/src/sfc_app.cpp`
   (0x00481290). The original builds them in compiler-generated initialisers.
 - NornVerter.exe's cursor sprite globals. NornVerter.exe has its own copy of the 15 (`g_cursorSaved` ..
   `g_cursorSourceRect`, 0x0041f5d8 to 0x0041f62f, 0x60a00 below Creatures2.exe's), reset by its start-up routine
   0x0040dc60 and released by its shutdown routine 0x0040dcd0. `sfc_view.h` declared them but nothing defined them;
-  `nornverter/src/cursor_globals.cpp` now does, as Creatures 2 does in `cursor_sprite.cpp`.
+  `kits/nornverter/src/cursor_globals.cpp` now does, as Creatures 2 does in `cursor_sprite.cpp`.
 - The cursor globals' starting values, in both programs: `g_cursorImage` and `g_cursorOverlay` -1, and
   `g_cursorSourceRect` 64 by 64, as the original start-up routines (Creatures2.exe 0x00445970) set them.
 - NornVerter.exe: the `CRoom` class record (`room.cpp`) and `Voice::~Voice` (`voice.cpp`), which the original's

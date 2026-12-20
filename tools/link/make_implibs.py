@@ -4,7 +4,7 @@
 MFC42.DLL exports by ordinal only: the ordinals come from the program's own MFC headers (mfc_ordinals.tsv, from
 mfc_ordinals.py) plus extra_imports.tsv. MSVCRT.DLL's names come from msvcrt_exports.txt, plus the aliases in
 extra_imports.tsv. Variables MFC exports are marked DATA: the code reaches them through the start-up code's
-import fix-ups (see cmake/runtime/c2_crt0.cpp).
+import fix-ups (see toolchain/crt0/c2_crt0.cpp).
 
 Usage: make_implibs.py <mfc_ordinals.tsv> <out dir>
 """

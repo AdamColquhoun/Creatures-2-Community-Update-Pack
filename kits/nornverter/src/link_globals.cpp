@@ -1,7 +1,7 @@
 // Definitions of the global variables NornVerter.exe's code shares between source files.
 //
 // ADDED FOR LINKING (not reconstructed code): each is declared, with its meaning, in the header named beside it;
-// the original addresses are in the comments, and the starting values are the original's. See docs/BUILD.md.
+// the original addresses are in the comments, and the starting values are the original's. See docs/BUILDING.md.
 #include <windows.h>
 #include "creature.h"
 #include "macro.h"

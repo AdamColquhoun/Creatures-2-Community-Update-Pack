@@ -1,4 +1,4 @@
-// Force-included into every translation unit by the clang (MSVC ABI) build; see docs/BUILD.md.
+// Force-included into every translation unit by the clang (MSVC ABI) build; see docs/BUILDING.md.
 //
 // MFC 4.2 declares CObject, CCmdTarget and CWnd with single inheritance, so a pointer to one of their member functions
 // (the handlers in a message map) is 4 bytes, as the original executables expect. The reconstruction typedefs

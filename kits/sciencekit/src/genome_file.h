@@ -1,7 +1,7 @@
 // ScienceKit.exe genome file: CGeneticsPage's m_genome (+0x2cc), the selected creature's genes read straight from its
 // <moniker>.gen file. Load reads the file ("dna2", then the genes) from the genetics directory into memory, and
 // Rewind / AtGene / NextGene / GetGene walk its genes by their "gene" markers (the layout of Creatures2.exe's CGenome
-// data, ../creatures2/src/genome.h). The class was also meant to hold the gene notes of norn.gno / grendel.gno: Load
+// data, game/src/genome.h). The class was also meant to hold the gene notes of norn.gno / grendel.gno: Load
 // still builds that path and Clear frees a notes array, but nothing in ScienceKit.exe reads or allocates the notes.
 // Code range 0x004063a0..0x004069e0 is shared with HeartTrace (src/heart_trace.h), which comes first.
 // No vtable, no CRuntimeClass; 0x14 bytes. Definitions are in src/genome_file.cpp.

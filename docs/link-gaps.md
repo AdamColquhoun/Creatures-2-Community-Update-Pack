@@ -3,13 +3,13 @@
 Symbols that an executable's reconstructed code uses but that no reconstructed source file defines, other than imports
 from MFC42.DLL, the C runtime, the old iostream library (MSVCIRT) and Windows. Only Creatures2.exe and NornVerter.exe
 had any. The XP check did not need them: it ran the code inside the original game, which supplied them. All are now
-provided for the link (see [BUILD.md](BUILD.md#changes-made-for-linking)); the tables below are the record, with
+provided for the link (see [BUILDING.md](BUILDING.md#changes-made-for-linking)); the tables below are the record, with
 their original addresses.
 
 - **Functions** are not missing code. Some are reconstructed under another name (`MainView` stands for `SFCView`,
   `MainFrame` for `CMainFrame`, `EyeView` for `CEyeView`), and some are one body that the original compiler shared
   between several functions (`Object::Handle18` to `Handle3c` all use `Object::Handle14`'s code at 0x00439be0). Each
-  is an alias to the function at the same address, in `<program>/link_aliases.txt`.
+  is an alias to the function at the same address, in `<program>/link/link_aliases.txt`.
 - **Global variables** are defined in `<program>/src/link_globals.cpp`, with the starting values found at their
   addresses in the original executables.
 - **MFC template code** (`CMap`, `CArray::Serialize`) is defined in the program's `mfc_min.h`, as MFC 4.2's

@@ -5,7 +5,7 @@
 The source code of **Creatures 2** (Cyberlife / Mindscape, 1998), rebuilt function by function from its 15 Windows
 executables (C++, MFC 4.2, Win32, DirectX).
 
-The aim is **faithful behaviour, not improvement**: the original's bugs are kept and marked. See [docs/BUGS.md](docs/BUGS.md).
+The aim is **faithful behaviour, not improvement**: the original's bugs are kept and marked. See [docs/BUGS_AND_QUIRKS.md](docs/BUGS_AND_QUIRKS.md).
 
 ## The game's executables
 
@@ -14,26 +14,35 @@ tool, Hatchery, NornVerter and ten kits (applets) that connect to the running wo
 
 | Folder | Executable | Functions | What it is |
 |---|---|---:|---|
-| `creatures2/` | `Creatures2.exe` | 1,583 | Main engine: world, creatures, objects, CAOS scripts, music |
-| `launcher/` | `Launcher.exe` | 93 | Splash screen and World Switcher |
-| `emergency/` | `Emergency.exe` | 48 | Restores a backed-up or fresh world |
-| `hatchery/` | `Hatchery.exe` | 86 | Pick an egg and send it into the world |
-| `nornverter/` | `NornVerter.exe` | 300 | Converts Creatures 1 creatures to Creatures 2 |
-| `breederskit/` | `BreedersKit.exe` | 247 | Breeding and reproduction |
-| `chronicles/` | `ChroniclesKit.exe` | 194 | A creature's diary and history |
-| `ecologykit/` | `EcologyKit.exe` | 249 | Weather, plants, disasters |
-| `graveyardkit/` | `GraveyardKit.exe` | 212 | Dead creatures and epitaphs |
-| `healthkit/` | `HealthKit.exe` | 289 | Drives, fitness, medicines |
-| `injectorkit/` | `InjectorKit.exe` | 195 | Inject agents (COB files) |
-| `neurosciencekit/` | `NeuroscienceKit.exe` | 235 | Brain layout and activity |
-| `observation/` | `ObservationKit.exe` | 202 | Watch creatures, set alarms |
-| `ownerkit/` | `OwnerKit.exe` | 256 | Certificates, family tree, photos |
-| `sciencekit/` | `ScienceKit.exe` | 337 | Biochemistry, genetics, syringe |
+| `game/` | `Creatures2.exe` | 1,583 | Main engine: world, creatures, objects, CAOS scripts, music |
+| `kits/launcher/` | `Launcher.exe` | 93 | Splash screen and World Switcher |
+| `kits/emergency/` | `Emergency.exe` | 48 | Restores a backed-up or fresh world |
+| `kits/hatchery/` | `Hatchery.exe` | 86 | Pick an egg and send it into the world |
+| `kits/nornverter/` | `NornVerter.exe` | 300 | Converts Creatures 1 creatures to Creatures 2 |
+| `kits/breederskit/` | `BreedersKit.exe` | 247 | Breeding and reproduction |
+| `kits/chronicles/` | `ChroniclesKit.exe` | 194 | A creature's diary and history |
+| `kits/ecologykit/` | `EcologyKit.exe` | 249 | Weather, plants, disasters |
+| `kits/graveyardkit/` | `GraveyardKit.exe` | 212 | Dead creatures and epitaphs |
+| `kits/healthkit/` | `HealthKit.exe` | 289 | Drives, fitness, medicines |
+| `kits/injectorkit/` | `InjectorKit.exe` | 195 | Inject agents (COB files) |
+| `kits/neurosciencekit/` | `NeuroscienceKit.exe` | 235 | Brain layout and activity |
+| `kits/observation/` | `ObservationKit.exe` | 202 | Watch creatures, set alarms |
+| `kits/ownerkit/` | `OwnerKit.exe` | 256 | Certificates, family tree, photos |
+| `kits/sciencekit/` | `ScienceKit.exe` | 337 | Biochemistry, genetics, syringe |
 | | **Total** | **4,526** | |
 
-Each folder builds one executable and is self-contained. Shared code (bitmaps, registry, kit framework, MFC
-declarations) is repeated in each, because each copy matches its own executable. `<folder>/hooks.csv` lists every
-function's original address.
+Each program folder builds one executable and is self-contained:
+- `src/`: the code;
+- `hooks.csv`: every function's original address;
+- `link/`: extra link options, where a program needs them (`game/`, `kits/nornverter/`).
+
+Shared code (bitmaps, registry, kit framework, MFC declarations) is repeated in each, because each copy matches its
+own executable.
+
+Other folders:
+- `toolchain/`: the CMake toolchain files, compiler shims and the start-up code;
+- `tools/`: the link helpers (MFC ordinals, import libraries, resource extractor) and the bug-list generator;
+- `docs/`: the documentation.
 
 ## Verification
 
@@ -55,19 +64,19 @@ See [docs/COMMENTING.md](docs/COMMENTING.md). Four tags mark what is worth knowi
 - `LOGIC NOTE:` works, but easy to misread
 - `RECONSTRUCTION NOTE:` why the code is shaped this way
 
-Start with `creatures2/src/sfc_app.cpp` (start-up), `sfc_doc.cpp` (main loop), `creature.cpp`, `brain.cpp`,
+Start with `game/src/sfc_app.cpp` (start-up), `sfc_doc.cpp` (main loop), `creature.cpp`, `brain.cpp`,
 `biochemistry.cpp` and `macro.cpp` (CAOS). Most names are invented; real ones come from RTTI, imports and strings.
 
 ## Building
 
 ```sh
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-clang-msvc-i686.cmake -DC2_ORIGINAL_DIR=/path/to/Creatures2
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=toolchain/clang-msvc-i686.cmake -DC2_ORIGINAL_DIR=/path/to/Creatures2
 cmake --build build -j
 ```
 
 Builds all 15 executables with clang (Microsoft ABI) and lld; MinGW GCC compiles the code too, without linking.
 The resources are copied at build time from your own copy of the game (`C2_ORIGINAL_DIR`), so no game data is in this
-repository apart from the title image above (from the game's `Title.bmp`), and running the executables needs a legal copy of Creatures 2. See [docs/BUILD.md](docs/BUILD.md), which
+repository apart from the title image above (from the game's `Title.bmp`), and running the executables needs a legal copy of Creatures 2. See [docs/BUILDING.md](docs/BUILDING.md), which
 also lists every change made so that the code links.
 
 ## Licence and rights

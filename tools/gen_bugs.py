@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate docs/BUGS.md from the ORIGINAL BUG / ORIGINAL QUIRK tags in the source.
+"""Generate docs/BUGS_AND_QUIRKS.md from the ORIGINAL BUG / ORIGINAL QUIRK tags in the source.
 
 Run from the repository root:  python3 tools/gen_bugs.py
 The list is built from the comments, so the comments are the single source of truth: to change an entry, change the
@@ -11,11 +11,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAMS = [  # (folder, executable), in the order of README.md
-    ("creatures2", "Creatures2.exe"), ("launcher", "Launcher.exe"), ("emergency", "Emergency.exe"),
-    ("hatchery", "Hatchery.exe"), ("nornverter", "NornVerter.exe"), ("breederskit", "BreedersKit.exe"),
-    ("chronicles", "ChroniclesKit.exe"), ("ecologykit", "EcologyKit.exe"), ("graveyardkit", "GraveyardKit.exe"),
-    ("healthkit", "HealthKit.exe"), ("injectorkit", "InjectorKit.exe"), ("neurosciencekit", "NeuroscienceKit.exe"),
-    ("observation", "ObservationKit.exe"), ("ownerkit", "OwnerKit.exe"), ("sciencekit", "ScienceKit.exe"),
+    ("game", "Creatures2.exe"), ("kits/launcher", "Launcher.exe"), ("kits/emergency", "Emergency.exe"),
+    ("kits/hatchery", "Hatchery.exe"), ("kits/nornverter", "NornVerter.exe"), ("kits/breederskit", "BreedersKit.exe"),
+    ("kits/chronicles", "ChroniclesKit.exe"), ("kits/ecologykit", "EcologyKit.exe"), ("kits/graveyardkit", "GraveyardKit.exe"),
+    ("kits/healthkit", "HealthKit.exe"), ("kits/injectorkit", "InjectorKit.exe"), ("kits/neurosciencekit", "NeuroscienceKit.exe"),
+    ("kits/observation", "ObservationKit.exe"), ("kits/ownerkit", "OwnerKit.exe"), ("kits/sciencekit", "ScienceKit.exe"),
 ]
 TAGS = {"ORIGINAL BUG:": "bug", "ORIGINAL QUIRK:": "quirk"}
 ANY_TAG = re.compile(r"(ORIGINAL BUG|ORIGINAL QUIRK|LOGIC NOTE|RECONSTRUCTION NOTE):")
@@ -104,7 +104,7 @@ def main():
             sections.append("")
     md += ["| Executable | Bugs | Quirks |", "|---|---:|---:|"] + summary
     md += [f"| **Total** | **{total['bug']}** | **{total['quirk']}** |", ""] + sections
-    out = os.path.join(ROOT, "docs", "BUGS.md")
+    out = os.path.join(ROOT, "docs", "BUGS_AND_QUIRKS.md")
     open(out, "w").write("\n".join(md))
     print(f"wrote {out}: {total['bug']} bugs, {total['quirk']} quirks")
 

@@ -4,6 +4,7 @@
 // Compiler-generated, not reconstructed as source: the dynamic initializer (AFX_CLASSINIT -> AfxClassInit),
 // 0x0041cf20 scalar deleting destructor, the inline default constructor.
 #include <windows.h>
+#include <string.h>
 #include "limb.h"
 
 // RE_CLASS(Limb)
@@ -45,7 +46,11 @@ CRuntimeClass* Limb::GetRuntimeClass() const
 Limb::Limb(Limb* link, const BYTE* rows, CObject* owner, BYTE flag)
 {
     m_link = link;
-    memcpy(m_rows, rows, sizeof m_rows);
+    if (rows != NULL) {
+        memcpy(m_rows, rows, sizeof(m_rows));
+    } else {
+        memset(m_rows, 0, sizeof(m_rows));
+    }
     m_flag9 = flag;
     m_owner = (CGallery*)owner;
     m_field20 = 1;
@@ -129,5 +134,18 @@ CArchive& __stdcall operator>>(CArchive& ar, Limb*& pOb)
 // 0x0041dae0
 void Limb::SetFace(char expression, char eyes)
 {
-    m_flag8 = (BYTE)(expression * 20 - eyes * 10 + (char)m_field24 + m_flag9 + 10);
+    int expr = expression;
+    if (expr < 0) {
+        expr = 0;
+    } else if (expr > 5) {
+        expr = 5;
+    }
+    int eyeFlag = eyes != 0 ? 1 : 0;
+    int frame = m_field24;
+    if (frame < 0) {
+        frame = 0;
+    } else if (frame > 9) {
+        frame = 9;
+    }
+    m_flag8 = (BYTE)(expr * 20 - eyeFlag * 10 + frame + m_flag9 + 10);
 }

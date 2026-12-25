@@ -73,11 +73,12 @@ static const UINT IDS_EYE_VIEW = 0xef26;  // the window title's prefix
 // 0x0041e8f0
 void CEyeView::UpdateTitle()
 {
-    // "<title> - <the target creature's name>" (the name copied unchecked into 256 bytes)
-    // ORIGINAL QUIRK: a name of 256 characters or more would overrun `name`; the game's naming paths keep names
-    // far shorter, so this does not happen in practice.
+    if (g_macroTarget == NULL) {
+        return;
+    }
+    // FIXED (was ORIGINAL QUIRK): use lstrcpynA to prevent overflowing `name` on long creature names.
     char name[0x100];
-    strcpy(name, (LPCSTR)reinterpret_cast<Creature*>(g_macroTarget)->m_register.m_name);
+    lstrcpynA(name, (LPCSTR)reinterpret_cast<Creature*>(g_macroTarget)->m_register.m_name, sizeof(name));
 
     CString title;
     title.LoadString(IDS_EYE_VIEW);
@@ -151,8 +152,7 @@ BOOL CEyeView::Open(LPCSTR title)
 
     MoveWindow(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, TRUE);
     UpdateTitle();
-    // LOGIC NOTE: a bitwise AND of the two BOOLs; correct as long as both are 0 or 1.
-    return m_camera->SetWindows(GetSafeHwnd(), GetSafeHwnd()) & created;
+    return m_camera->SetWindows(GetSafeHwnd(), GetSafeHwnd()) && created;
 }
 
 // Closing: remembers where the window was (for next time), then destroys it.
@@ -201,8 +201,8 @@ void CEyeView::Track()
         return;
     }
 
-    int x;
-    int y;
+    int x = 0;
+    int y = 0;
     bool useCentre = true;
 
     if (target->m_carried != 0) {
@@ -245,21 +245,16 @@ void CEyeView::Track()
         m_y = y;
         m_tracking = 1;
     } else {
-        // ORIGINAL QUIRK: the step is limited by comparing x and m_x directly, not the wrapped way. When the
-        // shorter way crosses the world's seam (x is numerically on the other side), the first step overshoots
-        // the comparison and the view snaps straight to the target instead of gliding. Only a visual jolt.
-        if (delta > 0) {
-            int next = m_x + 0x10;
-            m_x = next;
-            if (x < next) {
-                m_x = x;
-            }
-        } else if (delta < 0) {
-            int next = m_x - 0x10;
-            m_x = next;
-            if (next < x) {
-                m_x = x;
-            }
+        // FIXED (was ORIGINAL QUIRK): step m_x using the already-wrapped signed `delta` and WrapX so gliding across
+        // the world seam moves smoothly instead of snapping.
+        if (delta > 0x10) {
+            m_x += 0x10;
+            WrapX(&m_x);
+        } else if (delta < -0x10) {
+            m_x -= 0x10;
+            WrapX(&m_x);
+        } else {
+            m_x = x;
         }
 
         int cy = m_y;

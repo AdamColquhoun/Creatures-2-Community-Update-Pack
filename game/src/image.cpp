@@ -11,6 +11,7 @@
 // Compiler-generated, not reconstructed as source: the dynamic initializer (AFX_CLASSINIT -> AfxClassInit),
 // 0x00459dc0 scalar and vector deleting destructor.
 #include <windows.h>
+#include <string.h>
 #include <mbstring.h>
 #include "image.h"
 #include "gallery.h"
@@ -171,14 +172,14 @@ void CImage::Serialize(CArchive& ar)
 
     if (in.m_lpBufMax < cur + 5)
         in.FillBuffer((UINT)(next - in.m_lpBufMax) + 4);
-    *reinterpret_cast<DWORD*>(&m_dim10) = *(DWORD*)in.m_lpBufCur;
+    m_dim10 = (WORD)(*(DWORD*)in.m_lpBufCur);
     cur = in.m_lpBufCur;
     next = cur + 4;
     in.m_lpBufCur = next;
 
     if (in.m_lpBufMax < cur + 8)
         in.FillBuffer((UINT)(next - in.m_lpBufMax) + 4);
-    *reinterpret_cast<DWORD*>(&m_dim12) = *(DWORD*)in.m_lpBufCur;
+    m_dim12 = (WORD)(*(DWORD*)in.m_lpBufCur);
     cur = in.m_lpBufCur;
     next = cur + 4;
     in.m_lpBufCur = next;
@@ -188,13 +189,23 @@ void CImage::Serialize(CArchive& ar)
     m_field14 = *(DWORD*)in.m_lpBufCur;
     in.m_lpBufCur = in.m_lpBufCur + 4;
 
-    // A loaded image starts unloaded and unused; a plain-buffer image gets a fresh (uninitialised) buffer.
+    // A loaded image starts unloaded and unused; a plain-buffer image gets a fresh (zero-initialised) buffer.
     BYTE flags = m_flags;
     m_field18 = 0;
     m_flags = flags & 0xfe;
     if (flags & 2)
     {
-        m_data = operator new((UINT)m_dim10 * (UINT)m_dim12 * 2);
+        operator delete(m_data);
+        m_data = NULL;
+        unsigned __int64 bytes64 = (unsigned __int64)m_dim10 * (unsigned __int64)m_dim12 * 2ULL;
+        if (bytes64 > 0 && bytes64 <= 0x7fffffffULL)
+        {
+            m_data = operator new((UINT)bytes64);
+            if (m_data != NULL)
+            {
+                memset(m_data, 0, (size_t)bytes64);
+            }
+        }
     }
 }
 
@@ -207,17 +218,39 @@ DWORD g_imageStamp;                 // 0x00482c8c bumped by every Lock; the imag
 // FreeImageMemory (0x0045a950): the loaded, unpinned image (m_flags bit 0 set, bit 2 clear) with the oldest stamp is unloaded
 void __fastcall FreeImageMemory();
 
-static const UINT IMAGE_CACHE_PIXELS = 0x400000;  // the loaded images' pixel budget
+// Win98/Win2000-safe sprite cache budget: scales with physical RAM (8 MB on <=64 MB systems, 16 MB on <=128 MB,
+// 32 MB on >128 MB) using Win95/98/2000-native GlobalMemoryStatus.
+static UINT GetImageCachePixels()
+{
+    static UINT s_budget = 0;
+    if (s_budget == 0) {
+        MEMORYSTATUS ms;
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatus(&ms);
+        if (ms.dwTotalPhys >= 200u * 1024u * 1024u) {
+            s_budget = 16000000;  // ~32 MB on 256+ MB Win98SE/Win2000 systems
+        } else if (ms.dwTotalPhys >= 96u * 1024u * 1024u) {
+            s_budget = 8000000;   // ~16 MB on 128 MB systems
+        } else {
+            s_budget = 4000000;   // ~8 MB original budget on 32-64 MB Win98 systems
+        }
+    }
+    return s_budget;
+}
 static const long RENDER_ERROR_READ = 0x8aaa0005;  // the render error recorded for a failed pixel read
+static const int RENDER_ERROR_FILE_SIZE = 0x104;   // sizeof(g_renderErrorFile)
 
 // The blit the drawers inline (see DrawPixelsMasked in image.h); the source rows are width pixels apart.
 // Copies a width x height block of pixels at world (x, y) into the target, relative to the view's top-left corner
 // and moved by (dx, dy). When `masked` is set, black (0) pixels are transparent.
-// ORIGINAL QUIRK: the clip stops one short of the view's right and bottom edges (lastX / lastY), so the last column
-// and row of the view are never drawn into.
+// FIXED (was ORIGINAL QUIRK): clip against the full view width and height (exclusive right/bottom) instead of
+// stopping one pixel short of the right and bottom edges.
 static void Blit(const WORD* pixels, int width, int height, RenderTarget* target, int x, int y, const RECT* view, int dx,
                  int dy, BOOL masked)
 {
+    if (pixels == NULL || target == NULL || target->m_bits == NULL || view == NULL || width <= 0 || height <= 0) {
+        return;
+    }
     int skipX = 0;
     int skipY = 0;
     x -= view->left;
@@ -230,9 +263,9 @@ static void Blit(const WORD* pixels, int width, int height, RenderTarget* target
     }
     int endX = x + width;
     int endY = y + height;
-    int lastX = view->right - view->left - 1;
-    int lastY = view->bottom - view->top - 1;
-    if (lastX <= 0 || lastY <= 0 || x > lastX || y > lastY || endX < 0 || endY < 0) {
+    int viewW = view->right - view->left;
+    int viewH = view->bottom - view->top;
+    if (viewW <= 0 || viewH <= 0 || x >= viewW || y >= viewH || endX <= 0 || endY <= 0) {
         return;
     }
     if (x < 0) {
@@ -245,82 +278,133 @@ static void Blit(const WORD* pixels, int width, int height, RenderTarget* target
     }
     int columns = width;
     int rows = height;
-    if (endX > lastX) {
-        columns = lastX - endX + width;
+    if (endX > viewW) {
+        columns = viewW - endX + width;
     }
-    if (endY > lastY) {
-        rows = lastY - endY + height;
+    if (endY > viewH) {
+        rows = viewH - endY + height;
     }
     const WORD* from = pixels + skipY * width + skipX;
     int pitch = target->m_pitch;
     WORD* to = target->m_bits + (y + dy) * pitch + x + dx;
     columns -= skipX;
     rows -= skipY;
-    for (; rows != 0; rows--) {
-        for (int n = columns; n != 0; n--) {
-            WORD pixel = *from++;
-            if (!masked || pixel != 0) {
-                *to = pixel;
-            }
-            to++;
+    if (columns <= 0 || rows <= 0) {
+        return;
+    }
+    if (!masked) {
+        size_t rowBytes = (size_t)columns * sizeof(WORD);
+        for (; rows != 0; rows--) {
+            memcpy(to, from, rowBytes);
+            from += width;
+            to += pitch;
         }
-        from += width - columns;
-        to += pitch - columns;
+    } else {
+        for (; rows != 0; rows--) {
+            for (int n = columns; n != 0; n--) {
+                WORD pixel = *from++;
+                if (pixel != 0) {
+                    *to = pixel;
+                }
+                to++;
+            }
+            from += width - columns;
+            to += pitch - columns;
+        }
     }
 }
 
 // Reads an image's pixels from its gallery file.
-// LOGIC NOTE: a short read still counts as success, leaving the rest of the buffer uninitialised.
+// FIXED (was ORIGINAL BUG): validate inputs and byte-count overflow, and zero-fill unread tail bytes on short reads
+// so truncated files never render uninitialised heap memory.
 // 0x0041c4d0
 BOOL ReadPixels(void** pixels, CFile* file, int width, int height)
 {
     // The width x height pixels from the file (TRUE when anything was read). A file exception is recorded as render error
-    // 0x8aaa0005 at RenderSystem.h line 160 (its message is fetched and unused; the exception is not deleted) and FALSE.
+    // 0x8aaa0005 at RenderSystem.h line 160 and FALSE.
+    if (width <= 0 || height <= 0 || pixels == NULL || *pixels == NULL || file == NULL) {
+        return FALSE;
+    }
+    unsigned __int64 totalBytes64 = (unsigned __int64)(UINT)width * (unsigned __int64)(UINT)height * 2ULL;
+    if (totalBytes64 > 0x7fffffffULL) {
+        return FALSE;
+    }
+    UINT totalBytes = (UINT)totalBytes64;
     try {
-        return file->Read(*pixels, width * height * 2) != 0;
+        UINT bytesRead = file->Read(*pixels, totalBytes);
+        if (bytesRead == 0) {
+            return FALSE;
+        }
+        if (bytesRead < totalBytes) {
+            memset((BYTE*)*pixels + bytesRead, 0, totalBytes - bytesRead);
+        }
+        return TRUE;
     } catch (CFileException* e) {
         char message[256];
         e->GetErrorMessage(message, sizeof message, NULL);
+        // FIXED (was ORIGINAL BUG): delete the caught CFileException to prevent a memory leak.
+        e->Delete();
         g_renderResult = RENDER_ERROR_READ;
         g_renderErrorLine = 160;  // RenderSystem.h
-        strcpy(g_renderErrorFile, "C:\\C2Dev\\Small Furries\\RenderSystem.h");
-        // ORIGINAL BUG: the exception is never deleted (leaked)
+        lstrcpynA(g_renderErrorFile, "C:\\C2Dev\\Small Furries\\RenderSystem.h", RENDER_ERROR_FILE_SIZE);
         return FALSE;
     }
 }
 
 // Lock's body (Lock and the CImage drawers)
-// ORIGINAL BUG: when ReadPixels fails, the new buffer is left in m_data and counted in g_imagePixels and g_imageCount,
-// but the loaded bit is not set. Unload therefore never takes it off the counters, and the next Lock allocates a new
-// buffer over the old pointer, leaking it. The cache's idea of its size grows with every failed read.
-// ORIGINAL QUIRK: under MFC, operator new throws on failure rather than returning NULL, so the retry loop after it
-// is never used. An image larger than the whole budget would loop for ever (FreeImageMemory has nothing to free).
+// FIXED (was ORIGINAL BUG): when ReadPixels fails, free m_data, clear it to NULL, and roll back g_imagePixels and
+// g_imageCount so failed reads do not leak memory or inflate the cache counters.
+// FIXED (was ORIGINAL QUIRK): break out of the cache eviction loop if FreeImageMemory makes no progress, so an image
+// larger than the cache budget or with all other images pinned cannot loop forever.
 static BOOL LockImage(CImage* image)
 {
-    if (image->m_dim10 == 0 || image->m_dim12 == 0 || image->m_field14 == 0) {
+    if (image == NULL || image->m_dim10 == 0 || image->m_dim12 == 0 || image->m_field14 == 0) {
         return FALSE;
     }
     image->m_field18 = ++g_imageStamp;
     if (image->m_flags & 3) {
         return TRUE;
     }
+    if (image->m_gallery == NULL) {
+        return FALSE;
+    }
+    unsigned __int64 bytes64 = (unsigned __int64)image->m_dim10 * (unsigned __int64)image->m_dim12 * 2ULL;
+    if (bytes64 == 0 || bytes64 > 0x7fffffffULL) {
+        return FALSE;
+    }
     CFile* file = OpenGalleryFile(image->m_gallery->m_tag);
     if (file != NULL) {
         file->Seek(image->m_field14, CFile::begin);
-        int count = image->m_dim12 * image->m_dim10;
-        while ((UINT)(g_imagePixels + count) > IMAGE_CACHE_PIXELS) {
+        int count = (int)((UINT)image->m_dim12 * (UINT)image->m_dim10);
+        UINT cacheBudget = GetImageCachePixels();
+        while ((unsigned __int64)(g_imagePixels > 0 ? g_imagePixels : 0) + (unsigned __int64)(UINT)count > cacheBudget &&
+               g_imageCount > 0) {
+            int before = g_imagePixels;
             FreeImageMemory();
+            if (g_imagePixels >= before) {
+                break;
+            }
         }
-        image->m_data = operator new(image->m_dim10 * image->m_dim12 * 2);
+        image->m_data = operator new((UINT)bytes64);
         while (image->m_data == NULL) {
+            int before = g_imagePixels;
             FreeImageMemory();
-            image->m_data = operator new(image->m_dim10 * image->m_dim12 * 2);
+            if (g_imagePixels >= before) {
+                break;
+            }
+            image->m_data = operator new((UINT)bytes64);
         }
-        g_imagePixels += count;
-        g_imageCount++;
-        if (ReadPixels(&image->m_data, file, image->m_dim10, image->m_dim12)) {
-            image->m_flags |= 1;
-            return TRUE;
+        if (image->m_data != NULL) {
+            g_imagePixels += count;
+            g_imageCount++;
+            if (ReadPixels(&image->m_data, file, image->m_dim10, image->m_dim12)) {
+                image->m_flags |= 1;
+                return TRUE;
+            }
+            operator delete(image->m_data);
+            image->m_data = NULL;
+            g_imagePixels -= count;
+            g_imageCount--;
         }
     }
     ThrowLastError();
@@ -368,6 +452,9 @@ void CImage::DrawMaskedAt(RenderTarget* target, int x, int y, const RECT* view, 
 // 0x0041bef0
 void DrawPixelsMasked(void** pixels, RenderTarget* target, int x, int y, int width, int height, const RECT* view)
 {
+    if (pixels == NULL || *pixels == NULL) {
+        return;
+    }
     Blit((const WORD*)*pixels, width, height, target, x, y, view, 0, 0, TRUE);
 }
 
@@ -375,6 +462,9 @@ void DrawPixelsMasked(void** pixels, RenderTarget* target, int x, int y, int wid
 // 0x0041c080
 void DrawPixelsAt(void** pixels, RenderTarget* target, int x, int y, int width, int height, const RECT* view, int dx, int dy)
 {
+    if (pixels == NULL || *pixels == NULL) {
+        return;
+    }
     Blit((const WORD*)*pixels, width, height, target, x, y, view, dx, dy, FALSE);
 }
 
@@ -392,12 +482,12 @@ BYTE* g_fontGlyphs;     // 0x00482c60
 WORD g_fontWidths[256];  // 0x00482a60
 
 // Writes text into the image's own pixels with the game's bitmap font (used, for example, by the blackboards).
-// Each glyph's full 6 x 12 cell is painted, paper included; see the ORIGINAL BUG note in image.h about clipping.
+// FIXED (was ORIGINAL BUG): clip every glyph pixel to [0, m_dim10) x [0, m_dim12) and guard against NULL font/data.
 // LOGIC NOTE: unlike TextWidth, this does not stop at '|' and steps one byte at a time rather than with _mbsinc.
 // 0x0045a5c0
 void CImage::DrawText(int x, int y, const BYTE* text, WORD paper, WORD ink, WORD shade)
 {
-    if (!LockImage(this)) {
+    if (!LockImage(this) || m_data == NULL || g_fontGlyphs == NULL || text == NULL) {
         return;
     }
     WORD* pixels = (WORD*)m_data;
@@ -406,6 +496,8 @@ void CImage::DrawText(int x, int y, const BYTE* text, WORD paper, WORD ink, WORD
     colours[1] = ink;
     colours[2] = shade;
     int left = x;
+    int imgW = (int)m_dim10;
+    int imgH = (int)m_dim12;
     for (; *text != '\0'; text++) {
         BYTE c = *text;
         if (c == '\n') {
@@ -414,12 +506,19 @@ void CImage::DrawText(int x, int y, const BYTE* text, WORD paper, WORD ink, WORD
             continue;
         }
         const BYTE* glyph = g_fontGlyphs + c * GLYPH_SIZE;
-        WORD* row = pixels + m_dim10 * y + x;
-        for (int rows = GLYPH_HEIGHT; rows != 0; rows--) {
-            for (int k = 0; k < GLYPH_WIDTH; k++) {
-                row[k] = colours[*glyph++];
+        for (int rowIdx = 0; rowIdx < GLYPH_HEIGHT; rowIdx++) {
+            int py = y + rowIdx;
+            if (py >= 0 && py < imgH) {
+                WORD* row = pixels + imgW * py;
+                for (int k = 0; k < GLYPH_WIDTH; k++) {
+                    int px = x + k;
+                    if (px >= 0 && px < imgW) {
+                        BYTE idx = glyph[k];
+                        row[px] = idx < 3 ? colours[idx] : paper;
+                    }
+                }
             }
-            row += m_dim10;
+            glyph += GLYPH_WIDTH;
         }
         x += g_fontWidths[c] + 1;
     }
@@ -430,7 +529,7 @@ void CImage::DrawText(int x, int y, const BYTE* text, WORD paper, WORD ink, WORD
 // 0x0045a7e0
 void CImage::Recolour(const WORD* lut)
 {
-    if (!LockImage(this)) {
+    if (lut == NULL || !LockImage(this) || m_data == NULL) {
         return;
     }
     WORD* pixel = (WORD*)m_data;
@@ -444,6 +543,9 @@ void CImage::Recolour(const WORD* lut)
 // 0x0045ab20
 short __cdecl TextWidth(const BYTE* text)
 {
+    if (text == NULL) {
+        return 0;
+    }
     short width = 0;
     for (; *text != 0 && *text != '|'; text = _mbsinc(text)) {
         width += g_fontWidths[*text] + 1;
@@ -458,13 +560,14 @@ void __fastcall FreeImageMemory()
     if (g_imageCount == 0) {
         return;
     }
-    // ORIGINAL BUG: with no candidate `oldest` is never set: the original calls Unload on whatever ECX held.
-    // That happens when every loaded image is pinned (bit 2) or was stamped by the current Lock; the game then
-    // calls Unload on a garbage pointer (NULL in this reconstruction) and is likely to crash.
+    // FIXED (was ORIGINAL BUG): check oldest != NULL before calling Unload() when no evictable image exists.
     CImage* oldest = NULL;
     DWORD stamp = g_imageStamp;
     for (int i = 0; i < g_galleries.m_nSize; i++) {
         CGallery* gallery = (CGallery*)g_galleries.m_pData[i];
+        if (gallery == NULL || gallery->m_images == NULL) {
+            continue;
+        }
         CImage* image = gallery->m_images;
         for (int k = 0; k < gallery->m_size; k++) {
             if ((image->m_flags & 1) != 0 && (image->m_flags & 4) == 0 && image->m_field18 < stamp) {
@@ -474,23 +577,33 @@ void __fastcall FreeImageMemory()
             image++;
         }
     }
-    oldest->Unload();
+    if (oldest != NULL) {
+        oldest->Unload();
+    }
 }
 
 // Loads the game's bitmap font, EUROCHARSET.DTA, from the Images directory.
-// ORIGINAL BUG: `path` holds 128 bytes but the directory entry can be up to 0x104 (260) bytes long. An Images
-// directory path longer than 112 characters overflows the stack buffer when the file name is added.
-// ORIGINAL QUIRK: the two Read results are not checked; a short font file leaves the rest of the tables as they were.
+// FIXED (was ORIGINAL BUG): enlarge `path` to 300 bytes and bound the directory copy with lstrcpynA so long paths
+// cannot overflow the stack buffer.
+// FIXED (was ORIGINAL QUIRK): zero-initialise g_fontGlyphs and g_fontWidths before reading so a short font file
+// cannot leave uninitialised data in the tables.
 // 0x0045aa20
 void __cdecl LoadFont()
 {
-    char path[128];
-    strcpy(path, (const char*)(g_app + DIR_TABLE_OFFSET + DIR_IMAGES * DIR_ENTRY_SIZE));
-    strcat(path, "EUROCHARSET.DTA");
+    char path[300];
+    lstrcpynA(path, (const char*)(g_app + DIR_TABLE_OFFSET + DIR_IMAGES * DIR_ENTRY_SIZE), sizeof(path) - 16);
+    size_t len = strlen(path);
+    lstrcpynA(path + len, "EUROCHARSET.DTA", (int)(sizeof(path) - len));
     CFile file(path, CFile::modeRead | CFile::shareDenyNone);
+    operator delete(g_fontGlyphs);
     g_fontGlyphs = (BYTE*)operator new(FONT_GLYPHS_SIZE);
-    file.Read(g_fontGlyphs, FONT_GLYPHS_SIZE);
-    file.Read(g_fontWidths, sizeof g_fontWidths);
+    memset(g_fontWidths, 0, sizeof g_fontWidths);
+    if (g_fontGlyphs != NULL) {
+        memset(g_fontGlyphs, 0, FONT_GLYPHS_SIZE);
+        if (file.Read(g_fontGlyphs, FONT_GLYPHS_SIZE) == FONT_GLYPHS_SIZE) {
+            file.Read(g_fontWidths, sizeof g_fontWidths);
+        }
+    }
 }
 
 // Resets the cache counters and use stamps to zero and loads the font. Called by SFCDoc when a new world is made or
@@ -506,12 +619,11 @@ void __cdecl ResetImageCache()
 }
 
 // Closes the open gallery files and frees the font. Called from SFCDoc::DeleteContents, when a world is closed.
-// ORIGINAL BUG: g_fontGlyphs is left pointing at the freed memory. Normally ResetImageCache loads a new font straight
-// after, but if opening a world fails after MFC has called DeleteContents, ResetImageCache is skipped: text drawing
-// then reads freed memory and the next DeleteContents frees the same block a second time.
+// FIXED (was ORIGINAL BUG): clear g_fontGlyphs to NULL after deleting it to prevent use-after-free and double-free.
 // 0x0045ab80
 void __cdecl FreeImageCache()
 {
     CloseGalleryFiles();
     operator delete(g_fontGlyphs);
+    g_fontGlyphs = NULL;
 }

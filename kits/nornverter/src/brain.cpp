@@ -141,6 +141,8 @@ void CBrain::Serialize(CArchive& ar)
         }
         for (i = 0; i < m_lobeCount; i++) {
             Lobe& lobe = m_lobes[i];
+            if (lobe.m_cells == NULL)
+                continue;
             for (int c = 0; c < lobe.m_cellCount; c++) {
                 Neuron& cell = lobe.m_cells[c];
                 ar << cell.m_x;
@@ -152,12 +154,13 @@ void CBrain::Serialize(CArchive& ar)
                 ar << cell.m_value10;
                 ar << cell.m_value11;
                 for (t = 0; t < 2; t++) {
-                    Lobe& source = m_lobes[lobe.m_dendriteRules[t].m_sourceLobe];
+                    int sourceLobeIdx = lobe.m_dendriteRules[t].m_sourceLobe;
+                    Neuron* sourceCells = (sourceLobeIdx >= 0 && sourceLobeIdx < MAX_LOBES) ? m_lobes[sourceLobeIdx].m_cells : NULL;
                     ar << cell.m_dendriteCounts[t];
-                    ar << (int)(cell.m_dendrites[t] - lobe.m_dendrites);
+                    ar << ((cell.m_dendrites[t] != NULL && lobe.m_dendrites != NULL) ? (int)(cell.m_dendrites[t] - lobe.m_dendrites) : 0);
                     for (k = 0; k < cell.m_dendriteCounts[t]; k++) {
                         Dendrite& dendrite = cell.m_dendrites[t][k];
-                        ar << (int)(dendrite.m_source - source.m_cells);
+                        ar << ((dendrite.m_source != NULL && sourceCells != NULL) ? (int)(dendrite.m_source - sourceCells) : 0);
                         ar << dendrite.m_x;
                         ar << dendrite.m_y;
                         ar << dendrite.m_value6;
@@ -177,6 +180,10 @@ void CBrain::Serialize(CArchive& ar)
             COrgan::Serialize(ar);
         }
         ar >> m_lobeCount;
+        if (m_lobeCount < 0)
+            m_lobeCount = 0;
+        else if (m_lobeCount > MAX_LOBES)
+            m_lobeCount = MAX_LOBES;
         for (i = 0; i < m_lobeCount; i++) {
             Lobe& lobe = m_lobes[i];
             ar >> lobe.m_x;
@@ -218,8 +225,20 @@ void CBrain::Serialize(CArchive& ar)
             }
             ar >> lobe.m_cellCount;
             ar >> lobe.m_dendriteCount;
-            lobe.m_cells = new Neuron[lobe.m_cellCount];
-            if (lobe.m_dendriteCount != 0) {
+            if (lobe.m_cellCount < 0)
+                lobe.m_cellCount = 0;
+            if (lobe.m_dendriteCount < 0)
+                lobe.m_dendriteCount = 0;
+            operator delete(lobe.m_cells);
+            operator delete(lobe.m_dendrites);
+            operator delete(lobe.m_cellOrder);
+            lobe.m_cells = NULL;
+            lobe.m_dendrites = NULL;
+            lobe.m_cellOrder = NULL;
+            if (lobe.m_cellCount > 0) {
+                lobe.m_cells = new Neuron[lobe.m_cellCount];
+            }
+            if (lobe.m_dendriteCount > 0) {
                 lobe.m_dendrites = new Dendrite[lobe.m_dendriteCount];
             }
         }
@@ -231,21 +250,39 @@ void CBrain::Serialize(CArchive& ar)
                    >> cell.m_value0e >> cell.m_group;
                 ar >> cell.m_value10 >> cell.m_value11;
                 for (t = 0; t < 2; t++) {
-                    Lobe& source = m_lobes[lobe.m_dendriteRules[t].m_sourceLobe];
-                    int index;
+                    int sourceLobeIdx = lobe.m_dendriteRules[t].m_sourceLobe;
+                    Lobe* source = (sourceLobeIdx >= 0 && sourceLobeIdx < MAX_LOBES) ? &m_lobes[sourceLobeIdx] : NULL;
+                    int baseIndex;
                     ar >> cell.m_dendriteCounts[t];
-                    ar >> index;
-                    cell.m_dendrites[t] = lobe.m_dendrites + index;
-                    for (k = 0; k < cell.m_dendriteCounts[t]; k++) {
-                        Dendrite& dendrite = cell.m_dendrites[t][k];
-                        ar >> index;
-                        dendrite.m_source = source.m_cells + index;
-                        ar >> dendrite.m_x >> dendrite.m_y >> dendrite.m_value6
-                           >> dendrite.m_STW >> dendrite.m_LTW >> dendrite.m_strength;
+                    ar >> baseIndex;
+                    if (lobe.m_dendrites != NULL && baseIndex >= 0 && baseIndex <= lobe.m_dendriteCount) {
+                        cell.m_dendrites[t] = lobe.m_dendrites + baseIndex;
+                    } else {
+                        cell.m_dendrites[t] = NULL;
                     }
+                    int validDendrites = 0;
+                    for (k = 0; k < cell.m_dendriteCounts[t]; k++) {
+                        Dendrite dummy;
+                        Dendrite* target = &dummy;
+                        if (cell.m_dendrites[t] != NULL && baseIndex + k < lobe.m_dendriteCount) {
+                            target = &cell.m_dendrites[t][k];
+                            validDendrites++;
+                        }
+                        int srcIndex;
+                        ar >> srcIndex;
+                        if (source != NULL && source->m_cells != NULL && srcIndex >= 0 && srcIndex < source->m_cellCount)
+                            target->m_source = source->m_cells + srcIndex;
+                        else
+                            target->m_source = NULL;
+                        ar >> target->m_x >> target->m_y >> target->m_value6
+                           >> target->m_STW >> target->m_LTW >> target->m_strength;
+                    }
+                    cell.m_dendriteCounts[t] = (BYTE)validDendrites;
                 }
             }
-            lobe.m_cellOrder = new Neuron*[lobe.m_cellCount];
+            if (lobe.m_cellCount > 0) {
+                lobe.m_cellOrder = new Neuron*[lobe.m_cellCount];
+            }
         }
         for (k = 0; k < MAX_LOBES; k++) {
             ar >> m_updateOrder[k];
@@ -260,8 +297,10 @@ void CBrain::Serialize(CArchive& ar)
 // 0x00403c60
 BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
 {
-    // ORIGINAL BUG: unlike Creatures2.exe there is no check for a brain without lobes; with m_lobeCount 0 the modulo
-    // divides by zero and the program crashes.
+    // FIXED (was ORIGINAL BUG): guard against m_lobeCount <= 0 to prevent division by zero.
+    if (m_lobeCount <= 0) {
+        return &s_invalidLocus;
+    }
     Lobe& lobe = m_lobes[(BYTE)(tissue % m_lobeCount)];
     if (type == 0) {
         switch (locus) {
@@ -304,9 +343,8 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
         case 18:
             return &lobe.m_value13c;
         }
-        // ORIGINAL BUG: <= should be <. Locus m_cellCount + 19 gives the output byte of a cell one past the end of the
-        // array, so a receptor gene with that locus writes outside it.
-        if (locus >= RECEPTOR_CELL_LOCI && locus <= lobe.m_cellCount + RECEPTOR_CELL_LOCI) {
+        // FIXED (was ORIGINAL BUG): use < instead of <= so locus m_cellCount + 19 does not address one past the end.
+        if (locus >= RECEPTOR_CELL_LOCI && locus < lobe.m_cellCount + RECEPTOR_CELL_LOCI && lobe.m_cells != NULL) {
             return &lobe.m_cells[locus - RECEPTOR_CELL_LOCI].m_output;
         }
     } else {
@@ -318,8 +356,8 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
         case 2:
             return &lobe.m_value136;
         }
-        // ORIGINAL BUG: the same off-by-one: locus m_cellCount + 3 reads the state of a cell past the end of the array.
-        if (locus >= EMITTER_CELL_LOCI && locus <= lobe.m_cellCount + EMITTER_CELL_LOCI) {
+        // FIXED (was ORIGINAL BUG): use < instead of <= so locus m_cellCount + 3 does not address one past the end.
+        if (locus >= EMITTER_CELL_LOCI && locus < lobe.m_cellCount + EMITTER_CELL_LOCI && lobe.m_cells != NULL) {
             return &lobe.m_cells[locus - EMITTER_CELL_LOCI].m_state;
         }
     }
@@ -331,8 +369,11 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
 // 0x00403e20
 void CBrain::CalculateEnergyCost()
 {
+    if (m_biochemistry != NULL && m_energyCost != 0)
+        m_biochemistry->m_energyCost -= (double)m_energyCost * (double)m_clockRate / CLOCK_RATE_SCALE;
     m_energyCost = g_organBaseEnergyCost + m_lobeCount * 2;
-    m_biochemistry->m_energyCost += (double)m_energyCost / (CLOCK_RATE_SCALE / (double)m_clockRate);
+    if (m_biochemistry != NULL)
+        m_biochemistry->m_energyCost += (double)m_energyCost * (double)m_clockRate / CLOCK_RATE_SCALE;
 }
 
 // Marks this organ as a brain (organ type 1).

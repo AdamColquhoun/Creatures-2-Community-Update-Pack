@@ -44,17 +44,28 @@ Sprite::~Sprite()
 // Copies srcPixels (if any) and builds the mask with the first pixel as the transparent colour.
 void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
 {
-    UINT count = srcWidth * srcHeight;
     char text[1024];
     try {
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
         mask = NULL;
+        width = 0;
+        height = 0;
+        rgb565 = srcRgb565;
+        if (srcWidth <= 0 || srcHeight <= 0)
+            return;
+        if ((UINT)srcWidth > 0x7FFFFFFFU / sizeof(WORD) / (UINT)srcHeight)
+            throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+        UINT count = (UINT)srcWidth * (UINT)srcHeight;
         pixels = new WORD[count];
         height = srcHeight;
-        rgb565 = srcRgb565;
         width = srcWidth;
         if (srcPixels != NULL)
             memcpy(pixels, srcPixels, count * sizeof(WORD));
-        if (buildMask)
+        else
+            memset(pixels, 0, count * sizeof(WORD));
+        if (buildMask && count > 0)
             BuildMask(pixels[0]);
     }
     catch (CMemoryException* e) {
@@ -74,37 +85,69 @@ void Sprite::Load(LPCSTR path, int index, BOOL buildMask)
 {
     char text[512];
     try {
+        // FIXED (was ORIGINAL QUIRK): free any previously held pixels/mask before loading.
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
+        mask = NULL;
+        width = 0;
+        height = 0;
+
         CFile file(path, CFile::modeRead);
+        DWORD fileSize = file.GetLength();
         DWORD flags;
         WORD count;
-        file.Read(&flags, sizeof(flags));
-        file.Read(&count, sizeof(count));  // ORIGINAL QUIRK: the image count is read but never checked against index
+        // FIXED (was ORIGINAL QUIRK): validate read counts, index against `count`, and offset/dimensions against fileSize.
+        if (file.Read(&flags, sizeof(flags)) != sizeof(flags) ||
+            file.Read(&count, sizeof(count)) != sizeof(count) ||
+            index < 0 || index >= count) {
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
         if (index > 0)
             file.Seek(index * S16_ENTRY_SIZE, CFile::current);
 
         DWORD offset;
         WORD imageWidth;
         WORD imageHeight;
-        file.Read(&offset, sizeof(offset));
-        file.Read(&imageWidth, sizeof(imageWidth));
-        file.Read(&imageHeight, sizeof(imageHeight));
+        if (file.Read(&offset, sizeof(offset)) != sizeof(offset) ||
+            file.Read(&imageWidth, sizeof(imageWidth)) != sizeof(imageWidth) ||
+            file.Read(&imageHeight, sizeof(imageHeight)) != sizeof(imageHeight)) {
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
 
-        // ORIGINAL QUIRK: pixels / mask already held are overwritten, not freed (the only caller loads into a new Sprite)
-        pixels = new WORD[imageWidth * imageHeight];
+        ULONGLONG pixelBytes = (ULONGLONG)imageWidth * (ULONGLONG)imageHeight * sizeof(WORD);
+        if (offset > fileSize || pixelBytes > (ULONGLONG)(fileSize - offset)) {
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
+
+        UINT pixelCount = (UINT)imageWidth * (UINT)imageHeight;
+        pixels = new WORD[pixelCount];
         file.Seek(offset, CFile::begin);
-        file.Read(pixels, imageWidth * imageHeight * sizeof(WORD));
+        if (file.Read(pixels, (UINT)pixelBytes) != (UINT)pixelBytes) {
+            delete[] pixels;
+            pixels = NULL;
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
         rgb565 = flags & S16_FLAG_RGB565;
         width = imageWidth;
         height = imageHeight;
         mask = NULL;
-        if (buildMask)
+        if (buildMask && pixelCount > 0)
             BuildMask(pixels[0]);
     }
     catch (CFileException* e) {
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
+        mask = NULL;
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
     }
     catch (CMemoryException* e) {
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
+        mask = NULL;
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
     }
@@ -119,7 +162,9 @@ void Sprite::BuildMask(WORD transparent)
     try {
         delete[] mask;
         mask = NULL;
-        UINT count = width * height;
+        if (pixels == NULL || width <= 0 || height <= 0)
+            return;
+        UINT count = (UINT)width * (UINT)height;
         mask = new BYTE[count];
         for (UINT i = 0; i < count; i++)
             mask[i] = (pixels[i] == transparent) ? 0 : 0xff;

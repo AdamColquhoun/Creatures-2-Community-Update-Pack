@@ -193,7 +193,8 @@ void CPhotoPage::Update()
             if (GetFileAttributes(m_directory + m_fileName) != INVALID_FILE_ATTRIBUTES)
                 m_photos.Load(m_directory + m_fileName);
             m_wndPhoto.SetPhotos(&m_photos);
-            m_wndPhoto.Select(0, TRUE);  // ORIGINAL QUIRK: an empty album selects photo 0 too (UpdateControls disables all)
+            // FIXED (was ORIGINAL QUIRK): only select photo 0 when the album is non-empty.
+            m_wndPhoto.Select(m_photos.images.GetSize() > 0 ? 0 : CPhotoWnd::kNoSelection, TRUE);
         }
         UpdateControls();
     }
@@ -284,9 +285,8 @@ void CPhotoPage::OnTakePhoto()
 {
     CString macro;
     CString directory;
-    CString unused1;  // ORIGINAL QUIRK: two CStrings constructed and never used
+    // FIXED (was ORIGINAL QUIRK): removed two unused local CStrings.
     CString tempName;
-    CString unused2;
     if (!m_sheet->m_hasOwner)
         return;
 
@@ -294,18 +294,26 @@ void CPhotoPage::OnTakePhoto()
         directory = m_sheet->GetDirectory(kMainDirectory);
         tempName.Format(kTempPhotoFormat, GetTickCount());
         macro = kPanMacro;
-        LPCSTR reply = m_sheet->m_game.SendMacro(macro);
+        m_sheet->m_game.SendMacro(macro);
         Sleep(kPanDelay);  // gives the game time to move its view before the picture is taken
         macro.Format(kPhotoMacro, kPhotoWidth, kPhotoHeight, (LPCSTR)tempName);
-        reply = m_sheet->m_game.SendMacro(macro);
+        LPCSTR reply = m_sheet->m_game.SendMacro(macro);
         if (ReadReplyInt(&reply) != 1) {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_PHOTO_FAILED));
         }
         Sprite* photo = new Sprite;
-        // ORIGINAL BUG: a photo that fails to load (Load throws) is leaked and its temporary file is not deleted
-        photo->Load(directory + tempName, 0, TRUE);
-        m_photos.images.Add(photo);
+        // FIXED (was ORIGINAL BUG): delete `photo` and remove the temporary file if Load or Add throws.
+        try {
+            photo->Load(directory + tempName, 0, TRUE);
+            m_photos.images.Add(photo);
+            photo = NULL;
+        }
+        catch (...) {
+            delete photo;
+            DeleteFile(directory + tempName);
+            throw;
+        }
         DeleteFile(directory + tempName);
         if (!m_fileName.IsEmpty())
             m_photos.Save(m_directory + m_fileName);
@@ -327,7 +335,7 @@ void CPhotoPage::OnExport()
     CString path;
     Dib picture;
     int selection = m_wndPhoto.GetSelection();
-    if (selection == CPhotoWnd::kNoSelection)
+    if (selection == CPhotoWnd::kNoSelection || selection < 0 || selection >= m_photos.images.GetSize())
         return;
 
     text.LoadString(IDS_EXPORT_TITLE);
@@ -340,7 +348,11 @@ void CPhotoPage::OnExport()
         Sprite* photo = m_photos.images[selection];
         picture.Create(photo->width, photo->height, kExportFormat);
         photo->DrawOpaque(&picture, 0, 0);
-        picture.SaveBmp(path);  // ORIGINAL QUIRK: the FALSE returned for a failed save is ignored: no message is shown
+        // FIXED (was ORIGINAL QUIRK): check SaveBmp's return value and report an error if writing fails.
+        if (!picture.SaveBmp(path)) {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatString(buffer, "Error writing file \"%s\"", (LPCSTR)path));
+        }
     }
     catch (CKitException e) {
         e.Show();

@@ -40,7 +40,7 @@ public:
 
     // +0x20: EcologyKit's proxy is 0x24 bytes (class record 0x0040dfe8; CreateObject 0x00405a00 allocates 0x24), OwnerKit's
     // 0x20. No member of the class reads or writes it (the constructor 0x00405a80 leaves it uninitialised).
-    DWORD m_unused;  // ORIGINAL QUIRK: a member that is never initialised or used
+    DWORD m_unused;  // FIXED (was ORIGINAL QUIRK): initialised to 0 in constructor (kept for binary layout)
 };
 VALIDATE_SIZE(CEcologyKitAutoProxy, 0x24);
 VALIDATE_OFFSET(CEcologyKitAutoProxy, m_unused, 0x20);

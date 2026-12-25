@@ -77,9 +77,10 @@ CRuntimeClass* CEcologySheet::GetRuntimeClass() const
 CEcologySheet::CEcologySheet(LPCSTR pszCaption, CWnd* pParentWnd)
     : CBaseSheet(pszCaption, pParentWnd, kSettingsKey, kSettingsVersion)
 {
-    // ORIGINAL BUG: m_schema is not initialised, yet the destructor deletes it when it is not NULL: when the game never
-    // connected (CBaseSheet::OnGameConnect's Connect failed) or the schema file is missing, the destructor deletes
-    // whatever the heap left there (m_roomCount and m_unused stay uninitialised too)
+    // FIXED (was ORIGINAL BUG): initialise m_schema, m_roomCount and m_unused so the destructor never deletes garbage
+    m_roomCount = 0;
+    m_unused = 0;
+    m_schema = NULL;
     m_cover.Init(this, IDD_COVER, kCoverImage);
     AddPage(&m_cover);
 }
@@ -127,6 +128,10 @@ BOOL CEcologySheet::OnGameConnected(GameLink* game)
             char buffer[512];
             throw CKitException(*(CKitException*)FormatString(buffer, "Error loading AgentSchema"));
         }
+        if (m_schema != NULL) {
+            delete m_schema;
+            m_schema = NULL;
+        }
         m_schema = new AgentSchema(path, SCHEMA_CAPACITY);
         m_schema->Load();
         m_location.SetSheet(this, m_schema, game);
@@ -139,11 +144,13 @@ BOOL CEcologySheet::OnGameConnected(GameLink* game)
             if (bitmap.LoadBitmap(IDB_TAB_ICONS)) {
                 if (ImageList_AddMasked(m_images.m_hImageList, (HBITMAP)bitmap.GetSafeHandle(), TAB_ICON_MASK) != -1) {
                     CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-                    CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
-                                                                     (LPARAM)m_images.GetSafeHandle()));
-                    for (int page = 0; page < TAB_COUNT; ++page) {
-                        item.iImage = page;
-                        ::SendMessage(tab->m_hWnd, TCM_SETITEM, page, (LPARAM)&item);
+                    if (tab != NULL) {
+                        CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
+                                                                         (LPARAM)m_images.GetSafeHandle()));
+                        for (int page = 0; page < TAB_COUNT; ++page) {
+                            item.iImage = page;
+                            ::SendMessage(tab->m_hWnd, TCM_SETITEM, page, (LPARAM)&item);
+                        }
                     }
                     ReadRooms(m_game.SendMacro(kRoomsMacro));
                 }
@@ -178,9 +185,23 @@ void CEcologySheet::ReadRooms(LPCSTR reply)
 {
     char field[FIELD_LENGTH];
 
-    // ORIGINAL BUG: the count is not checked against MAX_ROOMS: a longer reply writes past m_rooms (m_roomCount first)
-    m_roomCount = ReadReplyInt(&reply);
+    if (reply == NULL) {
+        m_roomCount = 0;
+        return;
+    }
+
+    // FIXED (was ORIGINAL BUG): clamp room count to [0, MAX_ROOMS] so replies with more rooms do not write past m_rooms
+    int count = ReadReplyInt(&reply);
+    if (count < 0)
+        count = 0;
+    if (count > MAX_ROOMS)
+        count = MAX_ROOMS;
+    m_roomCount = count;
     for (int i = 0; i < m_roomCount; ++i) {
+        if (*reply == '\0') {
+            m_roomCount = i;
+            break;
+        }
         Room* room = &m_rooms[i];
         room->m_id = ReadReplyInt(&reply);
         // RECONSTRUCTION NOTE: x87 code (fild / fdiv dword / _ftol) under MSVCRT's 53-bit precision: the integer is divided by the float constant
@@ -200,8 +221,9 @@ void CEcologySheet::ReadRooms(LPCSTR reply)
 // 0x00406300
 Room* CEcologySheet::GetRoom(int index)
 {
-    if (index < MAX_ROOMS) {
-        return &m_rooms[index];  // ORIGINAL BUG: a negative index is not rejected (and the bound is not m_roomCount)
+    // FIXED (was ORIGINAL BUG): reject negative indices and indices >= m_roomCount (bounded by MAX_ROOMS)
+    if (index >= 0 && index < m_roomCount && index < MAX_ROOMS) {
+        return &m_rooms[index];
     }
     return NULL;
 }

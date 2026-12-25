@@ -107,20 +107,20 @@ const AFX_MSGMAP SFCView::messageMap = {&SFCView_GetBaseMessageMap, SFCView_mess
 
 // RenderSystem.h: a failed DirectDraw call records where it was and throws
 static const char kRenderSystemFile[] = "C:\\C2Dev\\Small Furries\\RenderSystem.h";
-#define RENDER_CHECK(expr, line)                      \
-    g_renderResult = (expr);                          \
-    if (!DD_ACCEPTABLE(g_renderResult)) {             \
-        g_renderErrorLine = (line);                   \
-        strcpy(g_renderErrorFile, kRenderSystemFile); \
-        ThrowLastError();                             \
-        return;                                       \
+#define RENDER_CHECK(expr, line)                                \
+    g_renderResult = (expr);                                    \
+    if (!DD_ACCEPTABLE(g_renderResult)) {                       \
+        g_renderErrorLine = (line);                             \
+        lstrcpynA(g_renderErrorFile, kRenderSystemFile, 0x104); \
+        ThrowLastError();                                       \
+        return;                                                 \
     }
 
 // RenderSystem.h (inline): the cursor sprite moved to (x, y) of the render window: the screen under its old place
 // restored, the screen under its new place saved, the sprite drawn
 static inline void MoveCursorSprite(int x, int y)
 {
-    if (g_cursorImage < 0) {
+    if (g_cursorImage < 0 || g_clipper == NULL || g_primary == NULL || g_cursorSave == NULL || g_cursorSurface == NULL) {
         return;
     }
     int left = g_cursorHotX + x;
@@ -210,6 +210,7 @@ SFCView::SFCView()
     m_mouse.y = 0;
     m_clickVelocity.y = 0;
     m_velocity.y = 0;
+    m_moveTick = 0;
     m_cameraReady = 0;
     m_buttons = 0;
     m_redrawMode = 2;
@@ -219,6 +220,7 @@ SFCView::SFCView()
     m_hasFocus = 1;
     m_scrollX = 0;
     m_scrollY = 0;
+    m_camera = NULL;
     m_underPointer = NULL;
     m_showTips = 1;
     if (!g_registry.QueryDword(TRUE, "Base object ID", &g_nextHandle)) {
@@ -245,14 +247,14 @@ static const UINT IDS_AGE_ONE_HOUR = 0xea, IDS_AGE_HOURS = 0xec, IDS_AGE_ONE_MIN
 SFCView::~SFCView()
 {
     g_registry.SetDword(TRUE, "Base object ID", g_nextHandle);
-    POINT size;
-    size.x = m_camera->m_width;
-    size.y = m_camera->m_height;
-    g_registry.SetPoint(TRUE, "MaxViewSize", size);
-    g_registry.SetDword(TRUE, "SmoothScrolling", m_camera->m_smooth);
     ViewCamera* camera = m_camera;
     m_cameraReady = 0;
     if (camera != NULL) {
+        POINT size;
+        size.x = camera->m_width;
+        size.y = camera->m_height;
+        g_registry.SetPoint(TRUE, "MaxViewSize", size);
+        g_registry.SetDword(TRUE, "SmoothScrolling", camera->m_smooth);
         delete camera;
     }
     m_camera = NULL;
@@ -278,6 +280,7 @@ BOOL SFCView::PreCreateWindow(CREATESTRUCT& cs)
         m_camera = new ViewCamera(this, WORLD_WIDTH, WORLD_HEIGHT, size.x, size.y, smooth, 0);
     } catch (CMemoryException* e) {
         e->ReportError();
+        e->Delete();
         created = FALSE;
     }
     return created;
@@ -289,34 +292,18 @@ void SFCView::OnInitialUpdate()
 {
     EnableScrollBarCtrl(SB_BOTH, TRUE);
     UpdateScrollRanges();
-    if (m_camera->m_value68 != 0) {
-        goto tooltip;
-    }
-    {
-        HWND mainWnd;
-        HWND viewWnd;
+    if (m_camera != NULL && m_camera->m_value68 == 0) {
+        HWND mainWnd = NULL;
         CWinThread* thread = AfxGetThread();
-        if (thread == NULL) {
-            mainWnd = NULL;
-        } else {
+        if (thread != NULL) {
             CWnd* wnd = thread->GetMainWnd();
-            if (wnd == NULL) {
-                mainWnd = NULL;
-            } else {
+            if (wnd != NULL) {
                 mainWnd = wnd->m_hWnd;
             }
         }
-        if (this == NULL) {
-            viewWnd = NULL;
-        } else {
-            viewWnd = m_hWnd;
-        }
-        m_cameraReady = m_camera->SetWindows(mainWnd, viewWnd);
+        m_cameraReady = m_camera->SetWindows(mainWnd, m_hWnd);
     }
-tooltip:
-    // RECONSTRUCTION NOTE: "&m_toolTip == NULL" here and "this == NULL" above can never be true (compilers warn);
-    // they are left over from inlined MFC helpers (GetSafeHwnd style) and kept to match the original code.
-    if (&m_toolTip == NULL || m_toolTip.m_hWnd == NULL) {
+    if (m_toolTip.m_hWnd == NULL) {
         EnableToolTips(TRUE);
         m_toolTip.Create(this, 2);
         SendMessageA(m_toolTip.m_hWnd, TTM_SETMAXTIPWIDTH, 0, 0x80);
@@ -338,6 +325,11 @@ void SFCView::OnDraw(CDC* pDC)
 // 0x004519c0
 void SFCView::GetPointerPosition(int* x, int* y)
 {
+    if (m_camera == NULL) {
+        *x = 0;
+        *y = 0;
+        return;
+    }
     POINT world = m_camera->ScreenToWorld(&m_mouse);
     *x = world.x;
     *y = world.y;
@@ -348,7 +340,7 @@ void SFCView::GetPointerPosition(int* x, int* y)
 void SFCView::OnSize(UINT nType, int cx, int cy)
 {
     Default();
-    if (m_cameraReady != 0) {
+    if (m_cameraReady != 0 && m_camera != NULL) {
         m_camera->Resize(nType, cx, cy);
     }
 }
@@ -358,7 +350,7 @@ void SFCView::OnSize(UINT nType, int cx, int cy)
 void SFCView::OnPaletteChanged(CWnd* pFocusWnd)
 {
     Default();
-    if (pFocusWnd != this) {
+    if (pFocusWnd != this && m_camera != NULL) {
         m_camera->OnPaletteChanged(pFocusWnd);
     }
 }
@@ -368,7 +360,7 @@ void SFCView::OnPaletteChanged(CWnd* pFocusWnd)
 BOOL SFCView::OnQueryNewPalette()
 {
     Default();
-    if (!m_cameraReady) {
+    if (!m_cameraReady || m_camera == NULL) {
         return FALSE;
     }
     return m_camera->OnQueryNewPalette();
@@ -392,7 +384,7 @@ void SFCView::OnMouseMove(UINT nFlags, CPoint point)
     m_mouse.y = point.y;
     m_velocity.y = (point.y - lastY) * ticks;
     MoveCursorSprite(point.x, point.y);
-    m_underPointer = g_pointer->FindObjectUnder(0, 0);
+    m_underPointer = g_pointer != NULL ? g_pointer->FindObjectUnder(0, 0) : NULL;
     if (m_underPointer == g_pointer) {
         m_underPointer = NULL;
     }
@@ -415,7 +407,7 @@ void SFCView::OnLButtonDown(UINT nFlags, CPoint point)
     Default();
     m_buttons |= 1;
     // nFlags 4 is MK_SHIFT
-    if ((nFlags & 4) != 0 && reinterpret_cast<SFCApp*>(g_app)->m_privilege != 0) {
+    if ((nFlags & 4) != 0 && g_app != NULL && reinterpret_cast<SFCApp*>(g_app)->m_privilege != 0) {
         m_buttons |= 4;
     }
     m_clickVelocity.x = m_velocity.x;
@@ -480,7 +472,7 @@ void SFCView::OnChar(UINT nChar, UINT nRepCnt, UINT nFlags)
 void SFCView::UpdateScrollRanges()
 {
     int x, y;
-    if (((SFCDoc*)g_doc)->m_wrapWorld) {
+    if (g_doc != NULL && ((SFCDoc*)g_doc)->m_wrapWorld && m_camera != NULL) {
         g_scrollHalfWidth = g_worldWidth / 2;
         g_scrollHalfHeight = g_worldHeight / 2;
         RECT* view = &m_camera->m_view;
@@ -619,30 +611,35 @@ void SFCView::OnWrapWorld()
     // RECONSTRUCTION NOTE: "wrap world" is a guess from the scrolling it changes; the command also unlocks every
     // tool and m_allNorns, so it may be a developer "everything on" switch.
     SFCDoc* doc = (SFCDoc*)g_doc;
+    if (doc == NULL) {
+        return;
+    }
     BOOL wrap = FALSE;
     if (!doc->m_wrapWorld) {
         wrap = TRUE;
         for (int k = 0; k < 20; k++) {
-            ((SFCDoc*)g_doc)->m_tools[k].m_value04 = TRUE;
-            ((SFCDoc*)g_doc)->m_tools[k].m_value08 = TRUE;
+            doc->m_tools[k].m_value04 = TRUE;
+            doc->m_tools[k].m_value08 = TRUE;
         }
     } else {
         for (int k = 0; k < 20; k++) {
-            ((SFCDoc*)g_doc)->m_tools[k].m_value04 = FALSE;
-            ((SFCDoc*)g_doc)->m_tools[k].m_value08 = FALSE;
+            doc->m_tools[k].m_value04 = FALSE;
+            doc->m_tools[k].m_value08 = FALSE;
         }
     }
-    ((SFCDoc*)g_doc)->m_allNorns = wrap;
-    ((SFCDoc*)g_doc)->m_wrapWorld = wrap;
+    doc->m_allNorns = wrap;
+    doc->m_wrapWorld = wrap;
     UpdateScrollRanges();
-    ((CMainFrame*)g_mainFrame)->UpdateCreatureMenu();
+    if (g_mainFrame != NULL) {
+        ((CMainFrame*)g_mainFrame)->UpdateCreatureMenu();
+    }
 }
 
 // Checked while m_wrapWorld is set.
 // 0x004523b0
 void SFCView::OnUpdateWrapWorld(CCmdUI* pCmdUI)
 {
-    pCmdUI->SetCheck(reinterpret_cast<SFCDoc*>(g_doc)->m_wrapWorld != 0);
+    pCmdUI->SetCheck(g_doc != NULL && reinterpret_cast<SFCDoc*>(g_doc)->m_wrapWorld != 0);
 }
 
 // Sound setting on: object sounds start at once if the application is active or the view has focus.
@@ -650,7 +647,7 @@ void SFCView::OnUpdateWrapWorld(CCmdUI* pCmdUI)
 void SFCView::EnableSounds()
 {
     m_soundsOn = TRUE;
-    if (m_activeSounds == 0 && m_hasFocus == 0) {
+    if ((m_activeSounds == 0 && m_hasFocus == 0) || g_objectSounds == NULL) {
         return;
     }
     g_objectSounds->Enable();
@@ -661,7 +658,9 @@ void SFCView::EnableSounds()
 void SFCView::DisableSounds()
 {
     m_soundsOn = FALSE;
-    g_objectSounds->Disable();
+    if (g_objectSounds != NULL) {
+        g_objectSounds->Disable();
+    }
 }
 
 // The application became active again: restarts the sounds when on and the view lacks focus (OnSetFocus covers
@@ -671,7 +670,7 @@ void SFCView::ResumeSounds()
 {
     if (m_activeSounds == 0) {
         m_activeSounds = TRUE;
-        if (m_soundsOn != 0 && m_hasFocus == 0) {
+        if (m_soundsOn != 0 && m_hasFocus == 0 && g_objectSounds != NULL) {
             g_objectSounds->Enable();
             return;
         }
@@ -693,7 +692,9 @@ void SFCView::PauseSounds()
     if (m_hasFocus != 0) {
         return;
     }
-    g_objectSounds->Disable();
+    if (g_objectSounds != NULL) {
+        g_objectSounds->Disable();
+    }
 }
 
 // The view gains focus: object sounds and the sound manager resume when sounds are on.
@@ -704,7 +705,9 @@ void SFCView::OnSetFocus(CWnd* pOldWnd)
     m_hasFocus = TRUE;
     if (m_soundsOn != 0 && g_objectSounds != NULL) {
         g_objectSounds->Resume();
-        g_soundManager->Resume();
+        if (g_soundManager != NULL) {
+            g_soundManager->Resume();
+        }
     }
 }
 
@@ -716,7 +719,9 @@ void SFCView::OnKillFocus(CWnd* pNewWnd)
     m_hasFocus = 0;
     if (m_activeSounds == 0 && m_soundsOn != 0 && g_objectSounds != NULL) {
         g_objectSounds->Pause();
-        g_soundManager->Pause();
+        if (g_soundManager != NULL) {
+            g_soundManager->Pause();
+        }
     }
 }
 
@@ -728,7 +733,9 @@ void SFCView::SetRedrawMode(BOOL on)
     // LOGIC NOTE: once the mode is 0 this does nothing; only Redraw (mode 2) leaves it.
     if (m_redrawMode != 0) {
         m_redrawMode = (on != 0);
-        m_camera->StopMomentum();
+        if (m_camera != NULL) {
+            m_camera->StopMomentum();
+        }
         m_value6c = 0;
     }
 }
@@ -739,7 +746,7 @@ void SFCView::SetRedrawMode(BOOL on)
 void SFCView::Tick()
 {
     KeyboardScroll();
-    if (!m_camera->Glide()) {
+    if (m_camera != NULL && !m_camera->Glide()) {
         if (m_redrawMode == 1) {
             if (!m_camera->Track()) {
                 m_value6c = 0;
@@ -755,7 +762,7 @@ void SFCView::Tick()
 // 0x004525c0
 void SFCView::KeyboardScroll()
 {
-    if (CWnd::FromHandle(::GetActiveWindow()) != (CWnd*)g_mainFrame) {
+    if (g_mainFrame == NULL || g_doc == NULL || CWnd::FromHandle(::GetActiveWindow()) != (CWnd*)g_mainFrame) {
         return;
     }
     CMainFrame* frame = (CMainFrame*)g_mainFrame;
@@ -811,8 +818,12 @@ void SFCView::KeyboardScroll()
 void SFCView::Redraw()
 {
     m_redrawMode = 2;
-    m_camera->CentreOnTarget();
-    ::InvalidateRect(g_mainToolBar->m_hWnd, NULL, FALSE);
+    if (m_camera != NULL) {
+        m_camera->CentreOnTarget();
+    }
+    if (g_mainToolBar != NULL) {
+        ::InvalidateRect(g_mainToolBar->m_hWnd, NULL, FALSE);
+    }
 }
 
 // "Track norn": stops or starts following the selected creature.
@@ -844,8 +855,11 @@ void SFCView::OnUpdateTrackNorn(CCmdUI* pCmdUI)
 // 0x00452880
 void SFCView::OnSmoothScrolling()
 {
+    if (m_camera == NULL) {
+        return;
+    }
     m_camera->m_smooth = (m_camera->m_smooth == 0);
-    if (m_camera->m_smooth != 0) {
+    if (m_camera->m_smooth != 0 && g_mainFrame != NULL) {
         RECT rect;
         CMainFrame* frame = reinterpret_cast<CMainFrame*>(g_mainFrame);
         ::GetWindowRect(frame->m_hWnd, &rect);
@@ -857,7 +871,7 @@ void SFCView::OnSmoothScrolling()
 // 0x004528f0
 void SFCView::OnUpdateSmoothScrolling(CCmdUI* pCmdUI)
 {
-    pCmdUI->SetCheck(m_camera->m_smooth);
+    pCmdUI->SetCheck(m_camera != NULL && m_camera->m_smooth != 0);
     pCmdUI->Enable(g_value481e34 == 0);
 }
 
@@ -893,7 +907,7 @@ BOOL SFCView::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 BOOL SFCView::GetToolTip(char* text)
 {
     BOOL shown = FALSE;
-    if (m_underPointer == NULL) {
+    if (m_underPointer == NULL || text == NULL) {
         return FALSE;
     }
     try {
@@ -915,21 +929,23 @@ BOOL SFCView::GetToolTip(char* text)
             }
         } else {
             CClassifier pattern(2, 1, 0, 0);
-            if (m_underPointer->GetClassifier().Match(pattern, 1, 1, 0, 0) == 0) {
+            if (m_underPointer->GetClassifier().Match(pattern, 1, 1, 0, 0) == 0 && g_doc != NULL) {
+                int entryIdx = m_underPointer->GetGenusIndex() + 0x10;
                 WordList names((LPCSTR)((SFCDoc*)g_doc)->m_objectNames, 0);
-                names.GetItem(m_underPointer->GetGenusIndex() + 0x10, tip);
-                if (g_macroTarget != NULL) {
-                    CString word(((Creature*)g_macroTarget)->m_entries[m_underPointer->GetGenusIndex() + 0x10].m_spoken);
+                names.GetItem(entryIdx, tip);
+                if (g_macroTarget != NULL && g_macroTarget->m_kind == FAMILY_CREATURE &&
+                    entryIdx >= 0 && entryIdx < 86) {
+                    CString word(((Creature*)g_macroTarget)->m_entries[entryIdx].m_spoken);
                     tip = word + " [" + tip + "]";
                 }
             }
         }
-        // ORIGINAL BUG: text is the tooltip's fixed 80-byte szText (CMainFrame::OnToolTipText) and nothing limits the
-        // copy; a long tip, for example from a long word in an edited vocab file, overruns it.
-        strcpy(text, tip);
+        // FIXED (was ORIGINAL BUG): limit the copy to the 80-byte TOOLTIPTEXTA::szText buffer using lstrcpynA.
+        lstrcpynA(text, (LPCSTR)tip, 80);
         shown = TRUE;
     } catch (CMemoryException* e) {
         e->ReportError();
+        e->Delete();
     }
     return shown;
 }
@@ -964,7 +980,7 @@ void SFCView::OnUpdateShowTips(CCmdUI* pCmdUI)
 // 0x00452cd0
 void SFCView::OnActivateView(BOOL bActivate, CView* pActivateView, CView* pDeactiveView)
 {
-    if (bActivate != 0) {
+    if (bActivate != 0 && pActivateView != NULL) {
         InvalidateRect(pActivateView->m_hWnd, NULL, FALSE);
     }
     CView::OnActivateView(bActivate, pActivateView, pDeactiveView);

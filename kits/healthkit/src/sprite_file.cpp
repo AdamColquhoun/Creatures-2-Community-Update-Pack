@@ -46,47 +46,64 @@ struct S16Entry {
 void SpriteFile::Load(LPCSTR path)
 {
     BYTE* buffer = NULL;
+    Sprite* sprite = NULL;
     char text[512];
     try {
+        Clear();
         CFile file(path, CFile::modeRead);  // inside the try: open failures reach the CFileException handler
         CFileStatus status;
 
-        if (!file.GetStatus(status))
+        if (!file.GetStatus(status) || status.m_size < (LONG)sizeof(S16Header))
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
 
-        buffer = new BYTE[status.m_size];
-        if (file.Read(buffer, status.m_size) != (UINT)status.m_size)
+        DWORD fileSize = (DWORD)status.m_size;
+        buffer = new BYTE[fileSize];
+        if (file.Read(buffer, fileSize) != fileSize)
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
         file.Close();
 
         const S16Header* header = (const S16Header*)buffer;
-        const S16Entry* entries = (const S16Entry*)(buffer + sizeof(S16Header));
         int count = header->count;
+        if (sizeof(S16Header) + (size_t)count * sizeof(S16Entry) > fileSize)
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        const S16Entry* entries = (const S16Entry*)(buffer + sizeof(S16Header));
 
         images.SetSize(count);
         for (int i = 0; i < count; i++) {
-            // ORIGINAL BUG: the offsets and sizes in the table are not checked against the file size (a damaged file
-            // is read past the buffer), and a sprite whose Create throws is leaked
-            Sprite* sprite = new Sprite;
+            // FIXED (was ORIGINAL BUG): validate entry offsets/sizes against fileSize and clean up sprite on error
+            size_t pixelBytes = (size_t)entries[i].width * (size_t)entries[i].height * sizeof(WORD);
+            if (entries[i].offset > fileSize ||
+                (entries[i].width != 0 && pixelBytes / sizeof(WORD) / (size_t)entries[i].width != (size_t)entries[i].height) ||
+                pixelBytes > (size_t)(fileSize - entries[i].offset)) {
+                throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+            }
+            sprite = new Sprite;
             sprite->Create((const WORD*)(buffer + entries[i].offset), entries[i].width, entries[i].height,
                            header->flags & 1, TRUE);
             images[i] = sprite;
+            sprite = NULL;
         }
 
         delete[] buffer;
     }
     catch (CFileException* e) {
+        delete sprite;
         delete[] buffer;
+        Clear();
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
     }
     catch (CMemoryException* e) {
+        delete sprite;
         delete[] buffer;
+        Clear();
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
     }
     catch (CKitException e) {
+        delete sprite;
         delete[] buffer;
+        Clear();
         throw e;
     }
 }

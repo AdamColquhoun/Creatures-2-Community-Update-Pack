@@ -4,6 +4,7 @@
 // `push edi` saves come before the hive selection here, after it there), with the same operations, constants and
 // import call. All six are proven against Emergency.exe by behaviour tests.
 #include <windows.h>
+#include <stdio.h>
 #include <string.h>
 #include "registry.h"
 
@@ -22,28 +23,35 @@ CRegistry::CRegistry(LPCSTR company, LPCSTR product, LPCSTR version)
     char path[200];
     DWORD disposition;
 
-    // ORIGINAL BUG: the path is built with unbounded strcat into a 200-byte buffer (only the fixed, short game names
-    // are ever passed, so it does not overflow in practice)
-    strcpy(path, "SOFTWARE\\");
-    strcat(path, company);
-    strcat(path, "\\");
-    strcat(path, product);
-    strcat(path, "\\");
-    strcat(path, version);
+    m_hMachine = NULL;
+    m_hUser = NULL;
 
-    // ORIGINAL BUG: the results are not checked; a key that cannot be created leaves its member uninitialized
-    RegCreateKeyExA(HKEY_CURRENT_USER, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &m_hUser,
-                    &disposition);
-    RegCreateKeyExA(HKEY_LOCAL_MACHINE, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &m_hMachine,
-                    &disposition);
+    // FIXED (was ORIGINAL BUG): build path with bounded _snprintf instead of unbounded strcat
+    _snprintf(path, sizeof(path), "SOFTWARE\\%s\\%s\\%s",
+              company ? company : "", product ? product : "", version ? version : "");
+    path[sizeof(path) - 1] = '\0';
+
+    // FIXED (was ORIGINAL BUG): check RegCreateKeyExA results and leave failed handles as NULL (fall back to
+    // read-only open on HKLM for non-admin users)
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &m_hUser,
+                        &disposition) != ERROR_SUCCESS) {
+        m_hUser = NULL;
+    }
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &m_hMachine,
+                        &disposition) != ERROR_SUCCESS) {
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &m_hMachine) != ERROR_SUCCESS)
+            m_hMachine = NULL;
+    }
 }
 
 // Closes both keys.
 // 0x00402d90
 CRegistry::~CRegistry()
 {
-    RegCloseKey(m_hMachine);
-    RegCloseKey(m_hUser);
+    if (m_hMachine != NULL)
+        RegCloseKey(m_hMachine);
+    if (m_hUser != NULL)
+        RegCloseKey(m_hUser);
 }
 
 // Reads a raw value from the HKLM or HKCU key; TRUE when the value exists and fits in size bytes.
@@ -52,6 +60,8 @@ BOOL CRegistry::Query(BOOL machine, LPCSTR name, BYTE* data, DWORD size)
 {
     DWORD type;
     HKEY key = machine ? m_hMachine : m_hUser;
+    if (key == NULL)
+        return FALSE;
     return RegQueryValueExA(key, name, NULL, &type, data, &size) == ERROR_SUCCESS;
 }
 
@@ -61,7 +71,11 @@ void CRegistry::GetString(BOOL machine, LPCSTR name, char* buffer, DWORD size, L
 {
     if (!Query(machine, name, (BYTE*)buffer, size)) {
         SetString(machine, name, def);
-        strcpy(buffer, def);  // ORIGINAL BUG: the default is copied without checking it against size
+        // FIXED (was ORIGINAL BUG): copy def with bounds check and guaranteed NUL termination
+        if (buffer != NULL && size > 0)
+            lstrcpynA(buffer, def != NULL ? def : "", (int)size);
+    } else if (buffer != NULL && size > 0) {
+        buffer[size - 1] = '\0';
     }
 }
 
@@ -70,6 +84,8 @@ void CRegistry::GetString(BOOL machine, LPCSTR name, char* buffer, DWORD size, L
 BOOL CRegistry::SetString(BOOL machine, LPCSTR name, LPCSTR value)
 {
     HKEY key = machine ? m_hMachine : m_hUser;
+    if (key == NULL || value == NULL)
+        return FALSE;
     return RegSetValueExA(key, name, 0, REG_SZ, (const BYTE*)value, strlen(value) + 1) == ERROR_SUCCESS;
 }
 
@@ -78,5 +94,7 @@ BOOL CRegistry::SetString(BOOL machine, LPCSTR name, LPCSTR value)
 BOOL CRegistry::SetDword(BOOL machine, LPCSTR name, DWORD value)
 {
     HKEY key = machine ? m_hMachine : m_hUser;
+    if (key == NULL)
+        return FALSE;
     return RegSetValueExA(key, name, 0, REG_DWORD, (const BYTE*)&value, sizeof(DWORD)) == ERROR_SUCCESS;
 }

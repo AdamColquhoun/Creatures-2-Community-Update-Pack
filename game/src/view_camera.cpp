@@ -5,6 +5,7 @@
 // Field names m_value40 .. m_value54 are the glide state: remaining distance (40 / 44), distance travelled (48 / 4c)
 // and current speed (50 / 54), x and y respectively.
 #include <windows.h>
+#include <string.h>
 #include "object.h"
 #include "skeleton.h"
 #include "creature.h"
@@ -70,7 +71,9 @@ void ViewCamera::ScrollBy(int dx, int dy)
         return;
     }
     ScrollClamped(&dx, &dy);
-    ((SFCView*)g_mainView)->UpdateScrollRanges();
+    if (g_mainView != NULL) {
+        ((SFCView*)g_mainView)->UpdateScrollRanges();
+    }
 }
 
 // Scrolls horizontally; returns how far the view actually moved.
@@ -174,8 +177,8 @@ void ViewCamera::ScrollClamped(int* dx, int* dy)
             DWORD handle;
             Object* object;
             g_objects.GetNextAssoc(pos, handle, object);
-            if (object == NULL) {  // ORIGINAL QUIRK: a NULL entry ends the walk early (the map never holds one)
-                break;
+            if (object == NULL) {  // FIXED (was ORIGINAL QUIRK): skip NULL map entries instead of aborting the walk early
+                continue;
             }
             if (object->m_killed) {
                 continue;
@@ -201,8 +204,15 @@ void ViewCamera::ScrollTo(int left, int top, int mode)
         top -= (m_view.bottom - m_view.top) / 2;
     }
     if (!m_smooth && mode == 0) {
-        // ORIGINAL QUIRK: no return after the jump: the glide set-up below still runs (against the new view)
+        // FIXED (was ORIGINAL QUIRK): clear glide state and return immediately after JumpTo.
+        m_value40 = 0;
+        m_value50 = 0;
+        m_value48 = 0;
+        m_value44 = 0;
+        m_value54 = 0;
+        m_value4c = 0;
         JumpTo(left, top);
+        return;
     }
     int dx = left - m_view.left;
     int dy = top - m_view.top;
@@ -250,7 +260,9 @@ void ViewCamera::JumpTo(int left, int top)
     m_view.right = (oldRight - oldLeft) + left;
     m_view.bottom = height + newTop;
     m_moved = TRUE;
-    reinterpret_cast<SFCView*>(g_mainView)->UpdateScrollRanges();
+    if (g_mainView != NULL) {
+        reinterpret_cast<SFCView*>(g_mainView)->UpdateScrollRanges();
+    }
 }
 
 // Scrolls (gliding if enabled) so the selected creature sits centred across and 5/8 of the way down the view.
@@ -419,32 +431,6 @@ void ViewCamera::FollowTarget()
     }
 }
 
-// the glide speed for one axis (Glide; inlined in the original)
-// RECONSTRUCTION NOTE: not called. Glide below writes the same logic out once per axis, in the shape the original
-// compiler produced; this helper only documents it.
-static inline int GlideSpeed(int left, int speed, int travelled)
-{
-    if (left < 0) {
-        if (left >= -2) {
-            return left;
-        }
-        if (speed + travelled - 2 > left) {
-            return speed - 2;
-        }
-        return speed + 2 <= -4 ? speed + 2 : -4;
-    }
-    if (left > 0) {
-        if (left <= 2) {
-            return left;
-        }
-        if (speed + travelled + 2 < left) {
-            return speed + 2;
-        }
-        return speed - 2 >= 4 ? speed - 2 : 4;
-    }
-    return 0;
-}
-
 // One frame of a glide started by ScrollTo, per axis: speeds up by 2 while the distance left exceeds speed plus
 // distance travelled, then slows by 2 (not below 4), and covers the last 1 or 2 pixels exactly. TRUE while moving.
 // 0x0041a8c0
@@ -567,14 +553,16 @@ ViewCamera::~ViewCamera()
 // 0x00419df0
 BOOL ViewCamera::SetWindows(HWND window, HWND palette)
 {
-    RECT rect;
-    GetWindowRect(window, &rect);  // ORIGINAL QUIRK: the rectangle is never used
+    // FIXED (was ORIGINAL QUIRK): removed unused GetWindowRect call; delete caught CMemoryException.
+    (void)window;
+    FreeSurfaces();
     BOOL created;
     try {
         m_value68 = new RenderTarget;
         created = m_value68->Create(palette);
     } catch (CMemoryException* e) {
         e->ReportError(MB_OK, 0);
+        e->Delete();
         created = FALSE;
     }
     if (!created) {
@@ -597,6 +585,9 @@ void ViewCamera::FreeSurfaces()
 // 0x00419ed0
 BOOL ViewCamera::WriteRect(CFile* file, RECT* rect)
 {
+    if (m_value68 == NULL) {
+        return FALSE;
+    }
     return m_value68->WriteRect(file, rect);
 }
 
@@ -604,12 +595,15 @@ BOOL ViewCamera::WriteRect(CFile* file, RECT* rect)
 // 0x00419ef0
 void ViewCamera::Draw(CDC* dc)
 {
+    (void)dc;
     m_ready = TRUE;
     m_moved = TRUE;
     try {
         Update();
     } catch (CRenderException&) {
-        PostMessageA(((CWnd*)g_mainFrame)->m_hWnd, WM_CLOSE, 0, 0);
+        if (g_mainFrame != NULL && ((CWnd*)g_mainFrame)->m_hWnd != NULL) {
+            PostMessageA(((CWnd*)g_mainFrame)->m_hWnd, WM_CLOSE, 0, 0);
+        }
     }
 }
 
@@ -617,6 +611,7 @@ void ViewCamera::Draw(CDC* dc)
 // 0x00419f60
 void ViewCamera::Resize(UINT type, int cx, int cy)
 {
+    (void)type;
     if (cx == 0 || cy == 0) {
         return;
     }
@@ -637,7 +632,9 @@ void ViewCamera::Resize(UINT type, int cx, int cy)
         }
         Update();
     } catch (CRenderException&) {
-        PostMessageA(((CWnd*)g_mainFrame)->m_hWnd, WM_CLOSE, 0, 0);
+        if (g_mainFrame != NULL && ((CWnd*)g_mainFrame)->m_hWnd != NULL) {
+            PostMessageA(((CWnd*)g_mainFrame)->m_hWnd, WM_CLOSE, 0, 0);
+        }
     }
 }
 
@@ -663,14 +660,14 @@ RECT g_dirtyRects[640];  // 0x00477188
 int g_dirtyRectCount;    // 0x00479990
 
 // Queues a world rectangle for redrawing on the next frame (e.g. where an object was and now is).
-// ORIGINAL BUG: nothing stops more than 640 rectangles being queued; the 641st overwrites the globals after the
-// array, starting with g_dirtyRectCount itself. Merging overlapping rectangles makes this unlikely in play.
+// FIXED (was ORIGINAL BUG): bounds-check g_dirtyRectCount against 640; when full, merge into the last entry and
+// request a full redraw instead of writing past g_dirtyRects.
 // 0x0041aab0
 void ViewCamera::AddDirtyRect(RECT* rect)
 {
     // Moved by a world width when it is more than half a world from the view (the world wraps), made exclusive, and
     // dropped when it misses the view. Otherwise the first queued rectangle it overlaps grows to cover it, or it is
-    // queued (the list is not checked for room).
+    // queued.
     int left = rect->left;
     int top = rect->top;
     int bottom = rect->bottom + 1;
@@ -696,6 +693,15 @@ void ViewCamera::AddDirtyRect(RECT* rect)
             return;
         }
     }
+    if (g_dirtyRectCount >= 640) {
+        RECT* last = &g_dirtyRects[639];
+        if (left < last->left) last->left = left;
+        if (top < last->top) last->top = top;
+        if (right > last->right) last->right = right;
+        if (bottom > last->bottom) last->bottom = bottom;
+        m_moved = TRUE;
+        return;
+    }
     queued->left = left;
     queued->top = top;
     queued->right = right;
@@ -716,13 +722,14 @@ int g_entityViewPlane[640];  // 0x00475d88 and planes (0x7fff once drawn)
 
 // RenderSystem.h's DirectDraw check (inlined): a failed call records where it was, ThrowLastError, and Update returns
 static const char kRenderSystemFile[] = "C:\\C2Dev\\Small Furries\\RenderSystem.h";
-#define RENDER_CHECK(expr, line)                      \
-    g_renderResult = (expr);                          \
-    if (!DD_ACCEPTABLE(g_renderResult)) {             \
-        g_renderErrorLine = (line);                   \
-        strcpy(g_renderErrorFile, kRenderSystemFile); \
-        ThrowLastError();                             \
-        return;                                       \
+static const int RENDER_ERROR_FILE_SIZE = 0x104;
+#define RENDER_CHECK(expr, line)                                          \
+    g_renderResult = (expr);                                              \
+    if (!DD_ACCEPTABLE(g_renderResult)) {                                 \
+        g_renderErrorLine = (line);                                       \
+        lstrcpynA(g_renderErrorFile, kRenderSystemFile, RENDER_ERROR_FILE_SIZE); \
+        ThrowLastError();                                                 \
+        return;                                                           \
     }
 
 static const DWORD SURFACE_DESC_SIZE = 0x6c;           // sizeof (DDSURFACEDESC) on the target
@@ -738,9 +745,13 @@ static int CollectEntities(RECT* view)
 {
     int count = 0;
     for (int k = 0; k < g_entities.m_nSize; k++) {
-        if (((Entity*)g_entities.m_pData[k])->IsInView(view)) {
+        Entity* ent = (Entity*)g_entities.m_pData[k];
+        if (ent != NULL && ent->IsInView(view)) {
+            if (count >= 640) {
+                break;
+            }
             g_entityViewIndex[count] = k;
-            g_entityViewPlane[count] = ((Entity*)g_entities.m_pData[k])->GetPlane();
+            g_entityViewPlane[count] = ent->GetPlane();
             count++;
         }
     }
@@ -773,7 +784,7 @@ void ViewCamera::Update()
     // surface is locked and drawn: everything (m_moved), or only the queued dirty rectangles; then unlocked and put on
     // the window. The map overlay (m_showMap: room outlines and lines, the vehicles' carrying areas) and m_dirty's outline
     // follow.
-    if (!m_ready || !g_renderReady) {
+    if (!m_ready || !g_renderReady || m_value68 == NULL || g_mainView == NULL || g_mainView->m_camera == NULL) {
         return;
     }
     RECT screen;
@@ -805,25 +816,36 @@ void ViewCamera::Update()
         return;
     }
     RenderTarget* target = m_value68;
+    if (target->m_surface == NULL) {
+        return;
+    }
     DdSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
     desc.dwSize = SURFACE_DESC_SIZE;
     desc.lpSurface = NULL;
     RENDER_CHECK(target->m_surface->Lock(NULL, &desc, 0, NULL), 0x104);
+    if (desc.lpSurface == NULL) {
+        target->m_surface->Unlock(NULL);
+        return;
+    }
     target->m_bits = (WORD*)desc.lpSurface;
     target->m_pitch = desc.lPitch >> 1;
-    int slot;
+    int slot = 0;
     if (m_moved) {
         // everything: the tiles (columns wrapped to the map), the entities in plane order, the weather
         if (g_mainView->m_camera == this) {
             g_dirtyRectCount = 0;
         }
-        for (int row = m_view.top / g_value480518; row <= (m_view.bottom - 1) / g_value480518; row++) {
-            for (int column = m_view.left / g_value48051c; column <= (m_view.right - 1) / g_value48051c; column++) {
-                // RECONSTRUCTION NOTE: g_mapHeight is in fact the number of tile columns and g_mapWidth the number of
-                // rows (the world width is g_mapHeight * tile width); the names are early guesses kept for consistency.
-                int wrapped = column % g_mapHeight;
-                g_map->m_backing->Image(wrapped * g_mapWidth + row).Draw(m_value68, g_value48051c * wrapped,
-                                                                         g_value480518 * row, &m_view);
+        if (g_map != NULL && g_map->m_backing != NULL && g_value480518 > 0 && g_value48051c > 0 && g_mapHeight > 0) {
+            for (int row = m_view.top / g_value480518; row <= (m_view.bottom - 1) / g_value480518; row++) {
+                for (int column = m_view.left / g_value48051c; column <= (m_view.right - 1) / g_value48051c; column++) {
+                    // RECONSTRUCTION NOTE: g_mapHeight is in fact the number of tile columns and g_mapWidth the number of
+                    // rows (the world width is g_mapHeight * tile width); the names are early guesses kept for consistency.
+                    int wrapped = column % g_mapHeight;
+                    if (wrapped < 0) wrapped += g_mapHeight;
+                    g_map->m_backing->Image(wrapped * g_mapWidth + row).Draw(m_value68, g_value48051c * wrapped,
+                                                                             g_value480518 * row, &m_view);
+                }
             }
         }
         int count = CollectEntities(&m_view);
@@ -836,10 +858,13 @@ void ViewCamera::Update()
         }
         if (g_mainView->m_camera == this) {
             // the main view: unlocked, the cursor sprite saved and drawn, the whole surface shown; the cursor's place queued
+            m_value68->m_bits = NULL;
             RENDER_CHECK(m_value68->m_surface->Unlock(NULL), 0x10c);
-            RENDER_CHECK(g_cursorSave->Blt(&g_cursorSourceRect, g_backSurface, &g_cursorScreenRect, BLT_WAIT_ASYNC, NULL), 0x1bf);
-            RENDER_CHECK(g_backSurface->Blt(&g_cursorScreenRect, g_cursorSurface, &g_cursorSourceRect, BLT_WAIT_ASYNC_KEYSRC, NULL), 0x1c0);
-            g_cursorSaved = TRUE;
+            if (g_cursorSave != NULL && g_backSurface != NULL && g_cursorSurface != NULL) {
+                RENDER_CHECK(g_cursorSave->Blt(&g_cursorSourceRect, g_backSurface, &g_cursorScreenRect, BLT_WAIT_ASYNC, NULL), 0x1bf);
+                RENDER_CHECK(g_backSurface->Blt(&g_cursorScreenRect, g_cursorSurface, &g_cursorSourceRect, BLT_WAIT_ASYNC_KEYSRC, NULL), 0x1c0);
+                g_cursorSaved = TRUE;
+            }
             if (!m_value68->PresentWindow()) {
                 ThrowLastError();
                 return;
@@ -849,6 +874,7 @@ void ViewCamera::Update()
         } else {
             // another view: unlocked, the cursor sprite (up to 64 x 64, clipped to the view) drawn at its place, the tag
             // image (m_tag: frame = the macro target's genus - 1, at the view's corner), the whole surface shown
+            m_value68->m_bits = NULL;
             RENDER_CHECK(m_value68->m_surface->Unlock(NULL), 0x10c);
             DdSurface* surface = m_value68->m_surface;
             int width = m_view.right - m_view.left;
@@ -883,30 +909,36 @@ void ViewCamera::Update()
             }
             from.bottom = down;
             to.bottom = down + screen.top;
-            RENDER_CHECK(surface->Blt(&to, g_cursorSurface, &from, BLT_WAIT_ASYNC_KEYSRC, NULL), 0x1e7);
-            if (m_tag != 0) {
+            if (g_cursorSurface != NULL) {
+                RENDER_CHECK(surface->Blt(&to, g_cursorSurface, &from, BLT_WAIT_ASYNC_KEYSRC, NULL), 0x1e7);
+            }
+            if (m_tag != 0 && g_macroTarget != NULL) {
+                memset(&desc, 0, sizeof(desc));
                 desc.dwSize = SURFACE_DESC_SIZE;
                 desc.lpSurface = NULL;
                 RENDER_CHECK(m_value68->m_surface->Lock(NULL, &desc, 0, NULL), 0x104);
-                m_value68->m_bits = (WORD*)desc.lpSurface;
-                m_value68->m_pitch = desc.lPitch >> 1;
-                if (m_backing == NULL) {
-                    m_backing = AcquireBacking(m_tag, 0, 3, 0);
-                    if (m_backing != NULL) {
-                        CClassifier classifier = ((Object*)g_macroTarget)->GetClassifier();
-                        m_backing->Image((classifier.m_ids & 0xff) - 1).DrawMasked(m_value68, m_view.left, m_view.top,
-                                                                                    &m_view);
+                if (desc.lpSurface != NULL) {
+                    m_value68->m_bits = (WORD*)desc.lpSurface;
+                    m_value68->m_pitch = desc.lPitch >> 1;
+                    if (m_backing == NULL) {
+                        m_backing = AcquireBacking(m_tag, 0, 3, 0);
+                        if (m_backing != NULL) {
+                            CClassifier classifier = ((Object*)g_macroTarget)->GetClassifier();
+                            m_backing->Image((classifier.m_ids & 0xff) - 1).DrawMasked(m_value68, m_view.left, m_view.top,
+                                                                                        &m_view);
+                        } else {
+                            m_tag = 0;
+                        }
                     } else {
-                        m_tag = 0;
-                    }
-                } else {
-                    CClassifier classifier = ((Object*)g_macroTarget)->GetClassifier();
-                    CImage& image = m_backing->Image((classifier.m_ids & 0xff) - 1);
-                    if (image.Lock()) {
-                        DrawPixelsMasked(&image.m_data, m_value68, m_view.left, m_view.top, image.m_dim10, image.m_dim12,
-                                         &m_view);
+                        CClassifier classifier = ((Object*)g_macroTarget)->GetClassifier();
+                        CImage& image = m_backing->Image((classifier.m_ids & 0xff) - 1);
+                        if (image.Lock()) {
+                            DrawPixelsMasked(&image.m_data, m_value68, m_view.left, m_view.top, image.m_dim10, image.m_dim12,
+                                             &m_view);
+                        }
                     }
                 }
+                m_value68->m_bits = NULL;
                 RENDER_CHECK(m_value68->m_surface->Unlock(NULL), 0x10c);
             }
             if (!m_value68->PresentWindow()) {
@@ -938,13 +970,16 @@ void ViewCamera::Update()
                 }
                 int offsetX = clip.left - m_view.left;
                 int offsetY = clip.top - m_view.top;
-                for (int row = clip.top / g_value480518; row <= (clip.bottom - 1) / g_value480518; row++) {
-                    for (int column = clip.left / g_value48051c; column <= (clip.right - 1) / g_value48051c; column++) {
-                        int wrapped = column % g_mapHeight;
-                        CImage& tile = g_map->m_backing->Image(wrapped * g_mapWidth + row);
-                        if (tile.Lock()) {
-                            DrawPixelsAt(&tile.m_data, m_value68, wrapped * g_value48051c, g_value480518 * row, tile.m_dim10,
-                                         tile.m_dim12, &clip, offsetX, offsetY);
+                if (g_map != NULL && g_map->m_backing != NULL && g_value480518 > 0 && g_value48051c > 0 && g_mapHeight > 0) {
+                    for (int row = clip.top / g_value480518; row <= (clip.bottom - 1) / g_value480518; row++) {
+                        for (int column = clip.left / g_value48051c; column <= (clip.right - 1) / g_value48051c; column++) {
+                            int wrapped = column % g_mapHeight;
+                            if (wrapped < 0) wrapped += g_mapHeight;
+                            CImage& tile = g_map->m_backing->Image(wrapped * g_mapWidth + row);
+                            if (tile.Lock()) {
+                                DrawPixelsAt(&tile.m_data, m_value68, wrapped * g_value48051c, g_value480518 * row, tile.m_dim10,
+                                             tile.m_dim12, &clip, offsetX, offsetY);
+                            }
                         }
                     }
                 }
@@ -959,7 +994,7 @@ void ViewCamera::Update()
         for (CWeatherEffect* effect = g_weatherEffects; effect != NULL;) {
             effect = effect->Draw(m_value68, &m_view, 0, 0);
         }
-        if (m_tag != 0) {
+        if (m_tag != 0 && g_macroTarget != NULL) {
             if (m_backing == NULL) {
                 m_backing = AcquireBacking(m_tag, 0, 3, 0);
                 if (m_backing == NULL) {
@@ -974,10 +1009,11 @@ void ViewCamera::Update()
                 }
             }
         }
+        m_value68->m_bits = NULL;
         RENDER_CHECK(m_value68->m_surface->Unlock(NULL), 0x10c);
         // shown rectangle by rectangle (relative to the view); the main view saves and
         // draws the cursor sprite first, and queues the cursor's place again afterwards
-        if (g_mainView->m_camera == this) {
+        if (g_mainView->m_camera == this && g_cursorSave != NULL && g_backSurface != NULL && g_cursorSurface != NULL) {
             RENDER_CHECK(g_cursorSave->Blt(&g_cursorSourceRect, g_backSurface, &g_cursorScreenRect, BLT_WAIT_ASYNC, NULL), 0x1bf);
             RENDER_CHECK(g_backSurface->Blt(&g_cursorScreenRect, g_cursorSurface, &g_cursorSourceRect, BLT_WAIT_ASYNC_KEYSRC, NULL), 0x1c0);
             g_cursorSaved = TRUE;
@@ -1014,7 +1050,7 @@ void ViewCamera::Update()
             g_mainView->m_camera->AddDirtyRect(&again);
         }
     }
-    if (m_showMap) {
+    if (m_showMap && g_map != NULL) {
         m_value68->BeginOverlay();
         for (int k = 0; k < MAP_SLOT_COUNT; k++) {
             CRoom* room = (CRoom*)g_map->m_slots[k];
@@ -1039,7 +1075,7 @@ void ViewCamera::Update()
             Object* object;
             g_objects.GetNextAssoc(position, handle, object);
             if (object == NULL) {
-                break;
+                continue;
             }
             if (object->m_killed) {
                 continue;

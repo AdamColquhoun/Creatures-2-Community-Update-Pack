@@ -67,7 +67,8 @@ const AFX_MSGMAP CEmergencyDlg::messageMap = {&CEmergencyDlg::_GetBaseMessageMap
 CEmergencyDlg::CEmergencyDlg(CWnd* pParent)
     : CBitmapDialog(CEmergencyDlg::IDD, CString(theApp.GetDirectory(DIRECTORY_APPLET_DATA)) + kWallpaperFile, pParent)
 {
-    m_hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
+    CWinApp* app = AfxGetApp();
+    m_hIcon = (app != NULL) ? app->LoadIcon(IDR_MAINFRAME) : NULL;
 }
 
 // Binds the three command buttons to their controls.
@@ -174,20 +175,28 @@ void CEmergencyDlg::OnRestoreWorld()
     CString historyDirectory(theApp.GetDirectory(DIRECTORY_HISTORY));
     CString backupDirectory = mainDirectory + kBackupDirectory;
 
-    // LOGIC NOTE: CopyFiles almost always returns TRUE (see file_ops.cpp), so the failure message is practically
-    // never shown.
     BOOL success = TRUE;
-    success &= CopyFiles(backupDirectory, mainDirectory, g_worldFile);
-    success &= CopyFiles(backupDirectory, historyDirectory, kCreatureFiles);
-    success &= CopyFiles(backupDirectory, historyDirectory, kPhotoFiles);
-    success &= CopyFiles(backupDirectory, historyDirectory, kGameLogFiles);
-    success &= CopyFiles(backupDirectory, imagesDirectory, g_imageFiles);
-    if (success)
+    if (mainDirectory.IsEmpty() || imagesDirectory.IsEmpty() || historyDirectory.IsEmpty()) {
+        success = FALSE;
+    } else {
+        if (!CopyFiles(backupDirectory, mainDirectory, g_worldFile))
+            success = FALSE;
+        if (!CopyFiles(backupDirectory, historyDirectory, kCreatureFiles))
+            success = FALSE;
+        if (!CopyFiles(backupDirectory, historyDirectory, kPhotoFiles))
+            success = FALSE;
+        if (!CopyFiles(backupDirectory, historyDirectory, kGameLogFiles))
+            success = FALSE;
+        if (!CopyFiles(backupDirectory, imagesDirectory, g_imageFiles))
+            success = FALSE;
+    }
+    if (success) {
         AfxMessageBox(IDP_WORLD_RESTORED);
-    else
-        AfxMessageBox(IDP_RESTORE_FAILED, MB_OKCANCEL);  // ORIGINAL QUIRK: an error message with OK and Cancel buttons
+        theApp.m_registry.SetDword(TRUE, kCrashDetectorValue, 0);
+    } else {
+        AfxMessageBox(IDP_RESTORE_FAILED, MB_OK);  // FIXED (was ORIGINAL QUIRK): error message uses MB_OK instead of MB_OKCANCEL
+    }
 
-    theApp.m_registry.SetDword(TRUE, kCrashDetectorValue, 0);
     // ORIGINAL QUIRK: disabled only until the next OnTimer (100 ms), which enables it again while the game is not running
     m_restoreButton.EnableWindow(FALSE);
 }
@@ -204,18 +213,23 @@ void CEmergencyDlg::OnNewWorld()
     CString edenFile = mainDirectory + g_edenFile;
     CString worldFile = mainDirectory + g_worldFile;
     try {
-        // ORIGINAL BUG: CopyFile's result is ignored: a failed copy (e.g. Eden.sfc missing) keeps the old world but
-        // still deletes the history and reports success
-        CopyFile(edenFile, worldFile, FALSE);
-        DeleteFiles(historyDirectory, kGameLogFiles);
-        DeleteFiles(historyDirectory, kPhotoFiles);
-        DeleteFiles(historyDirectory, kCreatureFiles);
-        theApp.m_registry.SetDword(TRUE, kCrashDetectorValue, 0);
-        CString eggstraKey(kEggstraKey);
-        RegDeleteKey(HKEY_CURRENT_USER, eggstraKey);
-        AfxMessageBox(IDP_NEW_WORLD_CREATED);
-    } catch (CFileException*) {
-        // ORIGINAL QUIRK: dead handler (DeleteFiles catches its own CFileExceptions); it would also leak the exception
+        // FIXED (was ORIGINAL BUG): check CopyFile's result before deleting history or reporting success
+        if (mainDirectory.IsEmpty() || !CopyFile(edenFile, worldFile, FALSE)) {
+            AfxMessageBox(IDP_NEW_WORLD_FAILED);
+        } else {
+            if (!historyDirectory.IsEmpty()) {
+                DeleteFiles(historyDirectory, kGameLogFiles);
+                DeleteFiles(historyDirectory, kPhotoFiles);
+                DeleteFiles(historyDirectory, kCreatureFiles);
+            }
+            theApp.m_registry.SetDword(TRUE, kCrashDetectorValue, 0);
+            CString eggstraKey(kEggstraKey);
+            RegDeleteKey(HKEY_CURRENT_USER, eggstraKey);
+            AfxMessageBox(IDP_NEW_WORLD_CREATED);
+        }
+    } catch (CFileException* e) {
+        // FIXED (was ORIGINAL QUIRK): delete the caught exception if one ever reaches this handler
+        e->Delete();
         AfxMessageBox(IDP_NEW_WORLD_FAILED);
     }
     // ORIGINAL QUIRK: disabled only until the next OnTimer (100 ms), which enables it again while the game is not running
@@ -228,9 +242,9 @@ void CEmergencyDlg::OnLaunch()
 {
     CString mainDirectory(theApp.GetDirectory(DIRECTORY_MAIN));
     CString launcher = mainDirectory + kLauncherFile;
-    // ORIGINAL QUIRK: ShellExecute's result is ignored: the dialog closes even when the Launcher does not start
-    ShellExecute(GetSafeHwnd(), NULL, launcher, NULL, mainDirectory, SW_SHOWNORMAL);
-    OnOK();  // virtual in MFC (vtable +0xcc); mfc_app.h models CDialog::OnOK as a direct call
+    // FIXED (was ORIGINAL QUIRK): only close the dialog when ShellExecute succeeds (> 32)
+    if ((int)(INT_PTR)ShellExecute(GetSafeHwnd(), NULL, launcher, NULL, mainDirectory, SW_SHOWNORMAL) > 32)
+        OnOK();  // virtual in MFC (vtable +0xcc); mfc_app.h models CDialog::OnOK as a direct call
 }
 
 // Enables the buttons only while the game is not running.

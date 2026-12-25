@@ -38,15 +38,19 @@ MedicineCabinet::~MedicineCabinet()
 // 0x00405ba0: reads one COB file; its medicines are added after the others
 void MedicineCabinet::AddFile(LPCSTR path)
 {
+    CobFile* file = NULL;
     try
     {
-        CobFile* file = new CobFile(path);
+        file = new CobFile(path);
         m_cobFiles.Add(file);
-        for (int i = 0; i < file->m_medicines.GetSize(); i++)
-            m_medicines.Add(file->m_medicines[i]);
+        CobFile* added = file;
+        file = NULL;
+        for (int i = 0; i < added->m_medicines.GetSize(); i++)
+            m_medicines.Add(added->m_medicines[i]);
     }
     catch (CMemoryException* e)
     {
+        delete file;
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY));
@@ -75,17 +79,26 @@ void MedicineCabinet::LoadDirectory(LPCSTR directory, int unused)
             continue;
         file = found.cFileName;
         if (_stricmp(file.Right(4), ".cob") == 0)
-            AddFile(path + file);
+        {
+            try
+            {
+                AddFile(path + file);
+            }
+            catch (CKitException e)
+            {
+                e.Show();
+            }
+        }
     } while (FindNextFile(search, &found));
 
-    if (GetLastError() != ERROR_NO_MORE_FILES)
+    DWORD lastError = GetLastError();
+    // FIXED (was ORIGINAL BUG): always close the search handle and catch per-file COB errors so remaining files still load
+    FindClose(search);
+    if (lastError != ERROR_NO_MORE_FILES)
     {
         char buffer[512];
-        // ORIGINAL BUG: the search handle is not closed when the search fails (nor when AddFile throws for a bad COB
-        // file, which also stops the rest of the directory loading)
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_FINDING_COB_FILES));
     }
-    FindClose(search);
 }
 
 // Empties the cabinet, deleting the COB files (and with them their medicines).

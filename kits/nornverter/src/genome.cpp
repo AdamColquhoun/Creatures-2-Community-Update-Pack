@@ -54,7 +54,6 @@ const CRuntimeClass CGenome::classCGenome = {  // schema: the original's (VERSIO
     "CGenome", sizeof(CGenome), 0x80000002, &CGenome::CreateObject, &CGenome_GetBaseClass, NULL};
 static const AFX_CLASSINIT _init_CGenome(RUNTIME_CLASS(CGenome));
 
-static const DWORD s_genomeMagic = 0x32616e64;  // Creatures2.exe 0x00464118 "dna2", the genome file header
 int g_mutationCount;                            // Creatures2.exe 0x00479c28
 extern unsigned char* g_doc;                    // Creatures2.exe 0x00481e04 the SFCDoc (its CGameLog at +0x1f0)
 
@@ -115,11 +114,12 @@ CGenome::~CGenome()
 void CGenome::Serialize(CArchive& ar)
 {
     if (ar.IsStoring()) {
-        ar << (DWORD)m_length;
+        int len = (m_data != NULL && m_length > 0) ? m_length : 0;
+        ar << (DWORD)len;
         ar << (DWORD)m_fileId;
         ar << (DWORD)m_gender;
         ar << (BYTE)m_stage;
-        for (int i = 0; i < m_length; i++) {
+        for (int i = 0; i < len; i++) {
             ar << (BYTE)m_data[i];
         }
     } else {
@@ -127,10 +127,17 @@ void CGenome::Serialize(CArchive& ar)
         ar >> (DWORD&)m_fileId;
         ar >> (DWORD&)m_gender;
         ar >> (BYTE&)m_stage;
-        m_data = (BYTE*)operator new(m_length);
-        m_cursor = m_data;
-        for (int i = 0; i < m_length; i++) {
-            ar >> (BYTE&)m_data[i];
+        operator delete(m_data);
+        m_data = NULL;
+        m_cursor = NULL;
+        if (m_length < 0)
+            m_length = 0;
+        if (m_length > 0) {
+            m_data = (BYTE*)operator new(m_length);
+            m_cursor = m_data;
+            for (int i = 0; i < m_length; i++) {
+                ar >> (BYTE&)m_data[i];
+            }
         }
     }
 }

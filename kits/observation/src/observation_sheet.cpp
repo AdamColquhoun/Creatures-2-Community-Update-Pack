@@ -68,6 +68,9 @@ CObservationSheet::CObservationSheet(LPCSTR pszCaption, CWnd* pParentWnd)
 {
     m_cover.Init(this, 0x82, "Observation.bmp");
     AddPage(&m_cover);
+    m_value23f4 = 0;
+    m_tabMarginX = 0;
+    m_tabMarginY = 0;
     m_maxWidth = -1;
     m_maxHeight = -1;
 }
@@ -96,9 +99,13 @@ BOOL CObservationSheet::OnInitDialog()
     {
         if (AppletMenusEnabled())
         {
-            menu.Attach(::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(0x87), RT_MENU), MAKEINTRESOURCE(0x87)));
-            ::SetMenu(m_hWnd, menu.GetSafeHmenu());
-            menu.Detach();
+            HMENU hMenu = ::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(0x87), RT_MENU), MAKEINTRESOURCE(0x87));
+            if (hMenu != NULL)
+            {
+                menu.Attach(hMenu);
+                ::SetMenu(m_hWnd, menu.GetSafeHmenu());
+                menu.Detach();
+            }
         }
     }
     catch (CKitException e)
@@ -114,9 +121,12 @@ BOOL CObservationSheet::OnInitDialog()
     RECT tab;
     ::GetClientRect(m_hWnd, &client);
     CWnd* tabControl = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-    ::GetWindowRect(tabControl->m_hWnd, &tab);
-    m_tabMarginX = (client.right - client.left) - (tab.right - tab.left);
-    m_tabMarginY = (client.bottom - client.top) - (tab.bottom - tab.top);
+    if (tabControl != NULL)
+    {
+        ::GetWindowRect(tabControl->m_hWnd, &tab);
+        m_tabMarginX = (client.right - client.left) - (tab.right - tab.left);
+        m_tabMarginY = (client.bottom - client.top) - (tab.bottom - tab.top);
+    }
 
     ::GetWindowRect(m_hWnd, &client);
     m_maxWidth = client.right - client.left;
@@ -146,19 +156,22 @@ BOOL CObservationSheet::OnGameConnected(GameLink* game)
             {
                 if (ImageList_AddMasked(m_images.m_hImageList, (HBITMAP)bitmap.GetSafeHandle(), 0xff00) != -1)
                 {
-                    item.mask = TCIF_IMAGE;  // ORIGINAL QUIRK: already set above
+                    // FIXED (was ORIGINAL QUIRK): removed redundant item.mask = TCIF_IMAGE assignment
                     CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
                     // create every page's window before the tab icons are set
                     SetActivePage(2);
                     SetActivePage(0);
-                    CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
-                                                                     (LPARAM)m_images.GetSafeHandle()));
-                    item.iImage = 0;
-                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
-                    item.iImage = 1;
-                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
-                    item.iImage = 2;
-                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                    if (tab != NULL)
+                    {
+                        CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
+                                                                         (LPARAM)m_images.GetSafeHandle()));
+                        item.iImage = 0;
+                        ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
+                        item.iImage = 1;
+                        ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
+                        item.iImage = 2;
+                        ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                    }
                 }
             }
         }
@@ -207,19 +220,21 @@ void CObservationSheet::OnSize(UINT nType, int cx, int cy)
         // and every created page fills the tab control's display area
         RECT rect;
         ::GetClientRect(m_hWnd, &rect);
-        CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0))
-            ->SetWindowPos(NULL, 0, 0, (rect.right - m_tabMarginX) - rect.left, (rect.bottom - m_tabMarginY) - rect.top,
-                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        ::GetWindowRect(CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0))->m_hWnd, &rect);
-        ::SendMessage(CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0))->m_hWnd, TCM_ADJUSTRECT,
-                      FALSE, (LPARAM)&rect);
-        for (int i = 0; i < GetPageCount(); i++)
+        CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
+        if (tab != NULL)
         {
-            CPropertyPage* page = GetPage(i);
-            if (page->m_hWnd != NULL)
+            tab->SetWindowPos(NULL, 0, 0, (rect.right - m_tabMarginX) - rect.left, (rect.bottom - m_tabMarginY) - rect.top,
+                              SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ::GetWindowRect(tab->m_hWnd, &rect);
+            ::SendMessage(tab->m_hWnd, TCM_ADJUSTRECT, FALSE, (LPARAM)&rect);
+            for (int i = 0; i < GetPageCount(); i++)
             {
-                page->SetWindowPos(NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
-                                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                CPropertyPage* page = GetPage(i);
+                if (page != NULL && page->m_hWnd != NULL)
+                {
+                    page->SetWindowPos(NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+                                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
             }
         }
     }
@@ -242,7 +257,8 @@ void CObservationSheet::OnMessage7()
 void CObservationSheet::OnInitMenu(CMenu* pMenu)
 {
     Default();
-    ::CheckMenuItem(pMenu->m_hMenu, 0x8008, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    if (pMenu != NULL && pMenu->m_hMenu != NULL)
+        ::CheckMenuItem(pMenu->m_hMenu, 0x8008, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
 }
 
 // Menu command 0x8008: toggles Keep on top.
@@ -264,21 +280,24 @@ void CObservationSheet::RestoreSize()
 void CObservationSheet::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
 {
     // the window keeps its initial size; on the Details tab (index 1) only a minimum is set
-    CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-    // ORIGINAL QUIRK: m_hWnd is tested only after it has been used to find the tab control
-    if (m_hWnd != NULL && tab != NULL && m_maxWidth != -1 && m_maxHeight != -1)
+    // FIXED (was ORIGINAL QUIRK): test m_hWnd != NULL before sending PSM_GETTABCONTROL to it
+    if (lpMMI != NULL && m_hWnd != NULL && m_maxWidth != -1 && m_maxHeight != -1)
     {
-        if (::SendMessage(tab->m_hWnd, TCM_GETCURSEL, 0, 0) == 1)
+        CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
+        if (tab != NULL)
         {
-            lpMMI->ptMinTrackSize.x = m_maxWidth - 0x20;
-            lpMMI->ptMinTrackSize.y = m_maxHeight / 2;
-            Default();
-            return;
+            if (::SendMessage(tab->m_hWnd, TCM_GETCURSEL, 0, 0) == 1)
+            {
+                lpMMI->ptMinTrackSize.x = m_maxWidth - 0x20;
+                lpMMI->ptMinTrackSize.y = m_maxHeight / 2;
+                Default();
+                return;
+            }
+            lpMMI->ptMinTrackSize.x = m_maxWidth;
+            lpMMI->ptMinTrackSize.y = m_maxHeight;
+            lpMMI->ptMaxTrackSize.x = m_maxWidth;
+            lpMMI->ptMaxTrackSize.y = m_maxHeight;
         }
-        lpMMI->ptMinTrackSize.x = m_maxWidth;
-        lpMMI->ptMinTrackSize.y = m_maxHeight;
-        lpMMI->ptMaxTrackSize.x = m_maxWidth;
-        lpMMI->ptMaxTrackSize.y = m_maxHeight;
     }
     Default();
 }

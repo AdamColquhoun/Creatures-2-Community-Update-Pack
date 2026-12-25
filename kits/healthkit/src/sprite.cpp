@@ -43,17 +43,28 @@ Sprite::~Sprite()
 // Copies srcPixels (if any) and builds the mask with the first pixel as the transparent colour.
 void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
 {
-    UINT count = srcWidth * srcHeight;
     char text[1024];
     try {
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
         mask = NULL;
+        width = 0;
+        height = 0;
+        rgb565 = srcRgb565;
+        if (srcWidth <= 0 || srcHeight <= 0)
+            return;
+        if ((UINT)srcWidth > 0x7FFFFFFFU / sizeof(WORD) / (UINT)srcHeight)
+            throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+        UINT count = (UINT)srcWidth * (UINT)srcHeight;
         pixels = new WORD[count];
         height = srcHeight;
-        rgb565 = srcRgb565;
         width = srcWidth;
         if (srcPixels != NULL)
             memcpy(pixels, srcPixels, count * sizeof(WORD));
-        if (buildMask)
+        else
+            memset(pixels, 0, count * sizeof(WORD));
+        if (buildMask && count > 0)
             BuildMask(pixels[0]);
     }
     catch (CMemoryException* e) {
@@ -71,7 +82,9 @@ void Sprite::BuildMask(WORD transparent)
     try {
         delete[] mask;
         mask = NULL;
-        UINT count = width * height;
+        if (pixels == NULL || width <= 0 || height <= 0)
+            return;
+        UINT count = (UINT)width * (UINT)height;
         mask = new BYTE[count];
         for (UINT i = 0; i < count; i++)
             mask[i] = (pixels[i] == transparent) ? 0 : 0xff;
@@ -129,6 +142,8 @@ void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int*
 // Alpha-blends the opaque pixels into a 24-bit DIB (alpha 255 = sprite only).
 void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 {
+    if (pixels == NULL || dib == NULL || !dib->IsValid())
+        return;
     int w = width;
     int h = height;
     BYTE invAlpha = 255 - alpha;  // LOGIC NOTE: the blend divides by 256 (>> 8), so even alpha 255 darkens slightly
@@ -142,12 +157,12 @@ void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
         InitColourTables();
 
     const WORD* srcRow = pixels + srcY * width + srcX;
-    const BYTE* maskRow = mask + srcY * width + srcX;
+    const BYTE* maskRow = mask != NULL ? mask + srcY * width + srcX : NULL;
     if (rgb565 == TRUE) {
-        for (int row = 0; row < h; row++, srcRow += width, maskRow += width) {
+        for (int row = 0; row < h; row++, srcRow += width, maskRow = maskRow != NULL ? maskRow + width : NULL) {
             BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
             for (int col = 0; col < w; col++, d += 3) {
-                if (maskRow[col] != 0) {
+                if (maskRow == NULL || maskRow[col] != 0) {
                     WORD p = srcRow[col];
                     d[0] = (BYTE)((g_expand5To8[p & 0x1f] * alpha + d[0] * invAlpha) >> 8);
                     d[1] = (BYTE)((g_expand6To8[(p >> 5) & 0x3f] * alpha + d[1] * invAlpha) >> 8);
@@ -156,10 +171,10 @@ void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
             }
         }
     } else {
-        for (int row = 0; row < h; row++, srcRow += width, maskRow += width) {
+        for (int row = 0; row < h; row++, srcRow += width, maskRow = maskRow != NULL ? maskRow + width : NULL) {
             BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
             for (int col = 0; col < w; col++, d += 3) {
-                if (maskRow[col] != 0) {
+                if (maskRow == NULL || maskRow[col] != 0) {
                     WORD p = srcRow[col];
                     d[0] = (BYTE)((g_expand5To8[p & 0x1f] * alpha + d[0] * invAlpha) >> 8);
                     d[1] = (BYTE)((g_expand5To8[(p >> 5) & 0x1f] * alpha + d[1] * invAlpha) >> 8);
@@ -176,6 +191,8 @@ void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 // format gets the raw 16-bit pixels copied.
 void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || !dib->IsValid())
+        return;
     int w = width;
     int h = height;
     int srcX = 0;
@@ -223,6 +240,8 @@ void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 // Draws the opaque pixels (all of them when there is no mask).
 void Sprite::Draw(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || !dib->IsValid())
+        return;
     if (mask == NULL) {
         DrawOpaque(dib, x, y);
         return;

@@ -11,6 +11,7 @@
 // +0x60 is folded into it; location_page.cpp keeps a copy without a row). The six radio-button handlers
 // (0x0040a910 to 0x0040a960) store the variable and tail-jump to Refresh 0x0040a4b0 (targets checked in the disassembly).
 #include <windows.h>
+#include <string.h>
 #include "weather_page.h"
 #include "ecology_sheet.h"
 #include "game_link.h"
@@ -124,16 +125,24 @@ CRuntimeClass* CWeatherPage::GetRuntimeClass() const
 CWeatherPage::CWeatherPage()
     : CBasePage(IDD_MAP), m_timerId(0)
 {
-    // ORIGINAL QUIRK: m_values, m_game, m_icon and m_variable are left uninitialised (SetSheet / OnInitDialog set them)
+    // FIXED (was ORIGINAL QUIRK): initialise m_values, m_game, m_icon and m_variable
     m_sheet = NULL;
+    memset(m_values, 0, sizeof(m_values));
+    m_game = NULL;
+    m_icon = NULL;
+    m_variable = VARIABLE_TEMPERATURE;
 }
 
 // Destructor.
 // 0x0040a0d0
 CWeatherPage::~CWeatherPage()
 {
-    // Intentionally empty: the compiler destroys the members in reverse declaration order (m_keyImage, m_view, m_map, the
-    // six CStatics, m_key) and the CBasePage base (the icons LoadIcons loaded are not destroyed).
+    // FIXED (was ORIGINAL BUG): destroy the icon loaded by LoadIcons
+    if (m_icon != NULL)
+    {
+        ::DestroyIcon(m_icon);
+        m_icon = NULL;
+    }
 }
 
 // Binds the colour key and the six icon statics to their members.
@@ -171,40 +180,43 @@ void CWeatherPage::OnPaint()
 {
     CPaintDC dc(this);
     m_map.BlitTo(&m_view, 0, 0, 0, 0, -1, -1);
-    int roomCount = m_sheet->GetRoomCount();
-    for (int i = 0; i < roomCount; i++)
+    if (m_sheet != NULL)
     {
-        Room* room = m_sheet->GetRoom(i);
-        if (room->m_type == 0)
+        int roomCount = m_sheet->GetRoomCount();
+        for (int i = 0; i < roomCount; i++)
         {
-            m_view.Darken(room->m_rect.left, room->m_rect.top, room->m_rect.right - room->m_rect.left,
-                          room->m_rect.bottom - room->m_rect.top, kUnexploredShift);
-            continue;
+            Room* room = m_sheet->GetRoom(i);
+            if (room == NULL)
+                continue;
+            if (room->m_type == 0)
+            {
+                m_view.Darken(room->m_rect.left, room->m_rect.top, room->m_rect.right - room->m_rect.left,
+                              room->m_rect.bottom - room->m_rect.top, kUnexploredShift);
+                continue;
+            }
+            // FIXED (was ORIGINAL BUG): bounds-check room->m_id against [0, MAX_ROOM_IDS) before indexing m_values
+            if (room->m_id < 0 || room->m_id >= MAX_ROOM_IDS)
+                continue;
+            COLORREF colour;
+            switch (m_values[room->m_id] / kLevelStep)  // (a jump table; negative levels take the default)
+            {
+            case 0: colour = RGB(0, 0, 255); break;
+            case 1: colour = RGB(0, 125, 255); break;
+            case 2: colour = RGB(0, 255, 255); break;
+            case 3: colour = RGB(0, 255, 125); break;
+            case 4: colour = RGB(0, 255, 0); break;
+            case 5: colour = RGB(125, 255, 0); break;
+            case 6: colour = RGB(200, 255, 0); break;
+            case 7: colour = RGB(255, 200, 0); break;
+            case 8: colour = RGB(255, 125, 0); break;
+            default: colour = RGB(255, 0, 0); break;
+            }
+            m_view.Blend(room->m_rect.left, room->m_rect.top, room->m_rect.right - room->m_rect.left,
+                         room->m_rect.bottom - room->m_rect.top, colour);
         }
-        COLORREF colour;
-        // ORIGINAL BUG: no bounds check: a room id outside 0..299 reads past (or before) m_values
-        switch (m_values[room->m_id] / kLevelStep)  // (a jump table; negative levels take the default)
-        {
-        case 0: colour = RGB(0, 0, 255); break;
-        case 1: colour = RGB(0, 125, 255); break;
-        case 2: colour = RGB(0, 255, 255); break;
-        case 3: colour = RGB(0, 255, 125); break;
-        case 4: colour = RGB(0, 255, 0); break;
-        case 5: colour = RGB(125, 255, 0); break;
-        case 6: colour = RGB(200, 255, 0); break;
-        case 7: colour = RGB(255, 200, 0); break;
-        case 8: colour = RGB(255, 125, 0); break;
-        default: colour = RGB(255, 0, 0); break;
-        }
-        m_view.Blend(room->m_rect.left, room->m_rect.top, room->m_rect.right - room->m_rect.left,
-                     room->m_rect.bottom - room->m_rect.top, colour);
     }
-    // ORIGINAL QUIRK: paints through a second DC from GetDC; the paint DC only validates the window
-    CDC* pDC = GetDC();
-    if (pDC != NULL)
-        m_view.Paint(pDC, 0, 0, 0, 0, -1, -1);
-    // ORIGINAL BUG: ReleaseDC reads pDC->m_hDC also when GetDC failed (a NULL dereference)
-    ReleaseDC(pDC);
+    // FIXED (was ORIGINAL QUIRK & ORIGINAL BUG): paint directly through CPaintDC instead of GetDC/ReleaseDC (which dereferenced NULL if GetDC failed)
+    m_view.Paint(&dc, 0, 0, 0, 0, -1, -1);
 }
 
 // Refresh timer: rereads the values.
@@ -221,7 +233,7 @@ void CWeatherPage::OnTimer(UINT nIDEvent)
 // room id, invalidate the affected rooms (WM_PAINT recolours the map), restart the timer
 void CWeatherPage::Refresh()
 {
-    if (m_sheet->m_paused)
+    if (m_sheet == NULL || m_game == NULL || m_sheet->m_paused)
         return;
     try
     {
@@ -229,13 +241,13 @@ void CWeatherPage::Refresh()
         CString macro("inst,dde: getb newv,endm");
         LPCSTR reply = m_game->SendMacro(macro);
         int roomCount = m_sheet->GetRoomCount();
-        while (*reply != '\0')
+        while (reply != NULL && *reply != '\0')
         {
             int id = ReadReplyInt(&reply);
             for (int i = 0; i < roomCount; i++)
             {
                 Room* room = m_sheet->GetRoom(i);
-                if (id == room->m_id)
+                if (room != NULL && id == room->m_id)
                 {
                     room->m_type = 1;
                     InvalidateRect(&room->m_rect, FALSE);
@@ -246,31 +258,34 @@ void CWeatherPage::Refresh()
 
         macro.Format("inst,dde: getb allr %d,endm", m_variable);
         reply = m_game->SendMacro(macro);
-        for (int id = 0; id < MAX_ROOM_IDS; id++)
+        if (reply != NULL)
         {
-            int previous = m_values[id];
-            m_values[id] = ReadReplyInt(&reply);
-            // ORIGINAL BUG: inverted test: the room is repainted when its value did NOT change (changed rooms are not)
-            if (previous != m_values[id])
-                continue;
-            for (int i = 0; i < roomCount; i++)
+            for (int id = 0; id < MAX_ROOM_IDS; id++)
             {
-                Room* room = m_sheet->GetRoom(i);
-                if (id == room->m_id)
+                int previous = m_values[id];
+                m_values[id] = ReadReplyInt(&reply);
+                // FIXED (was ORIGINAL BUG): skip repaint when the value did NOT change (original test was inverted)
+                if (previous == m_values[id])
+                    continue;
+                for (int i = 0; i < roomCount; i++)
                 {
-                    InvalidateRect(&room->m_rect, FALSE);
-                    break;
+                    Room* room = m_sheet->GetRoom(i);
+                    if (room != NULL && id == room->m_id)
+                    {
+                        InvalidateRect(&room->m_rect, FALSE);
+                        break;
+                    }
                 }
             }
         }
+        EnableTimer(true);
     }
     catch (CKitException e)
     {
-        // ORIGINAL QUIRK: the timer stopped here is restarted right below (a lost game connection reports every 3 s)
+        // FIXED (was ORIGINAL QUIRK): keep the timer stopped after an error instead of restarting it right below
         EnableTimer(false);
         e.Show();
     }
-    EnableTimer(true);
 }
 
 // Sets up the page: wallpaper, map bitmap, icons and key, then reads the temperatures and selects "Temperature".
@@ -278,6 +293,8 @@ void CWeatherPage::Refresh()
 BOOL CWeatherPage::OnInitDialog()
 {
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         SetBackground(m_sheet->m_background.hBitmap);
@@ -285,14 +302,26 @@ BOOL CWeatherPage::OnInitDialog()
         m_view.CopyFrom(&m_map, TRUE);
         m_variable = VARIABLE_TEMPERATURE;
         LoadIcons();
-        CString macro;
-        macro.Format("inst,dde: getb allr %d,endm", m_variable);
-        LPCSTR reply = m_game->SendMacro(macro);
-        for (int id = 0; id < MAX_ROOM_IDS; id++)
-            m_values[id] = ReadReplyInt(&reply);
         CheckDlgButton(IDC_TEMPERATURE, BST_CHECKED);
-        // ORIGINAL QUIRK: asks the game for the temperatures a second time at once (OnTemperature refreshes)
-        OnTemperature();
+        // FIXED (was ORIGINAL QUIRK): avoid querying temperatures twice; only fetch directly if paused (when Refresh returns early)
+        if (m_sheet->m_paused)
+        {
+            if (m_game != NULL)
+            {
+                CString macro;
+                macro.Format("inst,dde: getb allr %d,endm", m_variable);
+                LPCSTR reply = m_game->SendMacro(macro);
+                if (reply != NULL)
+                {
+                    for (int id = 0; id < MAX_ROOM_IDS; id++)
+                        m_values[id] = ReadReplyInt(&reply);
+                }
+            }
+        }
+        else
+        {
+            OnTemperature();
+        }
     }
     catch (CKitException e)
     {
@@ -305,18 +334,15 @@ BOOL CWeatherPage::OnInitDialog()
 // 0x0040a790: the same icon into each of the six icon statics, the key's picture
 void CWeatherPage::LoadIcons()
 {
-    // ORIGINAL BUG: leak: six copies of one icon are loaded, m_icon keeps only the last handle, none is ever destroyed
+    // FIXED (was ORIGINAL BUG): load the icon once (freeing any previous handle) and reuse it for all six statics; destroyed in ~CWeatherPage
+    if (m_icon != NULL)
+        ::DestroyIcon(m_icon);
     m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_temperatureIcon.SetIcon(m_icon);
-    m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_inorganicIcon.SetIcon(m_icon);
-    m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_lightIcon.SetIcon(m_icon);
-    m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_organicIcon.SetIcon(m_icon);
-    m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_airPressureIcon.SetIcon(m_icon);
-    m_icon = (HICON)::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDI_VARIABLE), IMAGE_ICON, 0, 0, 0);
     m_radiationIcon.SetIcon(m_icon);
     m_keyImage.LoadBmp((UINT)IDB_KEY);
     m_key.SetImages(&m_keyImage, &m_keyImage);  // one picture for both parts: the key shows the whole colour scale
@@ -334,8 +360,8 @@ BOOL CWeatherPage::DestroyWindow()
 // 0x0040a8f0
 void CWeatherPage::OnDestroy()
 {
-    CBasePage::OnDestroy();
     EnableTimer(false);
+    CBasePage::OnDestroy();
 }
 
 // "Temperature" chosen: shows it at once.

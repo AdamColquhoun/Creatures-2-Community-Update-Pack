@@ -109,10 +109,14 @@ void CHatcheryWnd::OnMouseMove(UINT nFlags, CPoint point)
     m_hover = -1;
 
     // Front to back, so the topmost egg under the mouse becomes m_hover.
+    int spriteCount = m_sprites.images.GetSize();
     for (int i = 15; i >= 0; i--) {
         int slot = m_order[i];
         if (slot < m_slotCount && m_slots[slot].present) {
-            Sprite* sprite = m_sprites.images[m_slots[slot].image];
+            int img = m_slots[slot].image;
+            if (img < 0 || img >= spriteCount || m_sprites.images[img] == NULL)
+                continue;
+            Sprite* sprite = m_sprites.images[img];
             if (sprite->IsOpaque(point.x - (m_slots[slot].x - sprite->width / 2),
                                  point.y - (m_slots[slot].y - sprite->height))) {
                 if (m_slots[slot].highlight == 0) {
@@ -127,14 +131,14 @@ void CHatcheryWnd::OnMouseMove(UINT nFlags, CPoint point)
     Default();
 }
 
-// Help > About: shows the program name and version "1.0" in a message box.
+// Help > About: shows the program name and version "1.1" (with official AdvHatchery 1.1 egg description display).
 // 0x00404740
 void CHatcheryWnd::OnAppAbout()
 {
     CString text;
     text.LoadString(101);  // window title / application name
     text += "  ";
-    text += "1.0";
+    text += "1.1";
     AfxMessageBox(text, MB_ICONINFORMATION, 0);
 }
 
@@ -142,7 +146,9 @@ void CHatcheryWnd::OnAppAbout()
 // 0x004047c0
 void CHatcheryWnd::OnHelpFinder()
 {
-    AfxGetApp()->WinHelp(0, 0);
+    CWinApp* app = AfxGetApp();
+    if (app != NULL)
+        app->WinHelp(0, 0);
 }
 
 // Disables the window while a modal dialog is up.
@@ -223,6 +229,10 @@ void CHatcheryWnd::OnClose()
 // 0x00403260
 void CHatcheryWnd::OnDestroy()
 {
+    if (m_timerId != 0) {
+        ::KillTimer(m_hWnd, m_timerId);
+        m_timerId = 0;
+    }
     try {
         if (!IsIconic(m_hWnd)) {
             RECT r;
@@ -251,10 +261,14 @@ void CHatcheryWnd::OnLButtonDblClk(UINT nFlags, CPoint point)
 
     try {
         // Front to back: hatch the topmost egg under the mouse, then close.
+        int spriteCount = m_sprites.images.GetSize();
         for (int k = 15; k >= 0; k--) {
             int slot = m_order[k];
             if (slot < m_slotCount && m_slots[slot].present) {
-                Sprite* sprite = m_sprites.images[m_slots[slot].image];
+                int img = m_slots[slot].image;
+                if (img < 0 || img >= spriteCount || m_sprites.images[img] == NULL)
+                    continue;
+                Sprite* sprite = m_sprites.images[img];
                 if (sprite->IsOpaque(point.x - (m_slots[slot].x - sprite->width / 2),
                                      point.y - (m_slots[slot].y - sprite->height))) {
                     m_hover = -1;
@@ -324,8 +338,11 @@ CString CHatcheryWnd::GetDirectory(int which)
     case 7:
         valueName = "Eggs Directory";
         break;
-    default:
-        break;  // ORIGINAL QUIRK: an unknown index queries the key's default value (never happens)
+    default: {
+        // FIXED (was ORIGINAL QUIRK): reject unknown directory indices instead of querying the key's default value.
+        char text[512];
+        throw CKitException(*(CKitException*)FormatString(text, "Internal error: unknown directory index %d", which));
+    }
     }
 
     keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
@@ -356,12 +373,13 @@ BOOL CHatcheryWnd::IsEggFile(LPCSTR path)
         CFile file(path, CFile::modeRead);
         char signature[4];
 
-        // ORIGINAL BUG: the read count is not checked; for a file under 4 bytes long the signature test reads
+        // FIXED (was ORIGINAL BUG): check that all 4 signature bytes were read so short files don't read
         // uninitialised stack bytes.
-        file.Read(signature, 4);
+        UINT nRead = file.Read(signature, 4);
         file.Close();
 
-        if (signature[0] == 'e' && signature[1] == 'g' &&
+        if (nRead == 4 &&
+            signature[0] == 'e' && signature[1] == 'g' &&
             signature[2] == 'g' && signature[3] == 'f') {
             return TRUE;
         }
@@ -427,12 +445,13 @@ void CHatcheryWnd::OnDropFiles(HDROP hDropInfo)
     try {
         int count = DragQueryFile(hDropInfo, DRAG_QUERY_COUNT, NULL, 0);
         for (int i = 0; i < count; i++) {
-            char path[MAX_PATH];
-            char fname[256];
-            char ext[256];
+            char path[MAX_PATH] = "";
+            char fname[256] = "";
+            char ext[256] = "";
             char buf[512];
 
-            DragQueryFile(hDropInfo, i, path, MAX_PATH);
+            if (DragQueryFile(hDropInfo, i, path, MAX_PATH) == 0)
+                continue;
             _splitpath(path, NULL, NULL, fname, ext);
             target.Format("%s%s%s", (LPCSTR)GetDirectory(7), fname, ext);
 
@@ -442,12 +461,14 @@ void CHatcheryWnd::OnDropFiles(HDROP hDropInfo)
                     break;
                 }
             } else {
-                // Move the egg into the Eggs directory.
-                if (!CopyFile(path, target, FALSE)) {
-                    throw CKitException(*(CKitException*)FormatString(buf, "Error while copying \"%s\"", path));
-                }
-                if (!DeleteFile(path)) {
-                    throw CKitException(*(CKitException*)FormatString(buf, "Error removing \"%s\"", path));
+                // Move the egg into the Eggs directory (unless it is already there).
+                if (_stricmp(path, (LPCSTR)target) != 0) {
+                    if (!CopyFile(path, target, FALSE)) {
+                        throw CKitException(*(CKitException*)FormatString(buf, "Error while copying \"%s\"", path));
+                    }
+                    if (!DeleteFile(path)) {
+                        throw CKitException(*(CKitException*)FormatString(buf, "Error removing \"%s\"", path));
+                    }
                 }
                 message.Format("%s%s", fname, ext);
                 m_eggKey.SetString(message, "Cool and groovy");
@@ -463,6 +484,7 @@ void CHatcheryWnd::OnDropFiles(HDROP hDropInfo)
         e->Delete();
     }
 
+    DragFinish(hDropInfo);
     Default();
 }
 
@@ -475,6 +497,8 @@ void CHatcheryWnd::Animate()
     m_backdrop.BlitTo(&m_background, m_animRect.left, m_animRect.top, 0, 0,
                       m_animRect.right - m_animRect.left,
                       m_animRect.bottom - m_animRect.top);
+
+    int spriteCount = m_sprites.images.GetSize();
 
     // Shadows first, back to front, so that no shadow is drawn over an egg.
     for (int k = 0; k < 16; k++) {
@@ -491,7 +515,7 @@ void CHatcheryWnd::Animate()
             jitter[i][0] = 0;
             jitter[i][1] = 0;
         }
-        if (m_slots[i].present) {
+        if (m_slots[i].present && SPRITE_SHADOW < spriteCount && m_sprites.images[SPRITE_SHADOW] != NULL) {
             Sprite* shadow = m_sprites.images[SPRITE_SHADOW];
             shadow->DrawBlended(&m_background,
                                 m_slots[i].x - shadow->width / 2 + 8 + jitter[i][0],
@@ -507,21 +531,28 @@ void CHatcheryWnd::Animate()
             continue;
         }
         if (m_slots[i].present) {
-            Sprite* egg = m_sprites.images[m_slots[i].image];
-            egg->Draw(&m_background,
-                      m_slots[i].x - egg->width / 2 + jitter[i][0],
-                      m_slots[i].y - egg->height + jitter[i][1]);
+            int img = m_slots[i].image;
+            if (img >= 0 && img < spriteCount && m_sprites.images[img] != NULL) {
+                Sprite* egg = m_sprites.images[img];
+                egg->Draw(&m_background,
+                          m_slots[i].x - egg->width / 2 + jitter[i][0],
+                          m_slots[i].y - egg->height + jitter[i][1]);
+            }
         }
     }
 
     // Foreground scenery in front of the eggs.
-    m_sprites.images[20]->Draw(&m_background, 150, 93);
-    m_sprites.images[18]->DrawBlended(&m_background, 75, 176, 128);
-    m_sprites.images[21]->Draw(&m_background, 141, 177);
-    m_sprites.images[19]->DrawBlended(&m_background, 181, 162, 128);
+    if (20 < spriteCount && m_sprites.images[20] != NULL)
+        m_sprites.images[20]->Draw(&m_background, 150, 93);
+    if (18 < spriteCount && m_sprites.images[18] != NULL)
+        m_sprites.images[18]->DrawBlended(&m_background, 75, 176, 128);
+    if (21 < spriteCount && m_sprites.images[21] != NULL)
+        m_sprites.images[21]->Draw(&m_background, 141, 177);
+    if (19 < spriteCount && m_sprites.images[19] != NULL)
+        m_sprites.images[19]->DrawBlended(&m_background, 181, 162, 128);
 
     // Animated icon above the egg under the mouse, chosen by the egg's obv1 value.
-    if (m_hover != -1) {
+    if (m_hover >= 0 && m_hover < m_slotCount) {
         const EggSlot& slot = m_slots[m_hover];
         int frame = m_tick % 16;
         int icon;
@@ -536,13 +567,59 @@ void CHatcheryWnd::Animate()
             icon = SPRITE_ICON2 + frame;
             break;
         default:
-            // ORIGINAL QUIRK: an egg with another obv1 value shows egg image 0 as its "icon"
-            icon = 0;
+            // FIXED (was ORIGINAL QUIRK): omit the hover icon for unknown obv1 values instead of drawing egg image 0.
+            icon = -1;
             break;
         }
-        Sprite* iconSprite = m_sprites.images[icon];
-        int eggTop = slot.y - m_sprites.images[slot.image]->height;
-        iconSprite->Draw(&m_background, slot.x - iconSprite->width / 2, eggTop - iconSprite->height);
+        if (icon >= 0 && icon < spriteCount && m_sprites.images[icon] != NULL &&
+            slot.image >= 0 && slot.image < spriteCount && m_sprites.images[slot.image] != NULL) {
+            Sprite* iconSprite = m_sprites.images[icon];
+            int eggTop = slot.y - m_sprites.images[slot.image]->height;
+            iconSprite->Draw(&m_background, slot.x - iconSprite->width / 2, eggTop - iconSprite->height);
+        }
+
+        // Official AdvHatchery 1.1 enhancement: draw the hovered egg's filename and embedded description
+        // at the bottom of the Hatchery window (4-way black outline + white text on m_background).
+        LPCSTR descText = (LPCSTR)slot.description;
+        if (m_background.hBitmap != NULL && descText != NULL && descText[0] != '\0') {
+            HDC hdc = ::CreateCompatibleDC(NULL);
+            if (hdc != NULL) {
+                HGDIOBJ oldBmp = ::SelectObject(hdc, m_background.hBitmap);
+                HGDIOBJ oldFont = ::SelectObject(hdc, ::GetStockObject(DEFAULT_GUI_FONT));
+                ::SetBkMode(hdc, TRANSPARENT);
+
+                int textLeft = 10;
+                int textRight = m_animRect.right > 20 ? m_animRect.right - 10 : 310;
+                int textBottom = m_animRect.bottom > 10 ? m_animRect.bottom - 10 : 265;
+                RECT calcRect = {textLeft, 0, textRight, textBottom};
+                int textHeight = ::DrawTextA(hdc, descText, -1, &calcRect,
+                                             DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_TOP);
+                int textTop = textBottom - textHeight;
+                if (textTop < 4) {
+                    textTop = 4;
+                }
+
+                static const int kOutlineOffsets[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                ::SetTextColor(hdc, RGB(0, 0, 0));
+                for (int o = 0; o < 4; o++) {
+                    RECT shadowRect = {textLeft + kOutlineOffsets[o][0], textTop + kOutlineOffsets[o][1],
+                                       textRight + kOutlineOffsets[o][0], textBottom + kOutlineOffsets[o][1]};
+                    ::DrawTextA(hdc, descText, -1, &shadowRect, DT_WORDBREAK | DT_CENTER | DT_TOP);
+                }
+
+                ::SetTextColor(hdc, RGB(255, 255, 255));
+                RECT drawRect = {textLeft, textTop, textRight, textBottom};
+                ::DrawTextA(hdc, descText, -1, &drawRect, DT_WORDBREAK | DT_CENTER | DT_TOP);
+
+                if (oldFont != NULL) {
+                    ::SelectObject(hdc, oldFont);
+                }
+                if (oldBmp != NULL) {
+                    ::SelectObject(hdc, oldBmp);
+                }
+                ::DeleteDC(hdc);
+            }
+        }
     }
 }
 
@@ -563,32 +640,38 @@ void CHatcheryWnd::LoadEgg(int slot, LPCSTR fileName)
 
     m_slots[slot].name = fileName;
 
-    file.Read(header, 4);
-    if (header[0] != 'e' || header[1] != 'g' || header[2] != 'g' || header[3] != 'f') {
+    if (file.Read(header, 4) != 4 || header[0] != 'e' || header[1] != 'g' || header[2] != 'g' || header[3] != 'f') {
         throw CKitException(*(CKitException*)FormatString(buffer, "Error reading \"%s\": not an eggfile", (LPCSTR)path));
     }
 
     // Header: obv1 and image bytes, 8 unused bytes, the parents' monikers, then the description.
-    file.Read(header, 2);
+    if (file.Read(header, 2) != 2) {
+        throw CKitException(*(CKitException*)FormatString(buffer, "Error reading \"%s\": truncated eggfile", (LPCSTR)path));
+    }
     m_slots[slot].obv1 = (BYTE)header[0];
     m_slots[slot].image = (BYTE)header[1] % 17;  // 17 egg images
 
     file.Seek(8, CFile::current);
 
-    file.Read(m_slots[slot].mother, 4);
-    file.Read(m_slots[slot].father, 4);
-
-    file.Read(&length, 4);
+    if (file.Read(m_slots[slot].mother, 4) != 4 ||
+        file.Read(m_slots[slot].father, 4) != 4 ||
+        file.Read(&length, 4) != 4) {
+        throw CKitException(*(CKitException*)FormatString(buffer, "Error reading \"%s\": truncated eggfile", (LPCSTR)path));
+    }
     if (length >= 255) {
         throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - string overflow"));
     }
 
     if (length != 0) {
-        file.Read(header, length);
+        if (file.Read(header, length) != length) {
+            throw CKitException(*(CKitException*)FormatString(buffer, "Error reading \"%s\": truncated eggfile", (LPCSTR)path));
+        }
+        header[length] = '\0';
+        m_slots[slot].description.Format("Egg file: %s\n", fileName);
+        m_slots[slot].description += header;
+    } else {
+        m_slots[slot].description.Format("Egg file: %s\nNo Description provided", fileName);
     }
-    header[length] = '\0';
-
-    m_slots[slot].description = header;
     m_slots[slot].present = 1;
 
     if (m_eggKey.QueryString(m_slots[slot].name, status)) {
@@ -616,17 +699,25 @@ void CHatcheryWnd::LoadEggs()
     m_slotCount = 0;
 
     // Load up to 16 eggs from the Eggs directory.
-    // ORIGINAL BUG: the find handle is never closed (FindClose is missing), leaking one handle per call; a
-    // non-egg file named *.egg also aborts the whole load, since LoadEgg's exception is not caught here.
+    // FIXED (was ORIGINAL BUG): close hFind with FindClose on all paths, and catch per-file exceptions so one
+    // bad *.egg file does not abort loading the remaining eggs or leak the find handle.
     HANDLE hFind = FindFirstFile(dir + "*.egg", &fd);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
-            LoadEgg(m_slotCount, fd.cFileName);
-            if (m_slots[m_slotCount].present) {
-                eggCount++;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            try {
+                LoadEgg(m_slotCount, fd.cFileName);
+                if (m_slots[m_slotCount].present) {
+                    eggCount++;
+                }
+                m_slotCount++;
+            } catch (CKitException) {
+            } catch (CException* e) {
+                e->Delete();
             }
-            m_slotCount++;
-        } while (FindNextFile(hFind, &fd) && m_slotCount < 16);
+        } while (m_slotCount < 16 && FindNextFile(hFind, &fd));
+        FindClose(hFind);
 
         if (eggCount != 0) {
             return;
@@ -664,51 +755,62 @@ void CHatcheryWnd::ExportEgg(LPCSTR name)
     CStdioFile egg(eggPath, CFile::modeRead | CFile::typeBinary);
 
     char signature[4];
-    egg.Read(signature, 4);
-    if (signature[0] != 'e' || signature[1] != 'g' || signature[2] != 'g' || signature[3] != 'f') {
-        char message[512];
+    char message[512];
+    if (egg.Read(signature, 4) != 4 || signature[0] != 'e' || signature[1] != 'g' || signature[2] != 'g' || signature[3] != 'f') {
         throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": not an eggfile", (LPCSTR)eggPath));
     }
 
     char mother[4];
     char father[4];
-    int descriptionLength;
+    UINT descriptionLength;
     UINT length;
     char buffer[1024];
 
     // Skip obv1, image and the 8 unused bytes; read the parents' monikers; skip the description.
     egg.Seek(10, CFile::current);
-    egg.Read(mother, 4);
-    egg.Read(father, 4);
-    egg.Read(&descriptionLength, 4);
+    if (egg.Read(mother, 4) != 4 || egg.Read(father, 4) != 4 || egg.Read(&descriptionLength, 4) != 4) {
+        throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": truncated eggfile", (LPCSTR)eggPath));
+    }
+    if (descriptionLength > 0x7fffffffu) {
+        throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": invalid description length", (LPCSTR)eggPath));
+    }
     if (descriptionLength != 0) {
-        egg.Seek(descriptionLength, CFile::current);
+        egg.Seek((LONG)descriptionLength, CFile::current);
     }
 
     // The mother's genome follows, then (when there is a father) the father's, each
     // preceded by its length; each is copied to <Genetics>\<moniker>.gen.
-    // ORIGINAL BUG: no read is checked; on a truncated egg file Read returns 0 at the end, length never reaches 0
-    // and the copy loops below spin for ever (Hatchery hangs).
-    egg.Read(&length, 4);
+    // FIXED (was ORIGINAL BUG): check every Read call so a truncated egg file throws instead of spinning forever.
+    if (egg.Read(&length, 4) != 4) {
+        throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": truncated eggfile", (LPCSTR)eggPath));
+    }
     genPath.Format("%s%c%c%c%c.gen", (LPCSTR)GetDirectory(1), mother[0], mother[1], mother[2], mother[3]);
     CStdioFile motherOut(genPath, CFile::modeCreate | CFile::modeWrite | CFile::typeBinary);
     while (length != 0) {
-        UINT chunk = length > sizeof(buffer) ? sizeof(buffer) : length;
-        chunk = egg.Read(buffer, chunk);
-        length -= chunk;
-        motherOut.Write(buffer, chunk);
+        UINT want = length > sizeof(buffer) ? sizeof(buffer) : length;
+        UINT got = egg.Read(buffer, want);
+        if (got == 0) {
+            throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": truncated eggfile", (LPCSTR)eggPath));
+        }
+        length -= got;
+        motherOut.Write(buffer, got);
     }
     motherOut.Close();
 
     if (father[0] != '\0') {
-        egg.Read(&length, 4);
+        if (egg.Read(&length, 4) != 4) {
+            throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": truncated eggfile", (LPCSTR)eggPath));
+        }
         genPath.Format("%s%c%c%c%c.gen", (LPCSTR)GetDirectory(1), father[0], father[1], father[2], father[3]);
         CStdioFile fatherOut(genPath, CFile::modeCreate | CFile::modeWrite | CFile::typeBinary);
         while (length != 0) {
-            UINT chunk = length > sizeof(buffer) ? sizeof(buffer) : length;
-            chunk = egg.Read(buffer, chunk);
-            length -= chunk;
-            fatherOut.Write(buffer, chunk);
+            UINT want = length > sizeof(buffer) ? sizeof(buffer) : length;
+            UINT got = egg.Read(buffer, want);
+            if (got == 0) {
+                throw CKitException(*(CKitException*)FormatString(message, "Error reading \"%s\": truncated eggfile", (LPCSTR)eggPath));
+            }
+            length -= got;
+            fatherOut.Write(buffer, got);
         }
         fatherOut.Close();
     }
@@ -721,14 +823,19 @@ void CHatcheryWnd::ExportEgg(LPCSTR name)
 CHatcheryWnd::CHatcheryWnd()
 {
     m_field40 = -1;
+    m_game.buffer = NULL;
     m_timerId = 0;
+    m_tick = 0;
+    m_gamePaused = FALSE;
     m_hover = -1;
     m_slotCount = 0;
 
-    m_animRect.left = 46;
-    m_animRect.top = 82;
-    m_animRect.right = 271;
-    m_animRect.bottom = 238;
+    // Full client area (matching official AdvHatchery 1.1) so the egg description text drawn at the bottom
+    // is restored cleanly from m_backdrop every animation frame.
+    m_animRect.left = 0;
+    m_animRect.top = 0;
+    m_animRect.right = 320;
+    m_animRect.bottom = 275;
 
     // Egg positions in the nest (x = centre, y = bottom).
     m_slots[0].x = 90;   m_slots[0].y = 178;
@@ -766,7 +873,7 @@ CHatcheryWnd::CHatcheryWnd()
         }
     }
 
-    Sleep(10);  // ORIGINAL QUIRK: a 10 ms pause with no visible purpose
+    // FIXED (was ORIGINAL QUIRK): removed unnecessary 10 ms startup Sleep.
 }
 
 // Nothing of its own; the members' destructors free the surfaces, sprites and registry keys.
@@ -790,7 +897,11 @@ int CHatcheryWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         key = CString("Software\\CyberLife Technology\\Creatures 2\\Hatchery\\1.0");
 
         m_settings.Create(HKEY_CURRENT_USER, key, NULL);
-        m_machineKey.Create(HKEY_LOCAL_MACHINE, key, NULL);
+        try {
+            m_machineKey.Create(HKEY_LOCAL_MACHINE, key, NULL);
+        } catch (CKitException) {
+            // Non-admin users may not have write access to HKLM; m_machineKey is not required to run.
+        }
         m_eggKey.CreateUnder(m_settings, "Eggstra", NULL);
 
         {
@@ -804,6 +915,13 @@ int CHatcheryWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
             m_sprites.Load(path);
         }
 
+        if (m_background.info != NULL) {
+            LONG bgW = m_background.info->bmiHeader.biWidth;
+            LONG bgH = m_background.info->bmiHeader.biHeight;
+            if (bgH < 0) bgH = -bgH;
+            if (bgW > 0 && m_animRect.right > bgW) m_animRect.right = bgW;
+            if (bgH > 0 && m_animRect.bottom > bgH) m_animRect.bottom = bgH;
+        }
         m_backdrop.Create(m_animRect.right - m_animRect.left,
                           m_animRect.bottom - m_animRect.top,
                           m_background.format);
@@ -817,7 +935,8 @@ int CHatcheryWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
             menu.Detach();
         }
 
-        HICON icon = AfxGetApp()->LoadIcon(128);
+        CWinApp* app = AfxGetApp();
+        HICON icon = (app != NULL) ? app->LoadIcon(128) : NULL;
         if (icon != NULL) {
             SetIcon(icon, FALSE);
         }

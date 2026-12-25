@@ -5,6 +5,7 @@
 //
 // Declared in src/sfc_app.h; called from the application start-up code (src/sfc_app.cpp).
 #include <windows.h>
+#include <string.h>
 #include "sfc_app.h"
 #include "mfc_app.h"
 
@@ -15,20 +16,17 @@
 // (class 255) TRUE when the desktop runs at 16 bits per pixel. Otherwise the display modes are enumerated for a 16-bit mode
 // of the desktop's size (else the largest 16-bit mode seen); the change is tested (CDS_TEST) and, when the player agrees
 // (message 0x73), made (TRUE when it succeeded); when it needs a restart (message 0xd6) it is written to the registry and
-// Windows restarts (EWX_REBOOT). FALSE otherwise. Quirks kept: `best` is uninitialised except for dmSize, so the first
-// size comparison reads stack contents; dmSize is a WORD, so the "no 16-bit mode" test against -1 is never true.
-// ORIGINAL BUG: because of those two quirks, when no 16-bit mode is found (or the stack garbage in `best` happens to
-// be larger than every 16-bit mode) the "no suitable mode" message 0x7f is never shown. Instead the code goes on to
-// test, and may offer to switch to, a mode made of uninitialised stack data. ChangeDisplaySettings(CDS_TEST) will
-// normally reject it, so in practice the function just returns FALSE without telling the player why.
-// ORIGINAL QUIRK: mode.dmDriverExtra is never set before EnumDisplaySettings, although the Windows documentation
-// asks callers to set it. It worked on the systems of the day.
-// LOGIC NOTE: when EnumDisplaySettings fails (the end of the list) `mode` still holds the last entry, so that entry
-// is examined twice; if it is the exact match on the second look, the loop breaks out and `best` is used instead.
+// Windows restarts (EWX_REBOOT). FALSE otherwise.
+// FIXED (was ORIGINAL BUG): zero-initialize mode and best, track whether a 16-bit mode was found with a boolean flag
+// instead of comparing WORD dmSize == -1, and stop immediately when EnumDisplaySettings returns FALSE.
+// FIXED (was ORIGINAL QUIRK): set mode.dmDriverExtra = 0 (via memset) before EnumDisplaySettings.
 BOOL __cdecl CheckDisplayMode()
 {
     HWND desktop = GetDesktopWindow();
     HDC dc = GetDC(desktop);
+    if (dc == NULL) {
+        return FALSE;
+    }
     int width = GetDeviceCaps(dc, HORZRES);
     int height = GetDeviceCaps(dc, VERTRES);
     int bits = GetDeviceCaps(dc, BITSPIXEL);
@@ -38,27 +36,25 @@ BOOL __cdecl CheckDisplayMode()
     }
     DEVMODE mode;
     DEVMODE best;
+    memset(&mode, 0, sizeof(mode));
+    memset(&best, 0, sizeof(best));
     mode.dmSize = sizeof(DEVMODE);
-    best.dmSize = 0xffff;  // meant as "no 16-bit mode found yet" (see the quirk above)
-    BOOL more;
-    for (DWORD index = 0;; index++) {
-        more = EnumDisplaySettings(NULL, index, &mode);
+    mode.dmDriverExtra = 0;
+    BOOL hasBest = FALSE;
+    for (DWORD index = 0; EnumDisplaySettings(NULL, index, &mode); index++) {
         if (mode.dmBitsPerPel == 16) {
             if (mode.dmPelsWidth == (DWORD)width && mode.dmPelsHeight == (DWORD)height) {
-                if (more) {
-                    goto found;
-                }
-                break;
+                goto found;
             }
-            if (mode.dmPelsWidth > best.dmPelsWidth || mode.dmPelsHeight > best.dmPelsHeight) {
+            if (!hasBest ||
+                (unsigned __int64)mode.dmPelsWidth * (unsigned __int64)mode.dmPelsHeight >
+                    (unsigned __int64)best.dmPelsWidth * (unsigned __int64)best.dmPelsHeight) {
                 best = mode;
+                hasBest = TRUE;
             }
-        }
-        if (!more) {
-            break;
         }
     }
-    if ((int)best.dmSize == -1) {  // never true: a WORD 0xffff widens to 65535, not -1
+    if (!hasBest) {
         // Message 0x7f: the display has no 16-bit mode the game can use.
         AfxMessageBox(0x7f, MB_TASKMODAL | MB_ICONHAND, (UINT)-1);
         return FALSE;

@@ -18,16 +18,22 @@ static const char kInvalidReply[] = "0000";    // the one reply IsReplyValid rej
 // size - 1 characters and NUL-terminated, and moves *cursor past the field and its separator.
 void __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
 {
+    if (cursor == NULL || *cursor == NULL) {
+        if (buffer != NULL && size > 0)
+            buffer[0] = '\0';
+        return;
+    }
     int count = 0;
     LPCSTR p = *cursor;
     for (; *p != '\0' && *p != kFieldSeparator; p++) {
-        if (count < size - 1)
+        if (buffer != NULL && count < size - 1)
             buffer[count++] = *p;
     }
     if (*p == kFieldSeparator)
         p++;
     *cursor = p;
-    buffer[count] = '\0';
+    if (buffer != NULL && size > 0)
+        buffer[count] = '\0';
 }
 
 // Reads the next field of a macro reply as a number.
@@ -43,5 +49,5 @@ int __cdecl ReadReplyInt(LPCSTR* cursor)
 // 0x00406ad0: (inlined strcmp)
 BOOL __cdecl IsReplyValid(LPCSTR reply)
 {
-    return strcmp(reply, kInvalidReply) != 0;
+    return reply != NULL && strcmp(reply, kInvalidReply) != 0;
 }

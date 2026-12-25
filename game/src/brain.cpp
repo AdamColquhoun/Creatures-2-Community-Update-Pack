@@ -13,6 +13,7 @@
 // the class's AFX_CLASSINIT 0x00406d70.
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 #include "brain.h"
 #include "biochemistry.h"
 #include "genome.h"
@@ -47,6 +48,9 @@
 
 CBrain* g_brain;
 BYTE CBrain::s_invalidLocus;  // 0x004754b8
+static const int kMaxLobes = 16;            // m_lobes, m_updateOrder
+static const int kDendriteRuleCount = 5;    // DendriteRules::m_rules
+static const UINT kBrainSchemaWithOrgan = 2;  // older archives lack the COrgan part
 
 static CRuntimeClass* __stdcall CBrain_GetBaseClass()  // 0x0044b0d0 (shared)
 {
@@ -99,8 +103,13 @@ CBrain::~CBrain()
 // 0x004093d0
 void CBrain::CalculateEnergyCost()
 {
+    if (m_biochemistry != NULL && m_energyCost != 0) {
+        m_biochemistry->m_energyCost -= (double)m_energyCost * (double)m_clockRate / 255.0;
+    }
     m_energyCost = g_organBaseEnergyCost + m_lobeCount * 2;
-    m_biochemistry->m_energyCost += (double)m_energyCost / (255.0 / (double)m_clockRate);
+    if (m_biochemistry != NULL) {
+        m_biochemistry->m_energyCost += (double)m_energyCost * (double)m_clockRate / 255.0;
+    }
 }
 
 // Marks this organ as a brain (organ type 1).
@@ -148,6 +157,9 @@ BOOL CBrain::HasTooFewLobes()
 // 0x00409010
 void CBrain::Init(CGenome* genome)
 {
+    if (genome == NULL) {
+        return;
+    }
     if (genome->m_stage == 0) {
         BYTE clockRate = 0xff;
         BYTE damageRate = 0x20;
@@ -169,11 +181,11 @@ void CBrain::Init(CGenome* genome)
         }
         COrgan::Init(clockRate, damageRate, lifeForce, clock, atpDamage);
 
-        // ORIGINAL BUG: nothing limits the lobe genes to the 16 lobes the brain has room for. A genome with more than
-        // 16 lobe genes writes the 17th lobe over m_updateOrder, m_lobeCount and beyond the end of the brain.
+        // FIXED (was ORIGINAL BUG): stop reading lobe genes once m_lobeCount reaches kMaxLobes (16) so extra lobe
+        // genes cannot overwrite m_updateOrder, m_lobeCount, or memory beyond CBrain.
         genome->Rewind();
         found = genome->FindNextGene(0, 0, 2, 2, 5);
-        while (found != 0) {
+        while (found != 0 && m_lobeCount < kMaxLobes) {
             if (genome->PrevByte() == 0) {
                 m_lobes[m_lobeCount].Read(genome, m_lobeCount);
                 m_lobeCount = m_lobeCount + 1;
@@ -183,7 +195,7 @@ void CBrain::Init(CGenome* genome)
 
         genome->Rewind();
         found = genome->FindNextGene(0, 0, 2, 2, 5);
-        while (found != 0) {
+        while (found != 0 && m_lobeCount < kMaxLobes) {
             if (genome->PrevByte() != 0) {
                 m_lobes[m_lobeCount].Read(genome, m_lobeCount);
                 m_lobeCount = m_lobeCount + 1;
@@ -235,20 +247,22 @@ void CBrain::Init(CGenome* genome)
         int p = 0;
         if (0 < m_lobeCount) {
             do {
-                if (p != 0 && m_lobes[p].m_dendriteCount == 0) {
+                if (p != 0 && m_lobes[p].m_dendriteCount == 0 && n < kMaxLobes) {
                     m_updateOrder[n] = p;
                     n = n + 1;
                 }
                 p = p + 1;
             } while (p < m_lobeCount);
         }
-        m_updateOrder[n] = 0;
-        n = n + 1;
+        if (n < kMaxLobes) {
+            m_updateOrder[n] = 0;
+            n = n + 1;
+        }
 
         p = 0;
         if (0 < m_lobeCount) {
             do {
-                if (p != 0 && m_lobes[p].m_perception != 0 && 0 < m_lobes[p].m_dendriteCount) {
+                if (p != 0 && m_lobes[p].m_perception != 0 && 0 < m_lobes[p].m_dendriteCount && n < kMaxLobes) {
                     m_updateOrder[n] = p;
                     n = n + 1;
                 }
@@ -260,7 +274,7 @@ void CBrain::Init(CGenome* genome)
         if (0 < m_lobeCount) {
             int w = n;
             do {
-                if (p != 0 && m_lobes[p].m_perception == 0 && 0 < m_lobes[p].m_dendriteCount) {
+                if (p != 0 && m_lobes[p].m_perception == 0 && 0 < m_lobes[p].m_dendriteCount && w < kMaxLobes) {
                     m_updateOrder[w] = p;
                     w = w + 1;
                 }
@@ -276,7 +290,7 @@ void CBrain::Init(CGenome* genome)
                 int c = 0;
                 if (m_lobes[p].m_perception != 0 && (c = 0, 0 < m_lobes[p].m_cellCount)) {
                     do {
-                        if (m_lobes[p].m_perception == 2) {
+                        if (cell < m_lobes[0].m_cellCount && m_lobes[p].m_perception == 2) {
                             m_lobes[0].m_cells[cell].m_group = (BYTE)p;
                         }
                         cell = cell + 1;
@@ -302,7 +316,10 @@ void CBrain::Wire()
         do {
             int type = 0;
             do {
-                m_lobes[i].Wire(type, &m_lobes[m_lobes[i].m_dendriteRules[type].m_sourceLobe]);
+                int src = m_lobes[i].m_dendriteRules[type].m_sourceLobe;
+                if (src >= 0 && src < m_lobeCount) {
+                    m_lobes[i].Wire(type, &m_lobes[src]);
+                }
                 type++;
             } while (type < 2);
             i++;
@@ -314,6 +331,9 @@ void CBrain::Wire()
 // 0x00409850
 void CBrain::AddToOutput(int lobe, int cell, BYTE value)
 {
+    if (lobe < 0 || lobe >= m_lobeCount || cell < 0 || cell >= m_lobes[lobe].m_cellCount || m_lobes[lobe].m_cells == NULL) {
+        return;
+    }
     Neuron& neuron = m_lobes[lobe].m_cells[cell];
     UINT output = neuron.m_output + value;
     if (output > 0xff) {
@@ -326,6 +346,9 @@ void CBrain::AddToOutput(int lobe, int cell, BYTE value)
 // 0x004098a0
 void CBrain::SetOutput(int lobe, int cell, int value)
 {
+    if (lobe < 0 || lobe >= m_lobeCount || cell < 0 || cell >= m_lobes[lobe].m_cellCount || m_lobes[lobe].m_cells == NULL) {
+        return;
+    }
     if (value > 0xff) {
         value = 0xff;
     } else if (value < 0) {
@@ -338,6 +361,9 @@ void CBrain::SetOutput(int lobe, int cell, int value)
 // 0x004098e0
 void CBrain::SetState(int lobe, int cell, BYTE value)
 {
+    if (lobe < 0 || lobe >= m_lobeCount || cell < 0 || cell >= m_lobes[lobe].m_cellCount || m_lobes[lobe].m_cells == NULL) {
+        return;
+    }
     m_lobes[lobe].m_cells[cell].m_state = value;
     m_lobes[lobe].m_cells[cell].m_output = value;
 }
@@ -357,8 +383,7 @@ void CBrain::SetCellAt(int x, int y, int value)
         if (0 < lobe->m_cellCount) {
             Neuron* neuron = lobe->m_cells;
             do {
-                // The comparison is unsigned (a compiler warning); a negative x or y simply matches no cell.
-                if (((UINT)neuron->m_x + lobe->m_x == x) && ((UINT)neuron->m_y + lobe->m_y == y)) {
+                if (((int)neuron->m_x + lobe->m_x == x) && ((int)neuron->m_y + lobe->m_y == y)) {
                     if (value < 0x100) {
                         SetOutput(i, k, value);
                         return;
@@ -388,16 +413,14 @@ int CBrain::WireConcept(int* cells, UINT count, BYTE weight)
     int level = 0;
     bool done = false;
     int found = -1;
-    bool matched = false;
     int index = -1;
     int k;
     UINT n;
     Dendrite* d;
     Lobe* concepts;
 
-    // ORIGINAL QUIRK: lobe 8 needs 9 lobes, but this only checks for 8. With exactly 8, m_lobes[8] is an unused slot
-    // with no cells, so the search finds nothing and -1 is returned; no harm is done.
-    if (7 < m_lobeCount) {
+    // FIXED (was ORIGINAL QUIRK): require at least 9 lobes (m_lobeCount > 8) before accessing m_lobes[8].
+    if (8 < m_lobeCount && m_lobes[8].m_cells != NULL && m_lobes[0].m_cells != NULL && (count == 0 || cells != NULL)) {
         concepts = &m_lobes[8];
         do {
             if (done) {
@@ -410,7 +433,7 @@ int CBrain::WireConcept(int* cells, UINT count, BYTE weight)
                         break;
                     }
                     n = concepts->m_cells[index].m_dendriteCounts[0];
-                    if (n == count) {
+                    if (n == count && (n == 0 || concepts->m_cells[index].m_dendrites[0] != NULL)) {
                         done = true;
                         if (n != 0) {
                             d = concepts->m_cells[index].m_dendrites[0];
@@ -422,13 +445,10 @@ int CBrain::WireConcept(int* cells, UINT count, BYTE weight)
                                 n--;
                             } while (n != 0);
                             if (!done) {
-                                // ORIGINAL QUIRK: matched is always false here (once it is true, done is true and the
-                                // search has stopped), so this just clears done.
-                                done = matched;
+                                // FIXED (was ORIGINAL QUIRK): removed dead `matched` variable (was always false here).
                                 goto next;
                             }
                         }
-                        matched = true;
                         found = index;
                         done = true;
                     }
@@ -447,7 +467,10 @@ int CBrain::WireConcept(int* cells, UINT count, BYTE weight)
         if (0 < (int)count) {
             k = 0;
             do {
-                concepts->m_cells[found].m_dendrites[0][k].Set(&m_lobes[0].m_cells[*cells], weight, weight, weight);
+                int cellIdx = *cells;
+                if (cellIdx >= 0 && cellIdx < m_lobes[0].m_cellCount) {
+                    concepts->m_cells[found].m_dendrites[0][k].Set(&m_lobes[0].m_cells[cellIdx], weight, weight, weight);
+                }
                 cells++;
                 k++;
                 count--;
@@ -464,7 +487,15 @@ int CBrain::WireConcept(int* cells, UINT count, BYTE weight)
 // 0x0040c950
 bool CBrain::WireDecision(int concept, int decision, int type, BYTE weight)
 {
+    if (m_lobeCount <= 8 || m_lobes[6].m_cells == NULL || m_lobes[8].m_cells == NULL ||
+        decision < 0 || decision >= m_lobes[6].m_cellCount ||
+        concept < 0 || concept >= m_lobes[8].m_cellCount || (type != 0 && type != 1)) {
+        return false;
+    }
     Neuron& cell = m_lobes[6].m_cells[decision];
+    if (cell.m_dendrites[type] == NULL) {
+        return false;
+    }
     UINT level = 0;
     int index = -1;
     int found = -1;
@@ -500,10 +531,6 @@ wire:
     return true;
 }
 
-static const int kMaxLobes = 16;            // m_lobes, m_updateOrder
-static const int kDendriteRuleCount = 5;    // DendriteRules::m_rules
-static const UINT kBrainSchemaWithOrgan = 2;  // older archives lack the COrgan part
-
 // an SV rule is saved without its phase: the codes and the three bytes after them
 // (a loaded rule keeps the random phase its constructor gave it)
 static void StoreRule(CArchive& ar, SVRule& rule)
@@ -525,6 +552,9 @@ static void LoadRule(CArchive& ar, SVRule& rule)
     ar >> rule.m_unused0d;
     ar >> rule.m_registers[0];
     ar >> rule.m_registers[1];
+    rule.m_unused0d = 0;
+    rule.m_registers[0] = 0;
+    rule.m_registers[1] = 0;
 }
 
 // Saves or loads the whole brain: the organ part, each lobe's settings and gene rules, then every cell with its
@@ -622,6 +652,11 @@ void CBrain::Serialize(CArchive& ar)
             COrgan::Serialize(ar);
         }
         ar >> m_lobeCount;
+        if (m_lobeCount < 0) {
+            m_lobeCount = 0;
+        } else if (m_lobeCount > kMaxLobes) {
+            m_lobeCount = kMaxLobes;
+        }
         for (i = 0; i < m_lobeCount; i++) {
             Lobe& lobe = m_lobes[i];
             ar >> lobe.m_x;
@@ -660,10 +695,18 @@ void CBrain::Serialize(CArchive& ar)
             }
             ar >> lobe.m_cellCount;
             ar >> lobe.m_dendriteCount;
-            lobe.m_cells = new Neuron[lobe.m_cellCount];
-            if (lobe.m_dendriteCount != 0) {
-                lobe.m_dendrites = new Dendrite[lobe.m_dendriteCount];
+            if (lobe.m_cellCount < 0) {
+                lobe.m_cellCount = 0;
             }
+            if (lobe.m_dendriteCount < 0) {
+                lobe.m_dendriteCount = 0;
+            }
+            delete[] lobe.m_cells;
+            delete[] lobe.m_dendrites;
+            delete[] lobe.m_cellOrder;
+            lobe.m_cells = lobe.m_cellCount > 0 ? new Neuron[lobe.m_cellCount] : NULL;
+            lobe.m_dendrites = lobe.m_dendriteCount > 0 ? new Dendrite[lobe.m_dendriteCount] : NULL;
+            lobe.m_cellOrder = NULL;
         }
         for (i = 0; i < m_lobeCount; i++) {
             Lobe& lobe = m_lobes[i];
@@ -673,21 +716,38 @@ void CBrain::Serialize(CArchive& ar)
                    >> cell.m_value0e >> cell.m_group;
                 ar >> cell.m_value10 >> cell.m_value11;
                 for (t = 0; t < 2; t++) {
-                    Lobe& source = m_lobes[lobe.m_dendriteRules[t].m_sourceLobe];
+                    int srcLobe = lobe.m_dendriteRules[t].m_sourceLobe;
+                    if (srcLobe < 0 || srcLobe >= m_lobeCount) {
+                        srcLobe = 0;
+                        lobe.m_dendriteRules[t].m_sourceLobe = 0;
+                    }
+                    Lobe& source = m_lobes[srcLobe];
                     int index;
                     ar >> cell.m_dendriteCounts[t];
                     ar >> index;
-                    cell.m_dendrites[t] = lobe.m_dendrites + index;
+                    if (lobe.m_dendrites != NULL && index >= 0 && index + (int)cell.m_dendriteCounts[t] <= lobe.m_dendriteCount) {
+                        cell.m_dendrites[t] = lobe.m_dendrites + index;
+                    } else {
+                        cell.m_dendrites[t] = NULL;
+                    }
                     for (k = 0; k < cell.m_dendriteCounts[t]; k++) {
-                        Dendrite& dendrite = cell.m_dendrites[t][k];
+                        Dendrite dummy;
+                        Dendrite& dendrite = cell.m_dendrites[t] != NULL ? cell.m_dendrites[t][k] : dummy;
                         ar >> index;
-                        dendrite.m_source = source.m_cells + index;
+                        if (source.m_cells != NULL && index >= 0 && index < source.m_cellCount) {
+                            dendrite.m_source = source.m_cells + index;
+                        } else {
+                            dendrite.m_source = NULL;
+                        }
                         ar >> dendrite.m_x >> dendrite.m_y >> dendrite.m_value6
                            >> dendrite.m_STW >> dendrite.m_LTW >> dendrite.m_strength;
                     }
+                    if (cell.m_dendrites[t] == NULL) {
+                        cell.m_dendriteCounts[t] = 0;
+                    }
                 }
             }
-            lobe.m_cellOrder = new Neuron*[lobe.m_cellCount];
+            lobe.m_cellOrder = lobe.m_cellCount > 0 ? new Neuron*[lobe.m_cellCount] : NULL;
         }
         for (k = 0; k < kMaxLobes; k++) {
             ar >> m_updateOrder[k];
@@ -749,9 +809,8 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
         case 18:
             return &lobe.m_value13c;
         }
-        // ORIGINAL BUG: <= should be <. Locus m_cellCount + 19 gives the output byte of a cell one past the end of the
-        // lobe's cell array, so a receptor on that locus writes into whatever the heap holds there.
-        if (locus > 18 && locus <= lobe.m_cellCount + 19) {
+        // FIXED (was ORIGINAL BUG): use < instead of <= so locus m_cellCount + 19 does not index one cell past m_cells.
+        if (locus > 18 && (int)locus < lobe.m_cellCount + 19 && lobe.m_cells != NULL) {
             return &lobe.m_cells[locus - 19].m_output;
         }
     } else {
@@ -764,14 +823,12 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
         if (locus == 2) {
             return &lobe.m_value136;
         }
-        // ORIGINAL BUG: the same off-by-one: locus m_cellCount + 3 reads the state of a cell past the end of the array.
-        if (locus > 2 && locus <= lobe.m_cellCount + 3) {
+        // FIXED (was ORIGINAL BUG): use < instead of <= so locus m_cellCount + 3 does not index one cell past m_cells.
+        if (locus > 2 && (int)locus < lobe.m_cellCount + 3 && lobe.m_cells != NULL) {
             return &lobe.m_cells[locus - 3].m_state;
         }
     }
-    // ORIGINAL QUIRK: the error text is built and then thrown away (left over from a debug message).
-    char text[256];
-    sprintf(text, "Error: Locus %d %d %d does not exist\n", type, index, locus);
+    // FIXED (was ORIGINAL QUIRK): removed unused sprintf formatting of an error message that was never shown or logged.
     return &s_invalidLocus;
 }
 
@@ -782,18 +839,23 @@ BYTE* CBrain::GetLocusAddress(int type, BYTE tissue, BYTE locus)
 BOOL CBrain::Update()
 {
     if (!COrgan::Update()) {
-        *m_biochemistry->FindLocusAddress(0, 1, 3, 0) = 1;
+        if (m_biochemistry != NULL) {
+            *m_biochemistry->FindLocusAddress(0, 1, 3, 0) = 1;
+        }
     } else {
         for (int i = 0; i < m_lobeCount; i++) {
             int index = m_updateOrder[i];
+            if (index < 0 || index >= m_lobeCount) {
+                continue;
+            }
             Lobe* lobe = &m_lobes[index];
-            if (index == 0) {
+            if (index == 0 && m_lobes[0].m_cells != NULL) {
                 // lobe 0 takes the strongest state of each perceptible lobe's cell it mirrors
                 int cell = 0;
                 for (int k = 1; k < m_lobeCount; k++) {
                     Lobe& source = m_lobes[k];
-                    if (source.m_perception != 0) {
-                        for (int j = 0; j < source.m_cellCount; j++) {
+                    if (source.m_perception != 0 && source.m_cells != NULL) {
+                        for (int j = 0; j < source.m_cellCount && cell < m_lobes[0].m_cellCount; j++) {
                             BYTE& output = m_lobes[0].m_cells[cell].m_output;
                             if (output < source.m_cells[j].m_state) {
                                 output = source.m_cells[j].m_state;
@@ -818,13 +880,16 @@ BOOL CBrain::Update()
 // 0x00409a20
 int CBrain::DumpFiring(char* out, int size, BOOL withType0, BOOL withType1)
 {
+    if (out == NULL || size <= 0) {
+        return 0;
+    }
     int length = 0;
     int i = 0;
     if (0 < m_lobeCount) {
         do {
             Lobe* lobe = &m_lobes[i];
             int k = 0;
-            if (0 < lobe->m_cellCount) {
+            if (0 < lobe->m_cellCount && lobe->m_cells != NULL) {
                 do {
                     Neuron* cell = &lobe->m_cells[k];
                     if (cell->m_state != 0) {
@@ -861,16 +926,21 @@ int CBrain::DumpFiring(char* out, int size, BOOL withType0, BOOL withType1)
 // 0x00409b40
 int CBrain::DumpSources(char* out, int size, Lobe* lobe, Neuron* cell, int type)
 {
-    if (size < 2) {
+    if (out == NULL || size < 2 || lobe == NULL || cell == NULL || (type != 0 && type != 1)) {
         return 0;
     }
-    Lobe* source = &m_lobes[lobe->m_dendriteRules[type].m_sourceLobe];
+    int srcLobe = lobe->m_dendriteRules[type].m_sourceLobe;
+    if (srcLobe < 0 || srcLobe >= m_lobeCount) {
+        *out = '0';
+        return 1;
+    }
+    Lobe* source = &m_lobes[srcLobe];
     Dendrite* dendrite = cell->m_dendrites[type];
     int firing = 0;
     UINT remaining = cell->m_dendriteCounts[type];
-    if (remaining != 0) {
+    if (remaining != 0 && dendrite != NULL) {
         do {
-            if (dendrite->m_source->m_state != 0) {
+            if (dendrite->m_source != NULL && dendrite->m_source->m_state != 0) {
                 firing++;
             }
             dendrite++;
@@ -881,21 +951,24 @@ int CBrain::DumpSources(char* out, int size, Lobe* lobe, Neuron* cell, int type)
         }
     }
     int length = 1;
+    int written = 0;
     *out = (char)(firing + '0');
     char* p = out + 1;
     dendrite = cell->m_dendrites[type];
     int k = 0;
-    if (cell->m_dendriteCounts[type] != 0) {
+    if (cell->m_dendriteCounts[type] != 0 && dendrite != NULL) {
         do {
             if (firing == 0) {
                 return length;
             }
             Neuron* from = dendrite->m_source;
-            if (from->m_state != 0) {
+            if (from != NULL && from->m_state != 0) {
                 if (size - 4 <= length) {
+                    *out = (char)(written + '0');
                     return length;
                 }
                 firing--;
+                written++;
                 p[0] = (char)(from->m_x + source->m_x + '0');
                 p[1] = (char)(from->m_y + source->m_y + '0');
                 p[2] = (char)((from->m_state >> 2) + '0');
@@ -910,29 +983,46 @@ int CBrain::DumpSources(char* out, int size, Lobe* lobe, Neuron* cell, int type)
 }
 
 // For the Brain Kit (a macro request, src/macro.cpp): "count|source lobe|" then three characters per dendrite (its
-// source's place and strength / 4). There is no size check; the caller's buffer must be large enough.
-// ORIGINAL QUIRK: the place shown is the one recorded at wiring time. Dendrites moved by migration keep showing their
-// old place, and ones wired by an instinct show (0, 0).
+// source's place and strength / 4).
+// FIXED (was ORIGINAL QUIRK): read the current source neuron's (m_x, m_y) instead of the stale wiring-time coordinates
+// on Dendrite, so migrated and instinct-wired dendrites report their real source positions.
 // 0x00409c50
 int CBrain::DumpDendrites(char* out, int lobe, int cell, int type)
 {
+    if (out == NULL) {
+        return 0;
+    }
+    if (lobe < 0 || lobe >= m_lobeCount || (type != 0 && type != 1) ||
+        cell < 0 || cell >= m_lobes[lobe].m_cellCount || m_lobes[lobe].m_cells == NULL) {
+        lstrcpynA(out, "0|0|", 8);
+        return 4;
+    }
     Neuron* neuron = &m_lobes[lobe].m_cells[cell];
     UINT count = neuron->m_dendriteCounts[type];
-    int head = sprintf(out, "%d|", count);
-    head += sprintf(out + head, "%d|", m_lobes[lobe].m_dendriteRules[type].m_sourceLobe);
+    if (neuron->m_dendrites[type] == NULL) {
+        count = 0;
+    }
+    int head = _snprintf(out, 64, "%u|%d|", count, m_lobes[lobe].m_dendriteRules[type].m_sourceLobe);
+    if (head < 0 || head >= 64) {
+        out[63] = '\0';
+        head = (int)strlen(out);
+    }
     char* text = out + head;
     if (count == 0) {
         return head;
     }
-    int length = count * 3;
+    int length = (int)count * 3;
     Dendrite* dendrite = neuron->m_dendrites[type];
     do {
-        text[0] = (char)(dendrite->m_x + '0');
-        text[1] = (char)(dendrite->m_y + '0');
+        BYTE x = dendrite->m_source != NULL ? dendrite->m_source->m_x : dendrite->m_x;
+        BYTE y = dendrite->m_source != NULL ? dendrite->m_source->m_y : dendrite->m_y;
+        text[0] = (char)(x + '0');
+        text[1] = (char)(y + '0');
         text[2] = (char)((dendrite->m_strength >> 2) + '0');
         text += 3;
         dendrite++;
     } while (--count != 0);
+    *text = '\0';
     return head + length;
 }
 
@@ -940,14 +1030,20 @@ int CBrain::DumpDendrites(char* out, int lobe, int cell, int type)
 enum { kDumpState = 0, kDumpOutput = 1, kDumpSusceptibility = 2, kDumpSTW = 3, kDumpStrength = 4 };
 
 // For the Brain Kit (through the macro target, see brain.h): every cell with a non-zero value as three characters (place and value / 16), zero-terminated.
-// The value is chosen by `mode`. Returns the length including the zero. There is no size check.
+// The value is chosen by `mode`. Returns the length including the zero.
 // 0x00409d10
 int CBrain::DumpCells(char* out, int mode, int type)
 {
+    if (out == NULL) {
+        return 0;
+    }
     char* text = out;
     Lobe* lobe = m_lobes;
     for (int i = 0; i < m_lobeCount; i++, lobe++) {
         Neuron* cell = lobe->m_cells;
+        if (cell == NULL) {
+            continue;
+        }
         for (int k = 0; k < lobe->m_cellCount; k++, cell++) {
             UINT value = 0;
             switch (mode) {
@@ -958,24 +1054,30 @@ int CBrain::DumpCells(char* out, int mode, int type)
                 value = cell->m_output;
                 break;
             case kDumpSusceptibility: {  // the highest of the type's dendrites
-                Dendrite* dendrite = cell->m_dendrites[type];
-                for (UINT j = 0; j < cell->m_dendriteCounts[type]; j++, dendrite++) {
-                    if (value < dendrite->m_value6) {
-                        value = dendrite->m_value6;
+                if (type == 0 || type == 1) {
+                    Dendrite* dendrite = cell->m_dendrites[type];
+                    if (dendrite != NULL) {
+                        for (UINT j = 0; j < cell->m_dendriteCounts[type]; j++, dendrite++) {
+                            if (value < dendrite->m_value6) {
+                                value = dendrite->m_value6;
+                            }
+                        }
                     }
                 }
                 break;
             }
             case kDumpSTW:  // the mean of the type's dendrites
             case kDumpStrength: {
-                BYTE count = cell->m_dendriteCounts[type];
-                if (count != 0) {
-                    int sum = 0;
+                if (type == 0 || type == 1) {
+                    BYTE count = cell->m_dendriteCounts[type];
                     Dendrite* dendrite = cell->m_dendrites[type];
-                    for (UINT j = 0; j < count; j++, dendrite++) {
-                        sum += mode == kDumpSTW ? dendrite->m_STW : dendrite->m_strength;
+                    if (count != 0 && dendrite != NULL) {
+                        int sum = 0;
+                        for (UINT j = 0; j < count; j++, dendrite++) {
+                            sum += mode == kDumpSTW ? dendrite->m_STW : dendrite->m_strength;
+                        }
+                        value = sum / (int)count;
                     }
-                    value = sum / (int)count;
                 }
                 break;
             }
@@ -997,13 +1099,21 @@ int CBrain::DumpCells(char* out, int mode, int type)
 // 0x00409f50
 void CBrain::DescribeCell(int lobe, int cell, int type, char* out)
 {
+    if (out == NULL) {
+        return;
+    }
+    if (lobe < 0 || lobe >= m_lobeCount || (type != 0 && type != 1) ||
+        cell < 0 || cell >= m_lobes[lobe].m_cellCount || m_lobes[lobe].m_cells == NULL) {
+        lstrcpynA(out, "0|0|0|0|0|0|0|", 32);
+        return;
+    }
     Neuron* neuron = &m_lobes[lobe].m_cells[cell];
     int susceptibility = 0;
     int stw = 0;
     int ltw = 0;
     int strength = 0;
     UINT count = neuron->m_dendriteCounts[type];
-    if (count != 0) {
+    if (count != 0 && neuron->m_dendrites[type] != NULL) {
         Dendrite* dendrite = neuron->m_dendrites[type];
         int remaining = count;
         do {
@@ -1014,6 +1124,9 @@ void CBrain::DescribeCell(int lobe, int cell, int type, char* out)
             remaining--;
             dendrite++;
         } while (remaining != 0);
+    } else {
+        count = 0;
     }
-    sprintf(out, "%d|%d|%d|%d|%d|%d|%d|", neuron->m_state, neuron->m_output, count, susceptibility, stw, ltw, strength);
+    _snprintf(out, 128, "%d|%d|%u|%d|%d|%d|%d|", neuron->m_state, neuron->m_output, count, susceptibility, stw, ltw, strength);
+    out[127] = '\0';
 }

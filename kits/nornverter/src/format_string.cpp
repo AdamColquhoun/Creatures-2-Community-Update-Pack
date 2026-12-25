@@ -12,9 +12,16 @@
 // 0x00407fc0: vsprintf of a literal format into `buffer`; returns `buffer`.
 char* __cdecl FormatString(char* buffer, const char* format, ...)
 {
+    if (buffer == NULL)
+        return NULL;
+    if (format == NULL) {
+        buffer[0] = '\0';
+        return buffer;
+    }
     va_list args;
     va_start(args, format);
-    vsprintf(buffer, format, args);
+    _vsnprintf(buffer, 511, format, args);
+    buffer[511] = '\0';
     va_end(args);
     return buffer;
 }
@@ -28,10 +35,14 @@ char g_formatBuffer[0x100];  // 0x0041b4a4, the original buffer: the link binds 
 // into `buffer` (no bounds check, as in the original), returns `buffer`.
 char* __cdecl FormatResourceString(char* buffer, UINT id, ...)
 {
+    if (buffer == NULL)
+        return NULL;
     va_list ap;
-    LoadStringA((HINSTANCE)0, id, g_formatBuffer, 0x100);
+    if (LoadStringA((HINSTANCE)0, id, g_formatBuffer, 0x100) == 0)
+        g_formatBuffer[0] = '\0';
     va_start(ap, id);
-    vsprintf(buffer, g_formatBuffer, ap);
+    _vsnprintf(buffer, 511, g_formatBuffer, ap);
+    buffer[511] = '\0';
     va_end(ap);
     return buffer;
 }

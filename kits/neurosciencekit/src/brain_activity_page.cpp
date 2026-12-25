@@ -134,6 +134,10 @@ CBrainActivityPage::CBrainActivityPage() : CBasePage(IDD_ACTIVITY)
     m_cellY = -1;
     m_strength = 0;
     m_canFire = FALSE;
+    m_dibX = 0;
+    m_dibY = 0;
+    m_dendrite0Count = 0;
+    m_dendrite1Count = 0;
     m_current = m_neurons[0];
     m_previous = m_neurons[1];
     memset(m_current, 0, kActivityNeurons);
@@ -236,7 +240,7 @@ void CBrainActivityPage::OnDestroy()
 // tick. A CKitException stops the timer before it is shown.
 void CBrainActivityPage::OnTimer(UINT nIDEvent)
 {
-    if (m_timer != 0) {
+    if (m_timer != 0 && nIDEvent == m_timer && m_sheet != NULL) {
         try {
             UpdateStrength();
             if (m_sheet->m_hasOwner && !m_sheet->m_paused) {
@@ -293,18 +297,23 @@ void CBrainActivityPage::ReadFiring()
         const BYTE* p = (const BYTE*)m_game->SendMacro(macro);
         if (IsReplyValid((LPCSTR)p)) {
             while (*p != '\0') {
+                // FIXED (was ORIGINAL BUG): ensure all three characters of a neuron record are present before reading
+                if (p[0] == '\0' || p[1] == '\0' || p[2] == '\0')
+                    break;
                 int x = *p++ - '0';
-                int y = *p++ - '0';  // ORIGINAL BUG: a reply ending inside a neuron's three characters is read past its end
+                int y = *p++ - '0';
                 BYTE level = (BYTE)((*p++ - '0') * 4);
                 if (level == 0)
                     level = 1;
-                m_current[y * kGridSize + x] = level;  // ORIGINAL BUG: x / y are not range-checked (a bad reply writes outside the buffer)
+                // FIXED (was ORIGINAL BUG): range-check x and y against kGridSize before writing m_current
+                if (x >= 0 && x < kGridSize && y >= 0 && y < kGridSize)
+                    m_current[y * kGridSize + x] = level;
                 if (class0) {
                     if (*p == '\0')
                         break;
                     int count = *p++ - '0';
-                    while (count--) {
-                        if (*p == '\0')
+                    while (count-- > 0) {
+                        if (p[0] == '\0' || p[1] == '\0' || p[2] == '\0')
                             break;
                         int sourceX = *p++ - '0';
                         int sourceY = *p++ - '0';
@@ -323,8 +332,8 @@ void CBrainActivityPage::ReadFiring()
                     if (*p == '\0')
                         break;
                     int count = *p++ - '0';
-                    while (count--) {
-                        if (*p == '\0')
+                    while (count-- > 0) {
+                        if (p[0] == '\0' || p[1] == '\0' || p[2] == '\0')
                             break;
                         int sourceX = *p++ - '0';
                         int sourceY = *p++ - '0';
@@ -351,6 +360,8 @@ void CBrainActivityPage::ReadFiring()
 // neuron as a 5 x 5 square (green: level + 64, at most 255); the picture is then painted on the window.
 void CBrainActivityPage::DrawBrain()
 {
+    if (!m_dib.IsValid())
+        return;
     m_dib.FillRect(0, 0, kDibSize, kDibSize, kBlack);
     if (m_grid.GetCheck()) {
         for (int y = 0; y < (kGridSize - 1) * kCell; y += kCell)
@@ -358,9 +369,9 @@ void CBrainActivityPage::DrawBrain()
         for (int x = 0; x < (kGridSize - 1) * kCell; x += kCell)
             m_dib.DrawLine(x, 0, x, kDibSize - 1, kGridColour);
     }
-    // ORIGINAL BUG: m_lobes.m_count is never initialised (the constructor leaves it; only a successful Refresh sets it).
-    // If the page is shown before any creature's lobes were read, OnSetActive draws an undefined number of lobes.
-    for (int i = 0; i < m_lobes.m_count; i++) {
+    // FIXED (was ORIGINAL BUG): BrainLobes::BrainLobes() now initialises m_count to 0 (and clamp defensively to kMaxLobes)
+    int lobeCount = m_lobes.m_count < kMaxLobes ? m_lobes.m_count : kMaxLobes;
+    for (int i = 0; i < lobeCount; i++) {
         const Lobe& lobe = m_lobes.m_lobes[i];
         BYTE grey = (lobe.m_flags & 1) ? kInputLobeGrey : kLobeGrey;
         COLORREF colour = RGB(grey, grey, grey);
@@ -377,6 +388,8 @@ void CBrainActivityPage::DrawBrain()
             int brightness = d.m_strength;
             if (brightness < kMinDendriteBrightness)
                 brightness = kMinDendriteBrightness;
+            else if (brightness > 255)
+                brightness = 255;
             m_dib.DrawLine(d.m_x * kCell, d.m_y * kCell, d.m_sourceX * kCell, d.m_sourceY * kCell, RGB(brightness, 0, 0));
         }
     }
@@ -386,6 +399,8 @@ void CBrainActivityPage::DrawBrain()
             int brightness = d.m_strength;
             if (brightness < kMinDendriteBrightness)
                 brightness = kMinDendriteBrightness;
+            else if (brightness > 255)
+                brightness = 255;
             m_dib.DrawLine(d.m_x * kCell, d.m_y * kCell, d.m_sourceX * kCell, d.m_sourceY * kCell, RGB(0, 0, brightness));
         }
     }
@@ -433,12 +448,15 @@ void CBrainActivityPage::Refresh()
                     EnableFiring();
                 }
             } else {
-                EnableTimer(FALSE);  // ORIGINAL QUIRK: the timer was stopped just above
-                m_dib.FillRect(0, 0, m_dib.info->bmiHeader.biWidth, abs(m_dib.info->bmiHeader.biHeight), kBlack);
-                CDC* pDC = GetDC();
-                if (pDC != NULL) {
-                    m_dib.Paint(pDC, m_dibX, m_dibY, 0, 0, kShownWidth, kShownHeight);
-                    ReleaseDC(pDC);
+                // FIXED (was ORIGINAL QUIRK): removed redundant EnableTimer(FALSE) (already stopped above) and clear stale lobes
+                m_lobes.m_count = 0;
+                if (m_dib.IsValid()) {
+                    m_dib.FillRect(0, 0, m_dib.info->bmiHeader.biWidth, abs(m_dib.info->bmiHeader.biHeight), kBlack);
+                    CDC* pDC = GetDC();
+                    if (pDC != NULL) {
+                        m_dib.Paint(pDC, m_dibX, m_dibY, 0, 0, kShownWidth, kShownHeight);
+                        ReleaseDC(pDC);
+                    }
                 }
             }
         }
@@ -494,21 +512,32 @@ void CBrainActivityPage::OnMouseMove(UINT nFlags, CPoint point)
         return;
     int oldX = m_cellX;
     int oldY = m_cellY;
-    if (oldX != -1 && oldY != -1)
-        DrawMarker(oldX, oldY, FALSE);
-    // ORIGINAL QUIRK: the division rounds toward 0, so up to 4 pixels left of / above the picture still count as cell 0
-    int x = (point.x - m_dibX) / kCell;
-    m_cellX = x;
-    int y = (point.y - m_dibY) / kCell;
-    m_cellY = y;
-    if (x >= 0 && x < kGridSize && y >= 0 && y < kGridSize) {
-        int neuron;
-        int lobe = m_lobes.HitTest(x, y, &neuron);
-        if (lobe == -1) {
-            m_cellY = -1;
-            m_cellX = -1;
-            m_tip.Hide();
-        } else if (m_cellX != oldX || m_cellY != oldY) {  // ORIGINAL BUG: on the old neuron its outline stays erased (until the next tick)
+    // FIXED (was ORIGINAL QUIRK): check relative pixel coordinates are inside the shown picture before dividing by kCell
+    int relX = point.x - m_dibX;
+    int relY = point.y - m_dibY;
+    int newX = -1;
+    int newY = -1;
+    int lobe = -1;
+    int neuron = 0;
+    if (relX >= 0 && relX < kShownWidth && relY >= 0 && relY < kShownHeight) {
+        int x = relX / kCell;
+        int y = relY / kCell;
+        if (x >= 0 && x < kGridSize && y >= 0 && y < kGridSize) {
+            lobe = m_lobes.HitTest(x, y, &neuron);
+            if (lobe != -1) {
+                newX = x;
+                newY = y;
+            }
+        }
+    }
+    // FIXED (was ORIGINAL BUG): only erase the old outline when moving to a different cell, so moving within the same
+    // neuron does not leave its outline erased until the next tick
+    if (newX != oldX || newY != oldY) {
+        if (oldX != -1 && oldY != -1)
+            DrawMarker(oldX, oldY, FALSE);
+        m_cellX = newX;
+        m_cellY = newY;
+        if (lobe != -1) {
             text.Format(kTipFormat, (LPCSTR)m_lobes.GetLobeName(lobe), neuron);
             DrawMarker(m_cellX, m_cellY, TRUE);
             CPoint screen = point;
@@ -516,11 +545,9 @@ void CBrainActivityPage::OnMouseMove(UINT nFlags, CPoint point)
             screen.x += 8;
             screen.y -= 24;
             m_tip.Show(text, screen.x, screen.y, FALSE);
+        } else {
+            m_tip.Hide();
         }
-    } else {
-        m_cellY = -1;
-        m_cellX = -1;
-        m_tip.Hide();
     }
     Default();
 }
@@ -540,8 +567,11 @@ void CBrainActivityPage::DrawMarker(int x, int y, BOOL show)
         colour = m_strength >= kFullStrength ? kFullMarker : kMarker;
     else
         colour = kIdleMarker;
-    if (!pen.CreatePen(PS_SOLID, 1, colour))
-        return;  // ORIGINAL BUG: the window's DC is not released
+    if (!pen.CreatePen(PS_SOLID, 1, colour)) {
+        // FIXED (was ORIGINAL BUG): release the window DC before returning on CreatePen failure
+        ReleaseDC(pDC);
+        return;
+    }
     int left = m_dibX + x * kCell;
     int top = m_dibY + y * kCell;
     if (show) {
@@ -551,7 +581,8 @@ void CBrainActivityPage::DrawMarker(int x, int y, BOOL show)
         pDC->LineTo(left + kCell, top + kCell);
         pDC->LineTo(left + kCell, top - 1);
         pDC->LineTo(left - 1, top - 1);
-        pDC->SelectObject(oldPen);
+        if (oldPen != NULL)
+            pDC->SelectObject(oldPen);
     } else {
         m_dib.Paint(pDC, left - 1, top - 1, left - m_dibX - 1, top - m_dibY - 1, kCell + 2, kCell + 2);
     }

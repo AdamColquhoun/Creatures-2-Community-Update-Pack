@@ -74,6 +74,8 @@ CRuntimeClass* CNeuroScienceSheet::GetRuntimeClass() const
 CNeuroScienceSheet::CNeuroScienceSheet(LPCSTR caption, CWnd* parentWnd)
     : CBaseSheet(caption, parentWnd, kSettingsKey, kSettingsVersion)
 {
+    m_pageOffsetX = 0;
+    m_pageOffsetY = 0;
     m_cover.Init(this, IDD_COVER, kCoverImage);
     AddPage(&m_cover);
 }
@@ -115,14 +117,16 @@ BOOL CNeuroScienceSheet::OnGameConnected(GameLink*)
     if (m_images.Create(16, 16, ILC_COLOR24 | ILC_MASK, 0, 8)) {
         if (bitmap.LoadBitmap(IDB_TAB_ICONS) && m_images.Add(&bitmap, kTabMask) != -1) {
             CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-            CImageList::FromHandle((HIMAGELIST)::SendMessage(
-                tab->m_hWnd, TCM_SETIMAGELIST, 0, (LPARAM)m_images.GetSafeHandle()));
-            NeuroTabItem item = {};
-            item.mask = TCIF_IMAGE;
-            static const int imageIndices[] = {0, 2, 3, 4};  // cover, Activity, Layout, Decisions (image 1 of the strip is unused)
-            for (int page = 0; page < 4; ++page) {
-                item.image = imageIndices[page];
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, page, (LPARAM)&item);
+            if (tab != NULL) {
+                CImageList::FromHandle((HIMAGELIST)::SendMessage(
+                    tab->m_hWnd, TCM_SETIMAGELIST, 0, (LPARAM)m_images.GetSafeHandle()));
+                NeuroTabItem item = {};
+                item.mask = TCIF_IMAGE;
+                static const int imageIndices[] = {0, 2, 3, 4};  // cover, Activity, Layout, Decisions (image 1 of the strip is unused)
+                for (int page = 0; page < 4; ++page) {
+                    item.image = imageIndices[page];
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, page, (LPARAM)&item);
+                }
             }
         }
     }
@@ -159,8 +163,9 @@ int CNeuroScienceSheet::OnCreate(LPCREATESTRUCT createStruct)
 BOOL CNeuroScienceSheet::OnInitDialog()
 {
     CMenu menu;
-    BOOL result;  // ORIGINAL BUG: only set by the base OnInitDialog; if a CKitException escapes before that returns, the uninitialised local is returned
-    CString unused;  // ORIGINAL QUIRK: an unused CString local (constructed at ebp-0x20 and destroyed after the catch)
+    // FIXED (was ORIGINAL BUG): initialise result to FALSE so an early CKitException returns FALSE rather than garbage
+    BOOL result = FALSE;
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     try {  // FuncInfo 0x40f298: try state 2 covers the whole body, the base OnInitDialog included
         if (AppletMenusEnabled()) {
             menu.Attach(::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(IDR_APPLET_MENU), RT_MENU),
@@ -172,14 +177,16 @@ BOOL CNeuroScienceSheet::OnInitDialog()
         RECT client;
         ::GetClientRect(m_hWnd, &client);
         CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-        RECT tabRect;
-        ::GetWindowRect(tab->m_hWnd, &tabRect);
-        m_pageOffsetX = (client.right - client.left) - (tabRect.right - tabRect.left);
-        m_pageOffsetY = (client.bottom - client.top) - (tabRect.bottom - tabRect.top);
+        if (tab != NULL) {
+            RECT tabRect;
+            ::GetWindowRect(tab->m_hWnd, &tabRect);
+            m_pageOffsetX = (client.right - client.left) - (tabRect.right - tabRect.left);
+            m_pageOffsetY = (client.bottom - client.top) - (tabRect.bottom - tabRect.top);
+        }
     } catch (CKitException e) {  // catch funclet 0x4097cb, continues at 0x4097dc
         e.Show();
     }
-    return result;  // the CString is destroyed, then the inline CMenu dtor (DestroyMenu)
+    return result;
 }
 
 // WM_SIZE: stretches the tab control and every created page to fill the resized window.
@@ -190,22 +197,22 @@ void CNeuroScienceSheet::OnSize(UINT type, int cx, int cy)
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
         CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-        const int width = (client.right - client.left) - m_pageOffsetX;
-        const int height = (client.bottom - client.top) - m_pageOffsetY;
-        tab->SetWindowPos(NULL, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE | 0x02);  // 0x02 = SWP_NOMOVE
+        if (tab != NULL) {
+            const int width = (client.right - client.left) - m_pageOffsetX;
+            const int height = (client.bottom - client.top) - m_pageOffsetY;
+            tab->SetWindowPos(NULL, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE | 0x02);  // 0x02 = SWP_NOMOVE
 
-        tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-        RECT pageRect = {};
-        ::GetWindowRect(tab->m_hWnd, &pageRect);
-        tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-        ::SendMessage(tab->m_hWnd, 0x1328 /* TCM_ADJUSTRECT */, FALSE, (LPARAM)&pageRect);  // the tab's display area: the page size
-        const int pageWidth = pageRect.right - pageRect.left;
-        const int pageHeight = pageRect.bottom - pageRect.top;
-        for (int i = 0; i < GetPageCount(); ++i) {
-            CPropertyPage* page = GetPage(i);
-            if (page->m_hWnd != NULL)
-                page->SetWindowPos(NULL, 0, 0, pageWidth, pageHeight,
-                                   SWP_NOZORDER | SWP_NOACTIVATE | 0x02);
+            RECT pageRect = {};
+            ::GetWindowRect(tab->m_hWnd, &pageRect);
+            ::SendMessage(tab->m_hWnd, 0x1328 /* TCM_ADJUSTRECT */, FALSE, (LPARAM)&pageRect);  // the tab's display area: the page size
+            const int pageWidth = pageRect.right - pageRect.left;
+            const int pageHeight = pageRect.bottom - pageRect.top;
+            for (int i = 0; i < GetPageCount(); ++i) {
+                CPropertyPage* page = GetPage(i);
+                if (page != NULL && page->m_hWnd != NULL)
+                    page->SetWindowPos(NULL, 0, 0, pageWidth, pageHeight,
+                                       SWP_NOZORDER | SWP_NOACTIVATE | 0x02);
+            }
         }
     }
     CBaseSheet::OnSize(type, cx, cy);
@@ -216,7 +223,8 @@ void CNeuroScienceSheet::OnSize(UINT type, int cx, int cy)
 void CNeuroScienceSheet::OnInitMenu(CMenu* menu)
 {
     Default();
-    ::CheckMenuItem(menu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    if (menu != NULL)
+        ::CheckMenuItem(menu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
 }
 
 // Menu "Keep on top": toggles it.

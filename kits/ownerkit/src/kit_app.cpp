@@ -66,7 +66,8 @@ const AFX_MSGMAP* COwnerKitApp::GetMessageMap() const
 // HealthKit.exe's constructor (HealthKit.exe 0x00409330) m_pSheet is not cleared
 COwnerKitApp::COwnerKitApp()
 {
-    // ORIGINAL QUIRK: m_pSheet is not initialised here (theApp is a static object: it is zero before construction)
+    // FIXED (was ORIGINAL QUIRK): explicitly initialise m_pSheet to NULL.
+    m_pSheet = NULL;
 }
 
 // Program start: run as the game's tool window, or register with the game and exit.
@@ -96,9 +97,11 @@ BOOL COwnerKitApp::InitInstance()
     title.LoadString(IDS_KIT_NAME);
 
     m_pSheet = new COwnerSheet(title, NULL);
+    // FIXED (was ORIGINAL BUG): check `new` result before dereferencing m_pSheet.
+    if (m_pSheet == NULL) {
+        return FALSE;
+    }
     m_pMainWnd = m_pSheet;
-    // ORIGINAL BUG: the result of `new` is not checked: when it fails, Create is called on NULL
-    // (in practice MFC 4.2's operator new throws CMemoryException instead of returning NULL, so this cannot happen).
     return m_pSheet->Create(NULL, SHEET_STYLE, 0);
 }
 
@@ -120,14 +123,11 @@ BOOL COwnerKitApp::RegisterTool()
 {
     RegistryKey key;
     CString keyName;
-    // ORIGINAL QUIRK: three more CStrings are constructed and never used
-    CString unused1;
-    CString unused2;
-    CString unused3;
+    // FIXED (was ORIGINAL QUIRK): removed three unused local CStrings.
 
     try {
-        // ORIGINAL QUIRK: the key name goes through a temporary CString
-        keyName = CString(kToolsKey);
+        // FIXED (was ORIGINAL QUIRK): assign keyName directly without a temporary CString.
+        keyName = kToolsKey;
         key.Open(HKEY_CURRENT_USER, keyName);
 
         CString value;
@@ -151,7 +151,9 @@ void COwnerKitApp::WinHelp(DWORD dwData, UINT nCmd)
 {
     try {
         CString helpFile;
-        FindLocalisedFile(".\\", "Help", ".chm", helpFile);
+        if (!FindLocalisedFile(".\\", "Help", ".chm", helpFile)) {
+            return;
+        }
 
         HWND hWnd;
         CWinThread* pThread = AfxGetThread();

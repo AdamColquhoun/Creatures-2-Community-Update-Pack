@@ -123,8 +123,11 @@ void CompoundObject::Serialize(CArchive& ar)
 {
     Object::Serialize(ar);
     if (ar.IsStoring()) {
-        ar << m_partCount;
-        for (int i = 0; i < m_partCount; i++) {
+        int count = m_partCount;
+        if (count < 0) count = 0;
+        else if (count > 10) count = 10;
+        ar << count;
+        for (int i = 0; i < count; i++) {
             ar.WriteObject(m_parts[i].entity);
             ar << m_parts[i].x;
             ar << m_parts[i].y;
@@ -139,11 +142,27 @@ void CompoundObject::Serialize(CArchive& ar)
             ar << m_functionFlags[i];
         return;
     }
-    // ORIGINAL BUG: the saved part count is not checked; a damaged file with more than 10 parts overwrites the
-    // fields after m_parts.
-    ar >> m_partCount;
-    for (int i = 0; i < m_partCount; i++)
-        ar >> m_parts[i].entity >> m_parts[i].x >> m_parts[i].y;
+    // FIXED (was ORIGINAL BUG): bounds-check the saved part count against 10, discarding excess parts without
+    // overflowing m_parts while keeping the archive stream aligned.
+    int savedCount = 0;
+    ar >> savedCount;
+    if (savedCount < 0) {
+        savedCount = 0;
+    }
+    m_partCount = savedCount > 10 ? 10 : savedCount;
+    for (int i = 0; i < savedCount; i++) {
+        Entity* entity = NULL;
+        int x = 0;
+        int y = 0;
+        ar >> entity >> x >> y;
+        if (i < 10) {
+            m_parts[i].entity = entity;
+            m_parts[i].x = x;
+            m_parts[i].y = y;
+        } else {
+            delete entity;
+        }
+    }
     for (int i = 0; i < 6; i++)
         ar.Read(&m_hotspots[i], sizeof(RECT));
     for (int i = 0; i < 6; i++)
@@ -181,8 +200,9 @@ void CompoundObject::Init()
 // 0x0043edc0
 void CompoundObject::Slot6c(int dx, int dy)
 {
+    int count = m_partCount > 10 ? 10 : m_partCount;
     int i = 0;
-    if (0 < m_partCount) {
+    if (0 < count) {
         CompoundPart* p = m_parts;
         do {
             Entity* part = p->entity;
@@ -191,7 +211,7 @@ void CompoundObject::Slot6c(int dx, int dy)
             }
             i++;
             p++;
-        } while (i < m_partCount);
+        } while (i < count);
     }
 }
 
@@ -199,14 +219,15 @@ void CompoundObject::Slot6c(int dx, int dy)
 // 0x0043ee10
 void CompoundObject::Slot70(int x, int y)
 {
+    int count = m_partCount > 10 ? 10 : m_partCount;
     int i = 0;
-    if (0 < m_partCount) {
+    if (0 < count) {
         do {
             if (m_parts[i].entity != NULL) {
                 m_parts[i].entity->SetPosition(m_parts[i].x + x, m_parts[i].y + y);
             }
             i++;
-        } while (i < m_partCount);
+        } while (i < count);
     }
 }
 
@@ -214,7 +235,7 @@ void CompoundObject::Slot70(int x, int y)
 // 0x0043f340
 void CompoundObject::GetBound(RECT* rect)
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         SetRectEmpty(rect);
         return;
     }
@@ -225,7 +246,7 @@ void CompoundObject::GetBound(RECT* rect)
 // 0x0043f370
 int CompoundObject::Slot94()
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return 0x80000000;
     }
     return m_parts[0].entity->m_field0c & 0xffff;
@@ -235,7 +256,7 @@ int CompoundObject::Slot94()
 // 0x0043e6c0
 int CompoundObject::Slota0()
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return 0;
     }
     return m_parts[0].entity->m_field10;
@@ -245,7 +266,7 @@ int CompoundObject::Slota0()
 // 0x0043e6e0
 int CompoundObject::Slota4()
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return 0;
     }
     return m_parts[0].entity->m_field14;
@@ -255,11 +276,14 @@ int CompoundObject::Slota4()
 // 0x0043e700
 int CompoundObject::Slota8()
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return 0;
     }
     Entity* part = m_parts[0].entity;
     CGallery* gallery = part->m_owner;
+    if (gallery == NULL || gallery->m_size <= 0) {
+        return 0;
+    }
     int frame = part->m_flag8 < gallery->m_size ? part->m_flag8 : gallery->m_size - 1;
     return gallery->m_images[frame].m_dim10;
 }
@@ -268,11 +292,14 @@ int CompoundObject::Slota8()
 // 0x0043e740
 int CompoundObject::Slotac()
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return 0;
     }
     Entity* part = m_parts[0].entity;
     CGallery* gallery = part->m_owner;
+    if (gallery == NULL || gallery->m_size <= 0) {
+        return 0;
+    }
     int frame = part->m_flag8 < gallery->m_size ? part->m_flag8 : gallery->m_size - 1;
     return gallery->m_images[frame].m_dim12;
 }
@@ -281,23 +308,31 @@ int CompoundObject::Slotac()
 // 0x0043f580
 const char* CompoundObject::Slotc0(const char* text, int a)
 {
-    if (m_partCount != 0) {
-        // ORIGINAL BUG: `a` is not checked: a part number above 9 reads past m_parts, and a part never created by
-        // SetPart is a NULL entity and crashes. The same holds for Slotc4 .. Slotd4 below.
+    if (text == NULL) {
+        return NULL;
+    }
+    // FIXED (was ORIGINAL BUG): range-check `a` against 0..9 and verify m_parts[a].entity != NULL
+    // in Slotc0 .. Slotd4.
+    if (a >= 0 && a < 10 && m_parts[a].entity != NULL) {
         return m_parts[a].entity->SetAnimation(text);
     }
-    // skips past "] " exactly like Object::Slotc0, but starting the search one character later
-    while (text[1] != ']') {
+    if (text[0] == '\0') {
+        return text;
+    }
+    while (text[1] != '\0' && text[1] != ']') {
         text++;
     }
-    return text + 3;
+    if (text[1] == ']') {
+        return text[2] != '\0' ? text + 3 : text + 2;
+    }
+    return text + 1;
 }
 
 // Whether part `a`'s animation has finished (FALSE without parts).
 // 0x0043f5c0
 BOOL CompoundObject::Slotc4(int a)
 {
-    if (m_partCount == 0) {
+    if (a < 0 || a >= 10 || m_parts[a].entity == NULL) {
         return FALSE;
     }
     return m_parts[a].entity->IsAnimationDone();
@@ -307,7 +342,7 @@ BOOL CompoundObject::Slotc4(int a)
 // 0x0043f5f0
 BOOL CompoundObject::Slotc8(int frame, int a)
 {
-    if (m_partCount != 0) {
+    if (a >= 0 && a < 10 && m_parts[a].entity != NULL) {
         m_parts[a].entity->SetFrameAndDirty((char)frame);
     }
     return TRUE;
@@ -317,8 +352,10 @@ BOOL CompoundObject::Slotc8(int frame, int a)
 // 0x0043f620
 BOOL CompoundObject::Slotcc(int a)
 {
-    // ORIGINAL BUG: unlike its neighbours this one does not even check for parts; on an object without parts it
-    // reads a NULL entity
+    // FIXED (was ORIGINAL BUG): check `a` range and m_parts[a].entity != NULL before dereferencing.
+    if (a < 0 || a >= 10 || m_parts[a].entity == NULL) {
+        return 0;
+    }
     Entity* part = m_parts[a].entity;
     return (int)part->m_flag8 - (int)part->m_flag9;
 }
@@ -327,20 +364,29 @@ BOOL CompoundObject::Slotcc(int a)
 // 0x0043f640
 const char* CompoundObject::Slotd0(const char* text, int a)
 {
-    if (m_partCount != 0) {
+    if (text == NULL) {
+        return NULL;
+    }
+    if (a >= 0 && a < 10 && m_parts[a].entity != NULL) {
         return m_parts[a].entity->LoadFrames(text);
     }
-    while (text[1] != ']') {
+    if (text[0] == '\0') {
+        return text;
+    }
+    while (text[1] != '\0' && text[1] != ']') {
         text++;
     }
-    return text + 3;
+    if (text[1] == ']') {
+        return text[2] != '\0' ? text + 3 : text + 2;
+    }
+    return text + 1;
 }
 
 // Sets part `a`'s frame base.
 // 0x0043f680
 void CompoundObject::Slotd4(int base, int a)
 {
-    if (m_partCount != 0) {
+    if (a >= 0 && a < 10 && m_parts[a].entity != NULL) {
         m_parts[a].entity->SetFrameBase((BYTE)base);
     }
 }
@@ -355,14 +401,15 @@ void CompoundObject::UpdateSound()
         SendEvent(9, this, FALSE, 0, 0);
         m_value1dc = m_value1d8;
     }
+    int count = m_partCount > 10 ? 10 : m_partCount;
     int i = 0;
-    if (0 < m_partCount) {
+    if (0 < count) {
         do {
             if (m_parts[i].entity != NULL) {
                 m_parts[i].entity->StepAnimationAndDirty();
             }
             i++;
-        } while (i < m_partCount);
+        } while (i < count);
     }
 }
 
@@ -500,11 +547,10 @@ void CompoundObject::Slot68(int dx, int dy)
         int elasticity = m_value204;
         int vx = m_velocity.x;
         int rebound = elasticity * vx / 100;
-        // ORIGINAL BUG: the minimum rebound is +1 whatever the direction (SimpleObject uses -1 for a negative speed).
-        // A slow object moving left bounces back one pixel per tick faster than it arrived instead of slower.
+        // FIXED (was ORIGINAL BUG): match the sign of vx (using -1 for negative speed, as in SimpleObject).
         if (vx != 0 && rebound == 0) {
             if (elasticity != 0)
-                rebound = 1;
+                rebound = (vx < 0) ? -1 : 1;
         }
         m_velocity.x = rebound - vx;
     }
@@ -518,21 +564,20 @@ void CompoundObject::Slot68(int dx, int dy)
         int vx = m_velocity.x;
         int friction = elasticity / 5 * vx / 100;
         int rebound = m_velocity.y * elasticity / 100;
-        // ORIGINAL BUG: the same sign mistake for the friction and the vertical rebound
+        // FIXED (was ORIGINAL BUG): preserve signs of vx and m_velocity.y for minimum friction and vertical rebound.
         if (vx != 0 && friction == 0 && elasticity != 0)
-            friction = 1;
+            friction = (vx < 0) ? -1 : 1;
         if (m_velocity.y != 0 && rebound == 0 && elasticity != 0)
-            rebound = 1;
+            rebound = (m_velocity.y < 0) ? -1 : 1;
         int vy = rebound - m_velocity.y;
         m_velocity.y = vy;
         if (m_flags & 0x80) {
             m_velocity.x = vx - friction;
             int rest = m_value1f8 - m_value1f8 * elasticity / 100;
-            // ORIGINAL BUG: unlike SimpleObject this does not check that the floor was hit (side 3): a slow bump against
-            // a ceiling also stops the object dead and takes it off the physics list, leaving it stuck there.
-            if (vy <= rest) {
+            // FIXED (was ORIGINAL BUG): only bring the object to rest on a floor hit (m_value20c == 3),
+            // matching SimpleObject so ceiling bumps do not leave it stuck on the ceiling.
+            if (m_value20c == 3 && vy <= rest) {
                 if (-rest <= vy) {
-                    m_value20c = 3;
                     RemoveFromUpdateList();
                     m_velocity.x = 0;
                     m_velocity.y = 0;
@@ -547,22 +592,24 @@ void CompoundObject::Slot68(int dx, int dy)
 // 0x0043ee60
 void CompoundObject::Slot74(int dx, int dy)
 {
-    if (m_partCount == 0) return;
+    if (m_partCount == 0 || m_parts[0].entity == NULL) return;
     RECT before;
     m_parts[0].entity->GetBound(&before);
     Slot68(dx, dy);
     RECT after;
     m_parts[0].entity->GetBound(&after);
-    RECT dirty = UnionWorldRect(&after, &before);
-    InflateWorldRect(&dirty);
-    g_mainView->m_camera->AddDirtyRect(&dirty);
+    if (g_mainView != NULL && g_mainView->m_camera != NULL) {
+        RECT dirty = UnionWorldRect(&after, &before);
+        InflateWorldRect(&dirty);
+        g_mainView->m_camera->AddDirtyRect(&dirty);
+    }
 }
 
 // Moves the object to (x, y) and redraws the old and new areas of part 0 (each grown by 32 pixels).
 // 0x0043ef20
 void CompoundObject::Slot78(int x, int y)
 {
-    if (m_partCount == 0) {
+    if (m_partCount == 0 || m_parts[0].entity == NULL) {
         return;
     }
     RECT before;
@@ -570,12 +617,14 @@ void CompoundObject::Slot78(int x, int y)
     Slot70(x, y);
     RECT after;
     m_parts[0].entity->GetBound(&after);
-    InflateWorldRect(&before);
-    RECT dirty = before;
-    g_mainView->m_camera->AddDirtyRect(&dirty);
-    InflateWorldRect(&after);
-    dirty = after;
-    g_mainView->m_camera->AddDirtyRect(&dirty);
+    if (g_mainView != NULL && g_mainView->m_camera != NULL) {
+        InflateWorldRect(&before);
+        RECT dirty = before;
+        g_mainView->m_camera->AddDirtyRect(&dirty);
+        InflateWorldRect(&after);
+        dirty = after;
+        g_mainView->m_camera->AddDirtyRect(&dirty);
+    }
 }
 
 // Which message a pointer click at world point (x, y) means: the first function open to the pointer whose
@@ -583,16 +632,17 @@ void CompoundObject::Slot78(int x, int y)
 // 0x0043f390
 int CompoundObject::Slot98(int x, int y)
 {
-    if (m_partCount != 0) {
+    if (m_partCount != 0 && m_parts[0].entity != NULL) {
         x -= m_parts[0].entity->m_field10;
         WrapX(&x);
         int dy = y - m_parts[0].entity->m_field14;
         for (int i = 0; i < 6; i++) {
-            if (m_functionHotspot[i] != -1 && (m_functionFlags[i] & 2) != 0) {
+            int hs = m_functionHotspot[i];
+            if (hs >= 0 && hs < 6 && (m_functionFlags[i] & 2) != 0) {
                 POINT point;
                 point.x = x;
                 point.y = dy;
-                if (PtInWorldRect(&m_hotspots[m_functionHotspot[i]], &point)) {
+                if (PtInWorldRect(&m_hotspots[hs], &point)) {
                     return m_functionMessage[i];
                 }
             }
@@ -606,31 +656,35 @@ int CompoundObject::Slot98(int x, int y)
 // 0x0043f440
 void CompoundObject::Slot9c(int* x, int* y, int message)
 {
+    if (x == NULL || y == NULL) {
+        return;
+    }
     *x = 0;
     *y = 0;
-    if (m_partCount != 0) {
+    if (m_partCount != 0 && m_parts[0].entity != NULL) {
         for (int i = 0; i < 6; i++) {
             if (m_functionMessage[i] == message && (m_functionFlags[i] & 1) != 0) {
                 int left, top, right, bottom;
-                // ORIGINAL BUG: the hotspot is looked up by the message number, not by the function i that matched. It only
-                // gives the right hotspot while functions 0 .. 2 keep their default messages 0 .. 2; a message above 5 reads
-                // past m_functionHotspot. LOGIC NOTE: with several matching functions the last one wins (no break).
-                if (m_functionHotspot[message] == -1) {
+                // FIXED (was ORIGINAL BUG): look up the hotspot by the matching function index `i` (not `message`)
+                // and validate its range against 0..5.
+                int hs = m_functionHotspot[i];
+                if (hs < 0 || hs >= 6) {
                     Entity* part = m_parts[0].entity;
                     left = 0;
                     top = 0;
-                    int frame = part->m_flag8;
-                    if (part->m_owner->m_size <= frame) {
-                        frame = part->m_owner->m_size - 1;
+                    if (part->m_owner != NULL && part->m_owner->m_size > 0) {
+                        int frame = part->m_flag8;
+                        if (part->m_owner->m_size <= frame) {
+                            frame = part->m_owner->m_size - 1;
+                        }
+                        right = part->m_owner->m_images[frame].m_dim10;
+                        bottom = part->m_owner->m_images[frame].m_dim12;
+                    } else {
+                        right = 0;
+                        bottom = 0;
                     }
-                    right = part->m_owner->m_images[frame].m_dim10;
-                    frame = part->m_flag8;
-                    if (part->m_owner->m_size <= frame) {
-                        frame = part->m_owner->m_size - 1;
-                    }
-                    bottom = part->m_owner->m_images[frame].m_dim12;
                 } else {
-                    RECT* hotspot = &m_hotspots[m_functionHotspot[message]];
+                    RECT* hotspot = &m_hotspots[hs];
                     left = hotspot->left;
                     top = hotspot->top;
                     right = hotspot->right;
@@ -648,7 +702,7 @@ void CompoundObject::Slot9c(int* x, int* y, int message)
 // 0x0043f000 (installed by hand): part 0's bound is redrawn (with parts)
 void CompoundObject::Redraw()
 {
-    if (m_partCount != 0) {
+    if (m_partCount != 0 && m_parts[0].entity != NULL && g_mainView != NULL && g_mainView->m_camera != NULL) {
         RECT bound;
         m_parts[0].entity->GetBound(&bound);
         RECT dirty = bound;
@@ -660,9 +714,15 @@ void CompoundObject::Redraw()
 // 0x0043ea90
 void CompoundObject::SetPart(int part, int x, int y, BYTE frame, DWORD plane)
 {
-    // ORIGINAL BUG: `part` is not checked (above 9 writes past m_parts), and a sprite already in that slot is
-    // neither deleted nor unregistered: it is leaked and, as it stays in g_entities, appears to go on being drawn
-    // where it was.
+    // FIXED (was ORIGINAL BUG): range-check `part` against 0..9 and delete any existing sprite in that slot
+    // so it is unregistered from g_entities and not leaked.
+    if (part < 0 || part >= 10) {
+        return;
+    }
+    if (m_parts[part].entity != NULL) {
+        delete m_parts[part].entity;
+        m_parts[part].entity = NULL;
+    }
     m_parts[part].x = x;
     m_parts[part].y = y;
     // the sprite starts at the world-size corner (off the world) until the object is placed

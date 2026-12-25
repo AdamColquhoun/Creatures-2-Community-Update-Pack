@@ -22,6 +22,8 @@ const AFX_MSGMAP_ENTRY CScoreBar::_messageEntries[] = {
     {0, 0, 0, 0, 0, (AFX_PMSG)0}};
 const AFX_MSGMAP CScoreBar::messageMap = {&CScoreBar::_GetBaseMessageMap, &CScoreBar::_messageEntries[0]};
 
+static const int kScoreTextX = 100;
+
 // An empty bar; nothing is drawn until Create.
 // 0x00408a50
 CScoreBar::CScoreBar()
@@ -29,6 +31,9 @@ CScoreBar::CScoreBar()
     m_background = NULL;
     m_sprite = NULL;
     m_overflowSprite = NULL;
+    m_score = 0;
+    // FIXED (was ORIGINAL BUG): initialise m_score and m_textX so score == 0 draws the number at a valid x
+    m_textX = kScoreTextX;
 }
 
 // Nothing to free (the Dib member cleans up itself).
@@ -47,11 +52,13 @@ BOOL CScoreBar::Create(Dib* background, Sprite* sprite, Sprite* overflowSprite, 
     }
 
     try {
+        if (background == NULL || !background->IsValid()) {
+            return FALSE;
+        }
         m_sprite = sprite;
         m_background = background;
         m_overflowSprite = overflowSprite;
         m_image.CopyFrom(background, TRUE);
-        m_background->BlitTo(&m_image, 0, 0, 0, 0, -1, -1);
     }
     catch (CKitException e) {
         e.Show();
@@ -85,6 +92,9 @@ const AFX_MSGMAP* CScoreBar::GetMessageMap() const
 // 0x00408c40
 void CScoreBar::SetScore(int score)
 {
+    if (m_hWnd == NULL || !m_image.IsValid())
+        return;
+
     RECT rc;
     ::GetClientRect(m_hWnd, &rc);
     if (rc.right - rc.left != m_image.info->bmiHeader.biWidth ||
@@ -113,16 +123,18 @@ void CScoreBar::Render()
     const int kMinStep = 2;          // closer than this, the units are replaced by one unit + the overflow sprite
     const int kOverflowGap = 8;      // x of the overflow sprite, after the unit
     const int kOverflowY = 0x11;
-    const int kScoreTextX = 100;
 
-    m_background->BlitTo(&m_image, 0, 0, 0, 0, -1, -1);
-    int score = m_score;
-    if (score == 0)
+    if (m_background == NULL || !m_background->IsValid() || !m_image.IsValid())
         return;
 
-    // ORIGINAL BUG: m_textX is only set here, for a non-zero score; the constructor leaves it uninitialised, so
-    // OnPaint of a bar whose score was always 0 draws the number at an indeterminate x.
+    m_background->BlitTo(&m_image, 0, 0, 0, 0, -1, -1);
+    // FIXED (was ORIGINAL BUG): always set m_textX before early returns (also initialised in constructor)
     m_textX = kScoreTextX;
+    int score = m_score;
+    // FIXED (was ORIGINAL QUIRK): do not draw unit / overflow sprites for zero or negative scores
+    if (score <= 0 || m_sprite == NULL)
+        return;
+
     int unitWidth = m_sprite->width;
     int step = (m_image.info->bmiHeader.biWidth - unitWidth - kRightMargin) / score;
     if (step > unitWidth + kUnitGap)
@@ -130,9 +142,9 @@ void CScoreBar::Render()
 
     if (step < kMinStep)
     {
-        // ORIGINAL QUIRK: a negative score also gives a negative step and is drawn as one unit + the overflow sprite.
         m_sprite->Draw(&m_image, kMarginX, kMarginY);
-        m_overflowSprite->Draw(&m_image, m_sprite->width + kOverflowGap, kOverflowY);
+        if (m_overflowSprite != NULL)
+            m_overflowSprite->Draw(&m_image, m_sprite->width + kOverflowGap, kOverflowY);
     }
     else
     {
@@ -152,7 +164,8 @@ void CScoreBar::OnPaint()
     CString text;
     CPaintDC dc(this);
 
-    m_image.Paint(&dc, 0, 0, 0, 0, -1, -1);
+    if (m_image.IsValid())
+        m_image.Paint(&dc, 0, 0, 0, 0, -1, -1);
     text.Format("%d", m_score);
     dc.SetBkMode(TRANSPARENT);
     dc.SetTextColor(RGB(0, 0, 0));

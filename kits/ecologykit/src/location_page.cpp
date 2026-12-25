@@ -57,7 +57,6 @@ static const float kMapScale = 16.0f;                  // game coordinates per m
 static const int kRoomMargin = 2;                      // CEcologySheet::ReadRooms adds 2 to every room edge
 static const int kMapWidth = 502;                      // clicks inside 1..501 x 1..145 (after the margin) move the camera
 static const int kMapHeight = 146;
-static const int kObjectCapacity = 50;                 // OnInitDialog's SetSize(50, 25)
 static const int kObjectGrowBy = 25;
 static const int kMarkSize = 5;                        // object mark: 5x5 pixels
 static const COLORREF kMarkColour = RGB(0, 255, 0);
@@ -65,6 +64,17 @@ static const int kUnexploredShift = 2;                 // Dib::Darken: unexplore
 static const UINT kRefreshTimer = 1;
 static const UINT kRefreshPeriod = 1000;               // ms
 static const int kFieldSize = 0x100;
+
+struct ScopedWindowDC {
+    CWnd* m_wnd;
+    CDC* m_dc;
+    explicit ScopedWindowDC(CWnd* wnd) : m_wnd(wnd), m_dc(wnd != NULL ? wnd->GetDC() : NULL) {}
+    ~ScopedWindowDC()
+    {
+        if (m_dc != NULL)
+            m_wnd->ReleaseDC(m_dc);
+    }
+};
 
 static CRuntimeClass* __stdcall CLocationPage_GetBaseClass()  // folded into CBasePage::GetRuntimeClass (0x00402030)
 {
@@ -109,8 +119,10 @@ CRuntimeClass* CLocationPage::GetRuntimeClass() const
 CLocationPage::CLocationPage()
     : CBasePage(IDD_LOCATION), m_timerId(0)
 {
-    // ORIGINAL QUIRK: m_game and m_schema are left uninitialised (only SetSheet sets them, before the sheet adds the page)
+    // FIXED (was ORIGINAL QUIRK): initialise m_game and m_schema to NULL
     m_sheet = NULL;
+    m_game = NULL;
+    m_schema = NULL;
 }
 
 // Destructor.
@@ -165,14 +177,15 @@ BOOL CLocationPage::DestroyWindow()
 BOOL CLocationPage::OnInitDialog()
 {
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         SetBackground(m_sheet->m_background.hBitmap);
         m_map.LoadBmp(m_sheet->GetDirectory(kAppletDataDirectory) + kMapFile);
         m_view.CopyFrom(&m_map, TRUE);
-        m_objects.SetSize(kObjectCapacity, kObjectGrowBy);  // (inlined here; out-of-line 0x004094c0 elsewhere)
-        // ORIGINAL QUIRK: the 50 positions just allocated are freed again at once (only the grow-by of 25 stays)
-        m_objects.RemoveAll();
+        // FIXED (was ORIGINAL QUIRK): set grow-by without allocating and immediately freeing kObjectCapacity entries
+        m_objects.SetSize(0, kObjectGrowBy);
         FillKindList();
         DrawMap();
     }
@@ -188,6 +201,8 @@ BOOL CLocationPage::OnInitDialog()
 void CLocationPage::FillKindList()
 {
     m_kindList.ResetContent();
+    if (m_schema == NULL)
+        return;
     int index = 0;
     POSITION pos = m_schema->m_entries.GetHeadPosition();
     CString name;
@@ -205,16 +220,17 @@ void CLocationPage::FillKindList()
 // 0x00408b20
 void CLocationPage::OnDestroy()
 {
-    CBasePage::OnDestroy();
     try
     {
         EnableTimer(false);
-        m_schema->Write();
+        if (m_schema != NULL)
+            m_schema->Write();
     }
     catch (CKitException e)
     {
         e.Show();
     }
+    CBasePage::OnDestroy();
 }
 
 // Rebuilds the map image.
@@ -229,11 +245,13 @@ void CLocationPage::DrawMap()
         // ORIGINAL QUIRK: the mark lies up-left of the position (x - 5 .. x - 1), and the positions lack the rooms' +2 margin
         m_view.FillRect(point.x - kMarkSize, point.y - kMarkSize, kMarkSize, kMarkSize, kMarkColour);
     }
+    if (m_sheet == NULL)
+        return;
     int roomCount = m_sheet->GetRoomCount();
     for (int i = 0; i < roomCount; i++)
     {
         Room* room = m_sheet->GetRoom(i);
-        if (room->m_type == 0)
+        if (room != NULL && room->m_type == 0)
             m_view.Darken(room->m_rect.left, room->m_rect.top, room->m_rect.right - room->m_rect.left,
                           room->m_rect.bottom - room->m_rect.top, kUnexploredShift);
     }
@@ -244,12 +262,8 @@ void CLocationPage::DrawMap()
 void CLocationPage::OnPaint()
 {
     CPaintDC dc(this);
-    // ORIGINAL QUIRK: paints through a second DC from GetDC; the paint DC only validates the window
-    CDC* pDC = GetDC();
-    if (pDC != NULL)
-        m_view.Paint(pDC, 0, 0, 0, 0, -1, -1);
-    // ORIGINAL BUG: ReleaseDC reads pDC->m_hDC also when GetDC failed (a NULL dereference)
-    ReleaseDC(pDC);
+    // FIXED (was ORIGINAL QUIRK & ORIGINAL BUG): paint directly through CPaintDC instead of GetDC/ReleaseDC (which dereferenced NULL if GetDC failed)
+    m_view.Paint(&dc, 0, 0, 0, 0, -1, -1);
 }
 
 // Refresh timer: updates explored rooms and object positions, then repaints.
@@ -258,18 +272,18 @@ void CLocationPage::OnTimer(UINT nIDEvent)
 {
     try
     {
-        if (nIDEvent == m_timerId && !m_sheet->m_paused)
+        if (nIDEvent == m_timerId && m_sheet != NULL && m_game != NULL && m_schema != NULL && !m_sheet->m_paused)
         {
             EnableTimer(false);
             LPCSTR reply = m_game->SendMacro("inst,dde: getb newv,endm");
             int roomCount = m_sheet->GetRoomCount();
-            while (*reply != '\0')
+            while (reply != NULL && *reply != '\0')
             {
                 int id = ReadReplyInt(&reply);
                 for (int i = 0; i < roomCount; i++)
                 {
                     Room* room = m_sheet->GetRoom(i);
-                    if (id == room->m_id)
+                    if (room != NULL && id == room->m_id)
                     {
                         room->m_type = 1;
                         break;
@@ -279,9 +293,10 @@ void CLocationPage::OnTimer(UINT nIDEvent)
 
             CString name;
             m_kindList.GetWindowText(name);
-            int index = 0;
-            // ORIGINAL BUG: uninitialised: without a schema entry of the combo box's text the macro gets stack garbage
-            int family, genus, species;
+            // FIXED (was ORIGINAL BUG): initialise classifier and skip macro if combo box text is not in the schema
+            // FIXED (was ORIGINAL QUIRK): removed unused variable `index`
+            int family = 0, genus = 0, species = 0;
+            BOOL found = FALSE;
             POSITION pos = m_schema->m_entries.GetHeadPosition();
             while (pos != NULL)
             {
@@ -291,18 +306,24 @@ void CLocationPage::OnTimer(UINT nIDEvent)
                     family = entry->m_family;
                     genus = entry->m_genus;
                     species = entry->m_species;
+                    found = TRUE;
                 }
-                index++;  // ORIGINAL QUIRK: counted, never used
             }
-            CString macro;
-            macro.Format("inst,dde: getb lvob %d %d %d,endm", family, genus, species);
-            ReadObjects(m_game->SendMacro(macro));
-            DrawMap();
-            CDC* pDC = GetDC();
-            if (pDC != NULL)
+            if (found)
             {
-                m_view.Paint(pDC, 0, 0, 0, 0, -1, -1);
-                ReleaseDC(pDC);
+                CString macro;
+                macro.Format("inst,dde: getb lvob %d %d %d,endm", family, genus, species);
+                ReadObjects(m_game->SendMacro(macro));
+            }
+            else
+            {
+                m_objects.RemoveAll();
+            }
+            DrawMap();
+            {
+                ScopedWindowDC dc(this);
+                if (dc.m_dc != NULL)
+                    m_view.Paint(dc.m_dc, 0, 0, 0, 0, -1, -1);
             }
             EnableTimer(true);
         }
@@ -321,6 +342,8 @@ void CLocationPage::OnTimer(UINT nIDEvent)
 void CLocationPage::ReadObjects(LPCSTR reply)
 {
     m_objects.RemoveAll();
+    if (reply == NULL)
+        return;
     while (*reply != '\0')
     {
         // RECONSTRUCTION NOTE: x87 code (fild / fdiv dword / _ftol) under MSVCRT's 53-bit precision, as CEcologySheet::ReadRooms (without its
@@ -359,13 +382,16 @@ void CLocationPage::OnDropdownKindList()
 // 0x00409160: locate the chosen kind at once (the timer's second half)
 void CLocationPage::OnCloseupKindList()
 {
+    if (m_schema == NULL || m_game == NULL)
+        return;
     try
     {
         CString name;
         m_kindList.GetWindowText(name);
-        int index = 0;
-        // ORIGINAL BUG: uninitialised: without a schema entry of the combo box's text the macro gets stack garbage
-        int family, genus, species;
+        // FIXED (was ORIGINAL BUG): initialise classifier and skip macro if combo box text is not in the schema
+        // FIXED (was ORIGINAL QUIRK): removed unused variable `index`
+        int family = 0, genus = 0, species = 0;
+        BOOL found = FALSE;
         POSITION pos = m_schema->m_entries.GetHeadPosition();
         while (pos != NULL)
         {
@@ -375,18 +401,24 @@ void CLocationPage::OnCloseupKindList()
                 family = entry->m_family;
                 genus = entry->m_genus;
                 species = entry->m_species;
+                found = TRUE;
             }
-            index++;  // ORIGINAL QUIRK: counted, never used
         }
-        CString macro;
-        macro.Format("inst,dde: getb lvob %d %d %d,endm", family, genus, species);
-        ReadObjects(m_game->SendMacro(macro));
-        DrawMap();
-        CDC* pDC = GetDC();
-        if (pDC != NULL)
+        if (found)
         {
-            m_view.Paint(pDC, 0, 0, 0, 0, -1, -1);
-            ReleaseDC(pDC);
+            CString macro;
+            macro.Format("inst,dde: getb lvob %d %d %d,endm", family, genus, species);
+            ReadObjects(m_game->SendMacro(macro));
+        }
+        else
+        {
+            m_objects.RemoveAll();
+        }
+        DrawMap();
+        {
+            ScopedWindowDC dc(this);
+            if (dc.m_dc != NULL)
+                m_view.Paint(dc.m_dc, 0, 0, 0, 0, -1, -1);
         }
     }
     catch (CKitException e)
@@ -403,12 +435,14 @@ void CLocationPage::OnLButtonDown(UINT nFlags, CPoint point)
     {
         int x = point.x - kRoomMargin;
         int y = point.y - kRoomMargin;
-        if (x < kMapWidth && y < kMapHeight && x > 0 && y > 0)
+        if (m_sheet != NULL && m_game != NULL && x < kMapWidth && y < kMapHeight && x > 0 && y > 0)
         {
             int roomCount = m_sheet->GetRoomCount();
             for (int i = 0; i < roomCount; i++)
             {
                 Room* room = m_sheet->GetRoom(i);
+                if (room == NULL)
+                    continue;
                 CPoint mapPoint;
                 mapPoint.x = x;
                 mapPoint.y = y;

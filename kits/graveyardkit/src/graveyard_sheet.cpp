@@ -116,10 +116,13 @@ BOOL CGraveyardSheet::OnInitDialog()
 
     try {
         if (AppletMenusEnabled()) {
-            menu.Attach(::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(IDR_APPLET_MENU), RT_MENU),
-                                   MAKEINTRESOURCE(IDR_APPLET_MENU)));
-            ::SetMenu(m_hWnd, menu.GetSafeHmenu());
-            menu.Detach();
+            HMENU hMenu = ::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(IDR_APPLET_MENU), RT_MENU),
+                                     MAKEINTRESOURCE(IDR_APPLET_MENU));
+            if (hMenu != NULL) {
+                menu.Attach(hMenu);
+                ::SetMenu(m_hWnd, menu.GetSafeHmenu());
+                menu.Detach();
+            }
         }
     } catch (CKitException e) {
         e.Show();
@@ -144,14 +147,16 @@ BOOL CGraveyardSheet::OnGameConnected(GameLink* game)
         if (bitmap.LoadBitmap(IDB_TAB_ICONS)) {
             if (ImageList_AddMasked(m_images.m_hImageList, (HBITMAP)bitmap.GetSafeHandle(), TAB_ICON_MASK) != -1) {
                 CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-                CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
-                                                                 (LPARAM)m_images.GetSafeHandle()));
-                item.iImage = 0;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
-                item.iImage = 1;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
-                item.iImage = 2;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                if (tab != NULL) {
+                    CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
+                                                                     (LPARAM)m_images.GetSafeHandle()));
+                    item.iImage = 0;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
+                    item.iImage = 1;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
+                    item.iImage = 2;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                }
             }
         }
     }
@@ -185,7 +190,8 @@ void CGraveyardSheet::OnMessage8()
 void CGraveyardSheet::OnInitMenu(CMenu* pMenu)
 {
     Default();
-    ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    if (pMenu != NULL && pMenu->m_hMenu != NULL)
+        ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
 }
 
 // Applet menu "Keep on top": toggles it.
@@ -216,8 +222,7 @@ void CGraveyardSheet::AddGroovyPage()
 // 0x004077b0: a death was registered on the New Deaths page: the Graveyard page re-reads its list if its window exists
 LRESULT CGraveyardSheet::OnDeathRegistered(WPARAM wParam, LPARAM lParam)
 {
-    // ORIGINAL QUIRK: a redundant test: Refresh itself does nothing while the page has no window
-    if (m_graveyard.m_hWnd != NULL)
-        m_graveyard.Refresh();
+    // FIXED (was ORIGINAL QUIRK): removed redundant m_hWnd check (Refresh checks m_hWnd itself).
+    m_graveyard.Refresh();
     return 0;
 }

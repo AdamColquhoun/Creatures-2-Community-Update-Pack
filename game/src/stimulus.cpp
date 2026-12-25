@@ -23,14 +23,7 @@ Stimulus::Stimulus(Object* source, Creature* creature, BYTE significance, BYTE i
                    BYTE chemical3, BYTE amount3)
     : m_source(source)
 {
-    // ORIGINAL QUIRK: m_source(source) above has already done exactly this; the original fills it in twice.
-    if (source != NULL) {  // the source is filled in a second time
-        m_source.m_handle = source->m_handle;
-        m_source.m_genus = source->GetGenusIndex();
-        m_source.m_hidden = source->m_flags & 0x10;
-        m_source.m_x = source->Slota0();
-        m_source.m_y = source->Slota4();
-    }
+    // FIXED (was ORIGINAL QUIRK): removed redundant re-initialisation of m_source (already done by m_source(source)).
     m_creature = creature;
     m_significance = significance;
     m_input = input;

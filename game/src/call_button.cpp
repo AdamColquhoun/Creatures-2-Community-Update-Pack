@@ -57,9 +57,9 @@ CallButton::CallButton()
 }
 
 // Constructor used by the CAOS command NEW: CBTN. The button gets classifier family 2, genus 2 (which
-// Lift::Kill relies on to find it) and belongs to the most recently created lift.
-// LOGIC NOTE: g_newLift is used as-is. If no lift has been created yet it is NULL (see the ORIGINAL BUG at
-// SetFloor); if the last lift has been killed, it is stale (see the ORIGINAL BUG at Lift::Kill).
+// Lift::Kill also checks via IsKindOf) and belongs to the most recently created lift.
+// LOGIC NOTE: g_newLift is used as-is; it is NULL if no lift exists or the last lift was killed (SetFloor and
+// Handle14 check for NULL, and Lift::Kill clears g_newLift).
 // 0x0043d880
 CallButton::CallButton(CGallery* gallery, int x, int y, DWORD plane)
     : SimpleObject(gallery, x, y, plane, 4, CClassifier(2, 2, 0, 0), 0, 0xff, 0xff, 1)
@@ -92,16 +92,16 @@ void CallButton::Serialize(CArchive& ar)
 // 0x0043d820
 void CallButton::Init()
 {
+    m_lift = NULL;
     m_floor = 0xff;
 }
 
 // The button is pressed (activate 1). message[0] is the presser's handle.
 // - Already lit (m_value34 non-zero, a call is waiting): the presser gets stimulus 0 and nothing else happens.
-// - The lift is already standing at this floor: nothing happens.
+// - The lift has been killed (m_lift NULL) or is already standing at this floor: nothing happens.
 // - Otherwise: SimpleObject::Handle14 lights the button (runs the activate script), and the call is queued
 //   with the lift.
-// ORIGINAL QUIRK: a button whose lift has been killed (m_lift NULL) still lights up, but no call is queued
-// and nothing will ever switch it off; later presses only give stimulus 0.
+// FIXED (was ORIGINAL QUIRK): do not light up the button when m_lift is NULL so it cannot get stuck lit forever.
 // 0x0043d960
 void CallButton::Handle14(void* message)
 {
@@ -113,11 +113,10 @@ void CallButton::Handle14(void* message)
         ApplyStimulus(this, from, 0);
         return;
     }
-    if (m_lift != NULL && m_lift->IsAtFloor(m_floor))
+    if (m_lift == NULL || m_lift->IsAtFloor(m_floor))
         return;
     SimpleObject::Handle14(message);
-    if (m_lift != NULL)
-        m_lift->AddCall(this);
+    m_lift->AddCall(this);
 }
 
 // Activate 2 does exactly the same as activate 1, so either kind of press calls the lift.
@@ -140,15 +139,14 @@ void CallButton::Drop()
 
 // Registers the button's floor with its lift, measured at (x, y); a negative coordinate means "use the
 // button's own position". Only the first call has an effect: once m_floor is known it is kept.
-// ORIGINAL BUG: m_lift is not checked for NULL (Handle14 does check it), so a button with no lift and no
-// floor yet crashes the game here.
+// FIXED (was ORIGINAL BUG): check m_lift != NULL before calling m_lift->AddFloor.
 // LOGIC NOTE: the floor number returned by AddFloor is stored in a byte; 0xff doubles as "unknown".
 // 0x0043d910
 void CallButton::SetFloor(int x, int y)
 {
     if (x < 0) x = Slota0();
     if (y < 0) y = Slota4();
-    if (m_floor == 0xff) m_floor = (BYTE)m_lift->AddFloor(x, y);
+    if (m_floor == 0xff && m_lift != NULL) m_floor = (BYTE)m_lift->AddFloor(x, y);
 }
 
 // Called by the lift when it arrives at this floor (or refuses the call): clear the lit state and run

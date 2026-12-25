@@ -58,7 +58,8 @@ const AFX_MSGMAP* CBreedersKitApp::GetMessageMap() const
 // (0x00409330) m_pSheet is not cleared
 CBreedersKitApp::CBreedersKitApp()
 {
-    // ORIGINAL QUIRK: m_pSheet is not initialised here (theApp is a static object: it is zero before construction)
+    // FIXED (was ORIGINAL QUIRK): explicitly initialise m_pSheet to NULL
+    m_pSheet = NULL;
 }
 
 // Program start: run as the game's tool window, or register with the game and exit.
@@ -87,9 +88,11 @@ BOOL CBreedersKitApp::InitInstance()
     title.LoadString(IDS_KIT_NAME);
 
     m_pSheet = new CBreedersSheet(title, NULL);
+    // FIXED (was ORIGINAL BUG): check allocation result before dereferencing m_pSheet
+    if (m_pSheet == NULL) {
+        return FALSE;
+    }
     m_pMainWnd = m_pSheet;
-    // ORIGINAL BUG: the result of `new` is not checked: when it fails, Create is called on NULL
-    // (in practice MFC 4.2's operator new throws CMemoryException instead of returning NULL, so this cannot happen).
     return m_pSheet->Create(NULL, SHEET_STYLE, 0);
 }
 
@@ -114,8 +117,8 @@ BOOL CBreedersKitApp::RegisterTool()
     CString keyName;
 
     try {
-        // ORIGINAL QUIRK: the key name goes through a temporary CString
-        keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
+        // FIXED (was ORIGINAL QUIRK): assign string literal directly without temporary CString
+        keyName = "Software\\CyberLife Technology\\Creatures 2\\1.0";
         key.Open(HKEY_CURRENT_USER, keyName);
 
         CString value;
@@ -140,7 +143,9 @@ void CBreedersKitApp::WinHelp(DWORD dwData, UINT nCmd)
 {
     try {
         CString helpFile;
-        FindLocalisedFile(".\\", "Help", ".chm", helpFile);
+        if (!FindLocalisedFile(".\\", "Help", ".chm", helpFile)) {
+            return;
+        }
 
         HWND hWnd;
         CWinThread* pThread = AfxGetThread();

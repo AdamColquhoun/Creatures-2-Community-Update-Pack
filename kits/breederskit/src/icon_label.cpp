@@ -35,7 +35,10 @@ const AFX_MSGMAP* __stdcall CIconLabel::_GetBaseMessageMap()
 // 0x0040c9f0
 CIconLabel::CIconLabel()
 {
+    m_iconAlign = 0;
     m_hIcon = NULL;
+    m_iconWidth = 0;
+    m_iconHeight = 0;
 }
 
 // Nothing to do.
@@ -60,8 +63,7 @@ void CIconLabel::OnPaint()
     CPaintDC dc(this);
     CString text;
     RECT rect;
-    CFont* oldFont;
-    HDC hdc;
+    CFont* oldFont = NULL;
 
     ::GetClientRect(m_hWnd, &rect);
 
@@ -69,20 +71,12 @@ void CIconLabel::OnPaint()
     {
         if (m_iconAlign == 1)
         {
-            // RECONSTRUCTION NOTE: `&dc != NULL` is the inlined CDC::GetSafeHdc's `this != NULL` test, kept for the
-            // original code shape; it is always true here
-            hdc = NULL;
-            if (&dc != NULL)
-                hdc = dc.m_hDC;
-            ::DrawIconEx(hdc, rect.left, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
+            ::DrawIconEx(dc.GetSafeHdc(), rect.left, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
             rect.left = rect.left + 2 + m_iconWidth;
         }
         else
         {
-            hdc = NULL;
-            if (&dc != NULL)
-                hdc = dc.m_hDC;
-            ::DrawIconEx(hdc, rect.right - m_iconWidth, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
+            ::DrawIconEx(dc.GetSafeHdc(), rect.right - m_iconWidth, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
             rect.right = rect.right - m_iconWidth;
         }
     }

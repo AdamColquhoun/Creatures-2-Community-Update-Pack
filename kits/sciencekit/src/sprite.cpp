@@ -43,17 +43,28 @@ Sprite::~Sprite()
 // Copies srcPixels (if any) and builds the mask with the first pixel as the transparent colour.
 void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
 {
-    UINT count = srcWidth * srcHeight;
     char text[1024];
     try {
+        delete[] pixels;
+        pixels = NULL;
+        delete[] mask;
         mask = NULL;
+        width = 0;
+        height = 0;
+        rgb565 = srcRgb565;
+        if (srcWidth <= 0 || srcHeight <= 0)
+            return;
+        if ((UINT)srcWidth > 0x7FFFFFFFU / sizeof(WORD) / (UINT)srcHeight)
+            throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+        UINT count = (UINT)srcWidth * (UINT)srcHeight;
         pixels = new WORD[count];
         height = srcHeight;
-        rgb565 = srcRgb565;
         width = srcWidth;
         if (srcPixels != NULL)
             memcpy(pixels, srcPixels, count * sizeof(WORD));
-        if (buildMask)
+        else
+            memset(pixels, 0, count * sizeof(WORD));
+        if (buildMask && count > 0)
             BuildMask(pixels[0]);
     }
     catch (CMemoryException* e) {
@@ -71,7 +82,9 @@ void Sprite::BuildMask(WORD transparent)
     try {
         delete[] mask;
         mask = NULL;
-        UINT count = width * height;
+        if (pixels == NULL || width <= 0 || height <= 0)
+            return;
+        UINT count = (UINT)width * (UINT)height;
         mask = new BYTE[count];
         for (UINT i = 0; i < count; i++)
             mask[i] = (pixels[i] == transparent) ? 0 : 0xff;

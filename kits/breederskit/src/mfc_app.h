@@ -915,5 +915,5 @@ inline void CWnd::InvalidateRect(LPCRECT lpRect, BOOL bErase) { ::InvalidateRect
 inline CWnd* CWnd::GetParent() const { return CWnd::FromHandle(::GetParent(m_hWnd)); }  // afxwin2.inl
 inline void CWnd::UpdateWindow() { ::UpdateWindow(m_hWnd); }  // afxwin2.inl
 inline BOOL CDC::Polyline(LPPOINT lpPoints, int nCount) { return ::Polyline(m_hDC, lpPoints, nCount); }  // afxwin1.inl
-inline BOOL CBitmap::CreateCompatibleBitmap(CDC* pDC, int nWidth, int nHeight) { return Attach(::CreateCompatibleBitmap(pDC->m_hDC, nWidth, nHeight)); }  // afxwin1.inl
+inline BOOL CBitmap::CreateCompatibleBitmap(CDC* pDC, int nWidth, int nHeight) { return pDC ? Attach(::CreateCompatibleBitmap(pDC->m_hDC, nWidth, nHeight)) : FALSE; }  // afxwin1.inl
 #endif

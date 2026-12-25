@@ -56,28 +56,29 @@ void CBetterBitmap::Draw(HDC dc, int x, int y, BOOL transparent)
 
 // Returns the bitmap's width, asking Windows for both sizes the first time (while either is still 0).
 // 0x00401fd0
-// ORIGINAL QUIRK: GetObject's result is not checked. With no bitmap attached it fails, and the uninitialised BITMAP on
-// the stack is copied into m_width / m_height (seen on real XP in session 78: 0x0d and 0xe1602000). GetHeight the same.
+// FIXED (was ORIGINAL QUIRK): check GetObject's return value before copying bmWidth/bmHeight in both GetWidth and GetHeight.
 int CBetterBitmap::GetWidth()
 {
     if (m_width == 0 || m_height == 0) {
         BITMAP bm;
-        GetObject(m_hObject, sizeof bm, &bm);
-        m_width = bm.bmWidth;
-        m_height = bm.bmHeight;
+        if (GetObject(m_hObject, sizeof bm, &bm) != 0) {
+            m_width = bm.bmWidth;
+            m_height = bm.bmHeight;
+        }
     }
     return m_width;
 }
 
-// Returns the bitmap's height; same lazy measuring as GetWidth (and the same unchecked GetObject).
+// Returns the bitmap's height; same lazy measuring as GetWidth.
 // 0x00402010
 int CBetterBitmap::GetHeight()
 {
     if (m_width == 0 || m_height == 0) {
         BITMAP bm;
-        GetObject(m_hObject, sizeof bm, &bm);
-        m_width = bm.bmWidth;
-        m_height = bm.bmHeight;
+        if (GetObject(m_hObject, sizeof bm, &bm) != 0) {
+            m_width = bm.bmWidth;
+            m_height = bm.bmHeight;
+        }
     }
     return m_height;
 }

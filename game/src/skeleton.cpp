@@ -164,26 +164,18 @@ Skeleton::~Skeleton()
         g_objects.RemoveKey(m_handle);
         m_handle = 0;
     }
-    if (m_recordHandle) {
+    if (m_recordHandle && g_doc != NULL) {
         reinterpret_cast<CArray<int, int>*>(g_doc + 0x22c)->Add(m_value218);
     }
 }
 
 // The defaults: no parts, standing pose "242212212011200" everywhere in the pose table, the walking gait
 // "013014015016R" (poses 13 to 16, repeated) in gait 0, eyes value 1, the physics values of a creature.
-// RECONSTRUCTION NOTE: the string copies are written out as the inline strlen / strcpy sequences the original compiler
-// produced (DWORDs first, then the last 0 .. 3 bytes).
 // 0x004531f0
 void Skeleton::Init()
 {
     const char* const kPose = "242212212011200";
     const char* const kGait = "013014015016R";
-    const char* src;
-    const char* scan;
-    char* dst;
-    UINT count;
-    UINT n;
-    int remaining;
 
     m_value1e4 = 0xe0;  // permeability: walls with a permeability below 0xe0 stop it (Object's default is 0x7f)
     m_value218 = 0;
@@ -207,68 +199,11 @@ void Skeleton::Init()
     m_rect.right = 0;
     m_rect.left = 0;
 
-    // m_pose = kPose (inline strcpy)
-    n = 0xffffffff;
-    scan = kPose;
-    do {
-        if (n == 0) break;
-        n--;
-    } while (*scan++ != '\0');
-    count = ~n;
-    src = kPose;
-    dst = m_pose;
-    for (n = count >> 2; n != 0; n--) {
-        *(DWORD*)dst = *(const DWORD*)src;
-        src += 4;
-        dst += 4;
+    lstrcpynA(m_pose, kPose, sizeof(m_pose));
+    lstrcpynA(m_target, kPose, sizeof(m_target));
+    for (int i = 0; i < 256; i++) {
+        lstrcpynA(m_poses[i], kPose, sizeof(m_poses[i]));
     }
-    for (n = count & 3; n != 0; n--) {
-        *dst++ = *src++;
-    }
-
-    // m_target = kPose
-    n = 0xffffffff;
-    scan = kPose;
-    do {
-        if (n == 0) break;
-        n--;
-    } while (*scan++ != '\0');
-    count = ~n;
-    src = kPose;
-    dst = m_target;
-    for (n = count >> 2; n != 0; n--) {
-        *(DWORD*)dst = *(const DWORD*)src;
-        src += 4;
-        dst += 4;
-    }
-    for (n = count & 3; n != 0; n--) {
-        *dst++ = *src++;
-    }
-
-    // m_poses[0..255] = kPose
-    char* pose = m_poses[0];
-    remaining = 0x100;
-    do {
-        n = 0xffffffff;
-        scan = kPose;
-        do {
-            if (n == 0) break;
-            n--;
-        } while (*scan++ != '\0');
-        count = ~n;
-        src = kPose;
-        dst = pose;
-        for (n = count >> 2; n != 0; n--) {
-            *(DWORD*)dst = *(const DWORD*)src;
-            src += 4;
-            dst += 4;
-        }
-        remaining--;
-        for (n = count & 3; n != 0; n--) {
-            *dst++ = *src++;
-        }
-        pose += 0x10;
-    } while (remaining != 0);
 
     m_gaitStep = m_gait;
     m_flags |= 0xc4;  // 0x80 may move under physics, 0x40 room walls stop it, 0x04 (see object.h)
@@ -280,32 +215,10 @@ void Skeleton::Init()
     m_value352 = 0;
     m_value354 = 0;
 
-    // m_gaits[0] = kGait
-    n = 0xffffffff;
-    scan = kGait;
-    do {
-        if (n == 0) break;
-        n--;
-    } while (*scan++ != '\0');
-    count = ~n;
-    src = kGait;
-    dst = m_gaits[0];
-    for (n = count >> 2; n != 0; n--) {
-        *(DWORD*)dst = *(const DWORD*)src;
-        src += 4;
-        dst += 4;
+    lstrcpynA(m_gaits[0], kGait, sizeof(m_gaits[0]));
+    for (int i = 1; i < 16; i++) {
+        m_gaits[i][0] = '\0';
     }
-    char* gait = m_gaits[1];
-    for (n = count & 3; n != 0; n--) {
-        *dst++ = *src++;
-    }
-
-    remaining = 0xf;
-    do {
-        *gait = 0;
-        gait += 0x5c;
-        remaining--;
-    } while (remaining != 0);
 
     m_value220 = 0;
     m_value21c = 0;
@@ -341,12 +254,8 @@ void Skeleton::DeleteParts()
                     last = next;
                     next = last->m_link;
                 } while (next != NULL);
-                // ORIGINAL QUIRK: previous is always set by the loop above, so this test never succeeds.
-                if (previous == NULL) {
-                    *slot = NULL;
-                } else {
-                    previous->m_link = NULL;
-                }
+                // FIXED (was ORIGINAL QUIRK): previous is always set by the do-while loop above; remove dead branch.
+                previous->m_link = NULL;
             }
             if (last != NULL) {
                 delete last;
@@ -394,6 +303,9 @@ BOOL Skeleton::RefersTo(Object* object)
 // 0x00456dd0
 void Skeleton::Forget(Object* object)
 {
+    if (object == NULL) {
+        return;
+    }
     Object::Forget(object);
     if (m_carried == object->m_handle) {
         m_carried = 0;
@@ -414,6 +326,9 @@ void Skeleton::GetBound(RECT* rect)
 // 0x00411500
 int Skeleton::Slot94()
 {
+    if (m_body == NULL) {
+        return 0;
+    }
     return m_body->m_field0c & 0xffff;
 }
 
@@ -464,7 +379,8 @@ void Skeleton::GetCarryPoint(int* x, int* y, int* plane)
 {
     *x = m_limbX[4];
     *y = m_limbY[4];
-    *plane = Slot94() + g_carryPlaneOffsets[m_bodyPlane];
+    int offset = m_bodyPlane < 5 ? g_carryPlaneOffsets[m_bodyPlane] : 0;
+    *plane = Slot94() + offset;
 }
 
 // The end of chain 0 (the head) and the body's plane.
@@ -480,8 +396,6 @@ void Skeleton::GetLimb0Point(int* x, int* y, int* plane)
 // the version-2 physics fields); saves from the older schema (Object's m_value1e0 not 2) have only 100 poses and 8
 // gaits and lack the version-2 fields. After loading the creature is not mid-move (the target is the current pose)
 // and is laid out again.
-// LOGIC NOTE: the pose and gait strings are copied back with strcpy into fixed 16 and 0x5c byte slots without a
-// length check; this relies on the save file being one the game wrote.
 // 0x00453400
 void Skeleton::Serialize(CArchive& ar)
 {
@@ -499,12 +413,15 @@ void Skeleton::Serialize(CArchive& ar)
             ar >> m_limbs[i];
         }
         ar >> m_bodyPlane;
+        if (m_bodyPlane >= 5) {
+            m_bodyPlane = 2;
+        }
         ar >> m_value249;
         ar >> m_x;
         ar >> m_y;
         ar >> m_value254;
         ar >> text;
-        strcpy(m_pose, text);
+        lstrcpynA(m_pose, text, sizeof(m_pose));
         ar >> m_value350;
         ar >> m_value351;
         ar >> m_value352;
@@ -512,12 +429,12 @@ void Skeleton::Serialize(CArchive& ar)
         int poses = m_value1e0 == 2 ? 256 : 100;
         for (i = 0; i < poses; i++) {
             ar >> text;
-            strcpy(m_poses[i], text);
+            lstrcpynA(m_poses[i], text, sizeof(m_poses[i]));
         }
         int gaits = m_value1e0 == 2 ? 16 : 8;
         for (i = 0; i < gaits; i++) {
             ar >> text;
-            strcpy(m_gaits[i], text);
+            lstrcpynA(m_gaits[i], text, sizeof(m_gaits[i]));
         }
         if (m_value1e0 == 2) {
             ar >> m_value348;
@@ -530,7 +447,7 @@ void Skeleton::Serialize(CArchive& ar)
             ar >> m_room26c;
             ar >> m_value270;
         }
-        strcpy(m_target, m_pose);
+        lstrcpynA(m_target, m_pose, sizeof(m_target));
         Update(FALSE);
     } else {
         ar << m_value218;
@@ -578,6 +495,9 @@ void Skeleton::Serialize(CArchive& ar)
 // 0x00454430
 void Skeleton::LimbPlanes()
 {
+    if (m_body == NULL || m_bodyPlane >= 5) {
+        return;
+    }
     int i = 0;
     Limb** slot = m_limbs;
     do {
@@ -612,8 +532,11 @@ void Skeleton::Update(BOOL planes)
 // 0x004544c0
 void Skeleton::SetPose(const char* pose)
 {
+    if (pose == NULL || m_body == NULL || strlen(pose) < 15) {
+        return;
+    }
     char first = pose[0];
-    if (first != 'X') {
+    if (first != 'X' && first >= '0' && first <= '4') {
         m_bodyPlane = (BYTE)(first - '0');
     }
     UINT planes = (UINT)(first != 'X');
@@ -654,75 +577,17 @@ void Skeleton::SetPose(const char* pose)
 
 // Makes the pose the new target for StepPose. If it is already the target, returns whether it has been reached;
 // otherwise returns FALSE.
-// RECONSTRUCTION NOTE: the inline strcmp and strcpy are written out as the decompiler showed them, to keep the
-// original's instruction order.
 // 0x004548a0
 BOOL Skeleton::SetTarget(const char* pose)
 {
-    char cVar1;
-    unsigned char c;
-    int iVar4;
-    unsigned int uVar5;
-    unsigned int uVar6;
-    bool bVar9;
-    const char* pSrc;
-    char* pDst;
-    const char* pcVar8;
-    const unsigned char* pa = (const unsigned char*)m_target;
-    const unsigned char* pb = (const unsigned char*)pose;
-
-    do {
-        c = pa[0];
-        bVar9 = c < pb[0];
-        if (c != pb[0]) {
-        LAB_004548d8:
-            iVar4 = (1 - (unsigned int)bVar9) - (unsigned int)(bVar9 != 0);
-            goto LAB_004548dd;
-        }
-        if (c == 0) {
-            break;
-        }
-        c = pa[1];
-        bVar9 = c < pb[1];
-        if (c != pb[1]) {
-            goto LAB_004548d8;
-        }
-        pa = pa + 2;
-        pb = pb + 2;
-    } while (c != 0);
-    iVar4 = 0;
-
-LAB_004548dd:
-    if (iVar4 == 0) {
+    if (pose == NULL) {
+        return FALSE;
+    }
+    if (strcmp(m_target, pose) == 0) {
         return PoseReached();
     }
-
-    uVar5 = 0xffffffff;
-    do {
-        pcVar8 = pose;
-        if (uVar5 == 0) {
-            break;
-        }
-        uVar5 = uVar5 - 1;
-        pcVar8 = pose + 1;
-        cVar1 = *pose;
-        pose = pcVar8;
-    } while (cVar1 != '\0');
-
-    uVar5 = ~uVar5;
-    pSrc = pcVar8 - uVar5;
-    pDst = m_target;
-    for (uVar6 = uVar5 >> 2; uVar6 != 0; uVar6 = uVar6 - 1) {
-        *(DWORD*)pDst = *(const DWORD*)pSrc;
-        pSrc = pSrc + 4;
-        pDst = pDst + 4;
-    }
-    for (uVar5 = uVar5 & 3; uVar5 != 0; uVar5 = uVar5 - 1) {
-        *pDst = *pSrc;
-        pSrc = pSrc + 1;
-        pDst = pDst + 1;
-    }
-    return 0;
+    lstrcpynA(m_target, pose, sizeof(m_target));
+    return FALSE;
 }
 
 // TRUE when every digit of the target pose (ignoring 'X', '?' and other non-digits) matches the current pose.
@@ -739,47 +604,32 @@ BOOL Skeleton::PoseReached()
 
 // One tick of a gait: a step towards the target pose and, once it is reached, the next pose of the gait becomes the
 // target. "R" at the next step goes back to the gait's first pose.
-// LOGIC NOTE: the gait must be groups of three digits, optionally ending in "R". Any other length makes the 3-character
-// step jump past the closing NUL.
 // 0x00454960
 void Skeleton::StepGait()
 {
     StepPose();
-    if (*m_gaitStep != '\0' && PoseReached() != 0) {
+    if (m_gaitStep != NULL && *m_gaitStep != '\0' && PoseReached() != 0) {
+        if (m_gaitStep[1] == '\0' || m_gaitStep[2] == '\0') {
+            m_gaitStep = m_gait;
+            m_gait[0] = '\0';
+            return;
+        }
         m_gaitStep += 3;
         if (*m_gaitStep == 'R') {
             m_gaitStep = m_gait;
         }
         char* step = m_gaitStep;
-        if (*step != '\0') {
-            unsigned int remaining = 0xffffffff;
+        if (step[0] >= '0' && step[0] <= '9' &&
+            step[1] >= '0' && step[1] <= '9' &&
+            step[2] >= '0' && step[2] <= '9') {
             // the three digits are the pose number, 000 .. 255
-            const char* scan = m_poses[(step[2] - '0') + ((step[1] - '0') + (step[0] - '0') * 10) * 10];
-            const char* next;
-            char c;
-            do {
-                next = scan;
-                if (remaining == 0) {
-                    break;
-                }
-                remaining = remaining - 1;
-                next = scan + 1;
-                c = *scan;
-                scan = next;
-            } while (c != '\0');
-            unsigned int length = ~remaining;
-            const char* src = next - length;
-            char* dst = m_target;
-            for (unsigned int words = length >> 2; words != 0; words = words - 1) {
-                *(DWORD*)dst = *(const DWORD*)src;
-                src += 4;
-                dst += 4;
+            int pose = (step[2] - '0') + ((step[1] - '0') + (step[0] - '0') * 10) * 10;
+            if (pose >= 0 && pose < 256) {
+                lstrcpynA(m_target, m_poses[pose], sizeof(m_target));
             }
-            for (length = length & 3; length != 0; length = length - 1) {
-                *dst = *src;
-                src++;
-                dst++;
-            }
+        } else if (*step != '\0') {
+            m_gaitStep = m_gait;
+            m_gait[0] = '\0';
         }
     }
 }
@@ -788,35 +638,61 @@ void Skeleton::StepGait()
 // 0x00454a00
 void Skeleton::SetGait(const char* gait)
 {
-    strcpy(m_gait, gait);
+    if (gait == NULL) {
+        m_gait[0] = '\0';
+        m_gaitStep = m_gait;
+        return;
+    }
+    lstrcpynA(m_gait, gait, sizeof(m_gait));
     m_gaitStep = m_gait;
-    strcpy(m_target, m_poses[(m_gait[0] - '0') * 100 + (m_gait[1] - '0') * 10 + (m_gait[2] - '0')]);
+    if (m_gait[0] >= '0' && m_gait[0] <= '9' &&
+        m_gait[1] >= '0' && m_gait[1] <= '9' &&
+        m_gait[2] >= '0' && m_gait[2] <= '9') {
+        int pose = (m_gait[0] - '0') * 100 + (m_gait[1] - '0') * 10 + (m_gait[2] - '0');
+        if (pose >= 0 && pose < 256) {
+            lstrcpynA(m_target, m_poses[pose], sizeof(m_target));
+        }
+    }
 }
 
 // The script command that plays a gait given as "[...]" text: the characters up to ']' become the gait. Returns the
 // text two characters after the ']'.
-// ORIGINAL BUG: the copy into m_gait (0x5c bytes) has no length limit. A gait longer than 91 characters runs on into
-// m_gaitStep, the very pointer the copy writes through, and a text with no ']' never stops.
+// FIXED (was ORIGINAL BUG): bound the copy to sizeof(m_gait) - 1 and stop at NUL as well as ']', so a long or
+// unterminated gait cannot overwrite m_gaitStep or read past the end of `text`.
 // 0x00454a80
 const char* Skeleton::Slotc0(const char* text, int a)
 {
     m_gaitStep = m_gait;
-    text++;
-    while (*text != ']') {
-        *m_gaitStep = *text;
-        m_gaitStep++;
+    if (text == NULL) {
+        m_gait[0] = 0;
+        return NULL;
+    }
+    if (*text != '\0') {
+        text++;
+    }
+    char* end = m_gait + sizeof(m_gait) - 1;
+    while (*text != '\0' && *text != ']') {
+        if (m_gaitStep < end) {
+            *m_gaitStep++ = *text;
+        }
         text++;
     }
     *m_gaitStep = 0;
     m_gaitStep = m_gait;
-    return text + 2;
+    if (*text == ']') {
+        text++;
+        if (*text != '\0') {
+            text++;
+        }
+    }
+    return text;
 }
 
 // TRUE when no gait is playing (the script waits for this).
 // 0x00454ad0
 BOOL Skeleton::Slotc4(int a)
 {
-    return *m_gaitStep == 0;
+    return m_gaitStep == NULL || *m_gaitStep == 0;
 }
 
 // The script command that moves to one pose of the pose table: stops any gait and makes it the target.
@@ -825,6 +701,9 @@ BOOL Skeleton::Slotc8(int pose, int a)
 {
     m_gaitStep = m_gait;
     m_gait[0] = 0;
+    if (pose < 0 || pose >= 256) {
+        return FALSE;
+    }
     return SetTarget(m_poses[pose]);
 }
 
@@ -832,41 +711,25 @@ BOOL Skeleton::Slotc8(int pose, int a)
 // 0x00454c50
 void Skeleton::DirtyRects()
 {
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return;
+    }
     RECT dirty = m_lastRect;
     g_mainView->m_camera->AddDirtyRect(&dirty);
     dirty = m_rect;
     g_mainView->m_camera->AddDirtyRect(&dirty);
 }
 
-// the frame size of a part's current frame (its gallery's image; frames past the last count as the last)
-// RECONSTRUCTION NOTE: these two helpers are never called (the compiler warns that they are unused). Layout writes the
-// same clamp out in full, as the original code did; they are not part of the original program.
-static int FrameWidth(Entity* part)
-{
-    int frame = part->m_flag8;
-    if (frame >= part->m_owner->m_size) {
-        frame = part->m_owner->m_size - 1;
-    }
-    return part->m_owner->m_images[frame].m_dim10;
-}
-
-static int FrameHeight(Entity* part)
-{
-    int frame = part->m_flag8;
-    if (frame >= part->m_owner->m_size) {
-        frame = part->m_owner->m_size - 1;
-    }
-    return part->m_owner->m_images[frame].m_dim12;
-}
-
 // Places every part on screen for the current pose. Each part's frame is chosen first. The torso is placed so that the
 // standing leg's foot ends exactly at (m_x, m_y): the leg's joint offsets are added up from the hip down and taken
 // off. Each chain is then hung from its torso joint, segment by segment, and the bounding rectangle grows to cover
 // every part. The end of each chain is remembered (m_limbX / m_limbY: the head, the feet, the hands, the tail tip).
-// LOGIC NOTE: the head (m_limbs[0]) and the torso are used without NULL checks; Layout must not run before Express.
 // 0x00453cc0
 void Skeleton::Layout()
 {
+    if (m_body == NULL || m_body->m_owner == NULL || m_body->m_owner->m_size <= 0) {
+        return;
+    }
     m_body->UpdateFrame(m_bodyPlane);
 
     int count = 6;
@@ -879,18 +742,30 @@ void Skeleton::Layout()
         count--;
     } while (count != 0);
 
-    m_limbs[0]->SetFace(m_value350, m_value351);
+    if (m_limbs[0] != NULL) {
+        m_limbs[0]->SetFace(m_value350, m_value351);
+    }
 
     int leg = (m_value249 != 0) + 1;  // the standing leg: chain 2 when m_value249 is set, else chain 1
     int dx = 0;
     int dy = 0;
     for (Limb* limb = m_limbs[leg]; limb != NULL; limb = limb->m_link) {
         int frame = limb->m_field24;
+        if (frame < 0) {
+            frame = 0;
+        } else if (frame > 9) {
+            frame = 9;
+        }
         dx += limb->m_rows[2][frame] - limb->m_rows[0][frame];
         dy += limb->m_rows[3][frame] - limb->m_rows[1][frame];
     }
 
     int bodyFrame = m_body->m_field24;
+    if (bodyFrame < 0) {
+        bodyFrame = 0;
+    } else if (bodyFrame > 9) {
+        bodyFrame = 9;
+    }
     m_body->SetPosition(m_x - m_body->m_rowsA[leg][bodyFrame] - dx,
                         m_y - m_body->m_rowsB[leg][bodyFrame] - dy);
 
@@ -899,40 +774,50 @@ void Skeleton::Layout()
     if (m_body->m_owner->m_size <= frame) {
         frame = m_body->m_owner->m_size - 1;
     }
+    if (frame < 0) {
+        frame = 0;
+    }
     m_rect.right = m_body->m_owner->m_images[frame].m_dim10 + m_body->m_field10;
     m_rect.top = m_body->m_field14;
-    frame = m_body->m_flag8;
-    if (m_body->m_owner->m_size <= frame) {
-        frame = m_body->m_owner->m_size - 1;
-    }
     m_rect.bottom = m_body->m_owner->m_images[frame].m_dim12 + m_body->m_field14;
 
     int i = 0;
     do {
         bodyFrame = m_body->m_field24;
+        if (bodyFrame < 0) {
+            bodyFrame = 0;
+        } else if (bodyFrame > 9) {
+            bodyFrame = 9;
+        }
         int x = m_body->m_rowsA[i][bodyFrame] + m_body->m_field10;
         int y = m_body->m_rowsB[i][bodyFrame] + m_body->m_field14;
         Limb* limb = m_limbs[i];
         if (limb != NULL) {
             do {
                 int limbFrame = limb->m_field24;
+                if (limbFrame < 0) {
+                    limbFrame = 0;
+                } else if (limbFrame > 9) {
+                    limbFrame = 9;
+                }
                 limb->SetPosition(x - limb->m_rows[0][limbFrame], y - limb->m_rows[1][limbFrame]);
                 RECT bound;
                 bound.left = limb->m_field10;
                 x += limb->m_rows[2][limbFrame] - limb->m_rows[0][limbFrame];
                 y += limb->m_rows[3][limbFrame] - limb->m_rows[1][limbFrame];
-                int f = limb->m_flag8;
-                if (limb->m_owner->m_size <= f) {
-                    f = limb->m_owner->m_size - 1;
+                if (limb->m_owner != NULL && limb->m_owner->m_size > 0) {
+                    int f = limb->m_flag8;
+                    if (limb->m_owner->m_size <= f) {
+                        f = limb->m_owner->m_size - 1;
+                    }
+                    if (f < 0) {
+                        f = 0;
+                    }
+                    bound.right = limb->m_owner->m_images[f].m_dim10 + limb->m_field10;
+                    bound.top = limb->m_field14;
+                    bound.bottom = limb->m_owner->m_images[f].m_dim12 + limb->m_field14;
+                    m_rect = UnionWorldRect(&m_rect, &bound);
                 }
-                bound.right = limb->m_owner->m_images[f].m_dim10 + limb->m_field10;
-                bound.top = limb->m_field14;
-                f = limb->m_flag8;
-                if (limb->m_owner->m_size <= f) {
-                    f = limb->m_owner->m_size - 1;
-                }
-                bound.bottom = limb->m_owner->m_images[f].m_dim12 + limb->m_field14;
-                m_rect = UnionWorldRect(&m_rect, &bound);
                 limb = limb->m_link;
             } while (limb != NULL);
         }
@@ -1016,33 +901,7 @@ int Skeleton::Slotf4(BOOL low)
             }
 
             char lowered[16];
-            unsigned int count = 0xffffffff;
-            const char* src = pose;
-            const char* next;
-            char c;
-            do {
-                next = src;
-                if (count == 0) {
-                    break;
-                }
-                count = count - 1;
-                next = src + 1;
-                c = *src;
-                src = next;
-            } while (c != 0);
-            count = ~count;
-            src = next - count;
-            char* dst = lowered;
-            for (unsigned int n = count >> 2; n != 0; n = n - 1) {
-                *(DWORD*)dst = *(const DWORD*)src;
-                src = src + 4;
-                dst = dst + 4;
-            }
-            for (unsigned int n = count & 3; n != 0; n = n - 1) {
-                *dst = *src;
-                src = src + 1;
-                dst = dst + 1;
-            }
+            lstrcpynA(lowered, pose, sizeof(lowered));
             lowered[1] = '4';
             return SetTarget(lowered) != 0;
         }
@@ -1082,7 +941,7 @@ void Skeleton::StepPose()
     }
     m_lastRect = m_rect;
     char want[16];
-    strcpy(want, m_target);
+    lstrcpynA(want, m_target, sizeof(want));
     if (want[0] == '?') {
         if (carried == NULL) {
             want[0] = 'X';
@@ -1105,17 +964,20 @@ void Skeleton::StepPose()
                 want[0] = '2';
             }
         }
-        // LOGIC NOTE: each row of g_turnDigits has entries for direction digits 0 .. 3 only. A target direction of '4'
-        // would read the first entry of the next row, or (in the last row) one entry past the end of the table.
-        const char* turn = g_turnDigits[want[0] - '0' + row * 4];
-        want[0] = turn[0];
-        want[1] = turn[1];
-        if (facing) {
-            if (want[0] == '1' && carried->Slot94() < Slot94()) {
-                want[0] = '0';
-            }
-            if (want[1] == '4' && carried->Slot94() < Slot94()) {
-                want[1] = '5';
+        // FIXED (was ORIGINAL BUG): range-check the target direction digit (0 .. 3) before indexing g_turnDigits so a
+        // target direction outside '0' .. '3' cannot read past the row or off the end of the table.
+        int dir = want[0] - '0';
+        if (dir >= 0 && dir < 4) {
+            const char* turn = g_turnDigits[dir + row * 4];
+            want[0] = turn[0];
+            want[1] = turn[1];
+            if (facing && carried != NULL) {
+                if (want[0] == '1' && carried->Slot94() < Slot94()) {
+                    want[0] = '0';
+                }
+                if (want[1] == '4' && carried->Slot94() < Slot94()) {
+                    want[1] = '5';
+                }
             }
         }
     }
@@ -1127,7 +989,7 @@ void Skeleton::StepPose()
                 m_carried = 0;
             }
         }
-        if (target == NULL) {
+        if (target == NULL || m_body == NULL) {
             want[1] = '1';
         } else {
             int distance = WorldDeltaX(m_carryX, m_x, TRUE);
@@ -1180,6 +1042,9 @@ void Skeleton::StepPose()
 // 0x00453fc0
 void Skeleton::Physics()
 {
+    if (m_body == NULL || g_map == NULL) {
+        return;
+    }
     int leg = 2 - (m_value249 != 0);
     int x = m_limbX[leg];
     int y = m_limbY[leg];
@@ -1397,9 +1262,7 @@ void Skeleton::Slot68(int dx, int dy)
 // Moves every part, the points and the bounding rectangle by (dx, dy), x wrapped round the world. While the creature
 // is falling, a lift (classifier 3 6) whose bottom edge this move would cross, under the standing point, stops it
 // instead: the lift is sent message 4 and the creature does not move.
-// RECONSTRUCTION NOTE: the nested loops and gotos copy the original's control flow for the g_objects search.
-// ORIGINAL QUIRK: killed objects are skipped, but a NULL entry in the object map ends the whole search (the move goes
-// ahead) instead of being skipped. The map should never hold NULL, so this is harmless.
+// FIXED (was ORIGINAL QUIRK): skip NULL entries in g_objects instead of ending the search early.
 // 0x004550b0
 void Skeleton::Slot6c(int dx, int dy)
 {
@@ -1409,55 +1272,36 @@ void Skeleton::Slot6c(int dx, int dy)
     Object* other;
     DWORD handle;
     RECT area;
-    bool alive;
 
     if (m_value1ec != NULL && *m_value1ec->GetType() == 2) {
         GetReboundFactors(&reboundX, &reboundY);
     }
-    if (m_updateIndex == -1 ||
-        m_velocity.y < (100 - reboundY) * m_value1f8 / 100 ||
-        m_value14 == 3) {
-        goto move;
-    } else {
+    if (m_updateIndex != -1 &&
+        m_velocity.y >= (100 - reboundY) * m_value1f8 / 100 &&
+        m_value14 != 3) {
         pos = g_objects.GetStartPosition();
-        other = NULL;
         CClassifier lift(3, 6, 0, 0);
-        do {
-            do {
-                do {
-                    if (pos == NULL) {
-                        goto move;
-                    }
-                    g_objects.GetNextAssoc(pos, handle, other);
-                    for (;;) {
-                        if (other == NULL) {
-                            goto move;
-                        }
-                        alive = true;
-                        if (other->m_killed == 0) {
-                            goto checked;
-                        }
-                        if (pos == NULL) {
-                            break;
-                        }
-                        g_objects.GetNextAssoc(pos, handle, other);
-                    }
-                    alive = other->m_killed == 0;
-checked:
-                    if (!alive) {
-                        goto move;
-                    }
-                } while (other == this);
-            } while (!other->GetClassifier().Match(lift, TRUE, TRUE, FALSE, FALSE));
+        while (pos != NULL) {
+            other = NULL;
+            g_objects.GetNextAssoc(pos, handle, other);
+            if (other == NULL || other->m_killed != 0 || other == this) {
+                continue;
+            }
+            if (!other->GetClassifier().Match(lift, TRUE, TRUE, FALSE, FALSE)) {
+                continue;
+            }
             other->GetCompoundBound(&area);
-        } while (m_x < area.left || area.right <= m_x ||
-                 area.bottom < m_y || m_y + dy < area.bottom);
-        PostObjectMessage(other, this, 4, 0, 0, 0);
-        return;
+            if (m_x >= area.left && m_x < area.right &&
+                m_y <= area.bottom && m_y + dy >= area.bottom) {
+                PostObjectMessage(other, this, 4, 0, 0, 0);
+                return;
+            }
+        }
     }
 
-move:
-    m_body->SetPosition(m_body->m_field10 + dx, m_body->m_field14 + dy);
+    if (m_body != NULL) {
+        m_body->SetPosition(m_body->m_field10 + dx, m_body->m_field14 + dy);
+    }
     for (int i = 0; i < 6; i++) {
         for (Limb* limb = m_limbs[i]; limb != NULL; limb = limb->m_link) {
             limb->SetPosition(limb->m_field10 + dx, limb->m_field14 + dy);
@@ -1529,10 +1373,13 @@ BYTE* __cdecl LoadBodyJoints(int part, int genus, int sex, int age, int breed)
     ifstream file(MakeFilePath(name, "ATT", 4), ios::in, filebuf::openprot);
     for (int frame = 0; frame < 10; frame++) {
         for (int joint = 0; joint < 6; joint++) {
-            // ORIGINAL QUIRK: a failed read keeps the value before (the arguments' slots are reused as the targets)
-            file >> breed >> age;
-            g_bodyJoints[0][joint][frame] = (BYTE)breed;
-            g_bodyJoints[1][joint][frame] = (BYTE)age;
+            // FIXED (was ORIGINAL QUIRK): read into fresh zero-initialised locals so a failed read produces 0 instead
+            // of retaining the previous value.
+            int x = 0;
+            int y = 0;
+            file >> x >> y;
+            g_bodyJoints[0][joint][frame] = (BYTE)x;
+            g_bodyJoints[1][joint][frame] = (BYTE)y;
         }
     }
     return &g_bodyJoints[0][0][0];
@@ -1542,16 +1389,25 @@ BYTE* __cdecl LoadBodyJoints(int part, int genus, int sex, int age, int breed)
 // 0x004557e0
 BYTE* __cdecl LoadLimbJoints(int part, int genus, int sex, int age, int breed)
 {
-    // ORIGINAL QUIRK: unlike LoadBodyJoints no missing file (name 0) is handled: the file named 0 is opened
+    // FIXED (was ORIGINAL QUIRK): handle a missing file (name == 0) by zeroing g_limbJoints, matching LoadBodyJoints.
     unsigned int name = FindBodyFile(part, genus, sex, age, breed, "ATT", 4);
+    if (name == 0) {
+        memset(g_limbJoints, 0, sizeof(g_limbJoints));
+        return &g_limbJoints[0][0];
+    }
     ifstream file(MakeFilePath(name, "ATT", 4), ios::in, filebuf::openprot);
     for (int frame = 0; frame < 10; frame++) {
-        // ORIGINAL QUIRK: a failed read keeps the value before (the arguments' slots are reused as the targets)
-        file >> breed >> age >> sex >> genus;
-        g_limbJoints[0][frame] = (BYTE)breed;
-        g_limbJoints[1][frame] = (BYTE)age;
-        g_limbJoints[2][frame] = (BYTE)sex;
-        g_limbJoints[3][frame] = (BYTE)genus;
+        // FIXED (was ORIGINAL QUIRK): read into fresh zero-initialised locals so a failed read produces 0 instead of
+        // retaining the previous value.
+        int x0 = 0;
+        int y0 = 0;
+        int x1 = 0;
+        int y1 = 0;
+        file >> x0 >> y0 >> x1 >> y1;
+        g_limbJoints[0][frame] = (BYTE)x0;
+        g_limbJoints[1][frame] = (BYTE)y0;
+        g_limbJoints[2][frame] = (BYTE)x1;
+        g_limbJoints[3][frame] = (BYTE)y1;
     }
     return &g_limbJoints[0][0];
 }
@@ -1564,13 +1420,14 @@ BYTE* __cdecl LoadLimbJoints(int part, int genus, int sex, int age, int breed)
 // 0x004558f0
 int Skeleton::UniquePlane()
 {
-    for (;;) {
+    int plane = 1000;
+    for (int attempt = 0; attempt < 500; attempt++) {
         int base = RandomRange(2001);
-        int plane = base + 1000;
+        plane = base + 1000;
         int i;
         for (i = 0; i < g_creatures.GetSize(); i++) {
             Object* other = static_cast<Object*>(g_creatures.GetAt(i));
-            if (other != this && other->Slot94() >= plane && static_cast<Object*>(g_creatures.GetAt(i))->Slot94() <= plane + 8) {
+            if (other != NULL && other != this && other->Slot94() >= plane && other->Slot94() <= plane + 8) {
                 break;
             }
         }
@@ -1578,6 +1435,7 @@ int Skeleton::UniquePlane()
             return plane;
         }
     }
+    return plane;
 }
 
 // 0x004743c0 the parts each appearance gene region covers: head, body, legs, arms, tail (-1 ends a row)
@@ -1595,6 +1453,9 @@ int g_tintCurves[3][256];
 // 0x00455970
 void Skeleton::Express(CGenome* genome, int age)
 {
+    if (genome == NULL) {
+        return;
+    }
     BYTE genus = 0;
     int tails = 0;
     int partBreed[14] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -1642,165 +1503,182 @@ void Skeleton::Express(CGenome* genome, int age)
     // LOGIC NOTE: the placeholder writes the table's uninitialised contents; it is overwritten at the end. If a part's
     // file has fewer frames than g_partImages expects, the unused tail of the table is never filled in.
     BYTE* table = (BYTE*)operator new(imageTotal * 8 + 100);
+    memset(table, 0, imageTotal * 8 + 100);
     DWORD is565 = g_pixelFormat == 2;  // the S16 format DWORD: 1 = 565 pixels, 0 = 555
-    CFile file(MakeFilePath(genome->m_fileId, "S16", 2), CFile::modeCreate | CFile::modeWrite);
-    CFile* stream = &file;
-    file.Write(&is565, 4);
-    file.Write(&imageCount, 2);
-    file.Write(table, imageTotal * 8);
-    // the tint: three channels averaged over the 2/6 genes, a swap and a rotation averaged over the 2/7 genes
-    int tintSum[3] = {0, 0, 0};
-    int tintCount[3] = {0, 0, 0};
-    int swap = 0x80;
-    int rotation = 0x80;
-    genome->Rewind();
-    while (genome->FindNextGene(2, 6, 8, 1, 5)) {
-        int channel = genome->ReadRange(0, 2);
-        tintSum[channel] += genome->ReadRange(0, 255);
-        tintCount[channel]++;
-    }
-    genome->Rewind();
-    if (genome->FindNextGene(2, 7, 8, 1, 5)) {
-        do {
-            swap = (int)(genome->ReadRange(0, 255) + (swap & 0xffff)) / 2;
-            rotation = (int)(genome->ReadRange(0, 255) + (rotation & 0xffff)) / 2;
-        } while (genome->FindNextGene(2, 7, 8, 1, 5));
-    }
-    int tint[3];
-    for (int c = 0; c < 3; c++) {
-        tint[c] = tintCount[c] > 0 ? (tintSum[c] / tintCount[c]) & 0xff : 0x80;
-    }
-    int curve[3][3];
-    for (int c = 0; c < 3; c++) {
-        int offset = tint[c] - 0x80;
-        curve[c][0] = (offset * 20 >> 7) + 0x40;
-        curve[c][1] = (offset * 32 >> 7) + 0x80;
-        curve[c][2] = (offset * 20 >> 7) + 0xc0;
-    }
-    for (int c = 0; c < 3; c++) {
-        int low = curve[c][0];
-        int middle = curve[c][1];
-        int high = curve[c][2];
-        int step0 = 0;
-        int step1 = 0;
-        int step2 = 0;
-        int step3 = 0;
-        for (int i = 0; i < 64; i++) {
-            g_tintCurves[c][i] = step0 >> 6;
-            g_tintCurves[c][64 + i] = (step1 >> 6) + low;
-            g_tintCurves[c][128 + i] = (step2 >> 6) + middle;
-            g_tintCurves[c][192 + i] = (step3 >> 6) + high;
-            step0 += low;
-            step1 += middle - low;
-            step2 += high - middle;
-            step3 += 0xff - high;
+    int baseImage[14] = {0};
+    try {
+        CFile file(MakeFilePath(genome->m_fileId, "S16", 2), CFile::modeCreate | CFile::modeWrite);
+        CFile* stream = &file;
+        file.Write(&is565, 4);
+        file.Write(&imageCount, 2);
+        file.Write(table, imageTotal * 8);
+        // the tint: three channels averaged over the 2/6 genes, a swap and a rotation averaged over the 2/7 genes
+        int tintSum[3] = {0, 0, 0};
+        int tintCount[3] = {0, 0, 0};
+        int swap = 0x80;
+        int rotation = 0x80;
+        genome->Rewind();
+        while (genome->FindNextGene(2, 6, 8, 1, 5)) {
+            int channel = genome->ReadRange(0, 2);
+            tintSum[channel] += genome->ReadRange(0, 255);
+            tintCount[channel]++;
         }
-    }
-    // ORIGINAL QUIRK: each "amount" + "keep" pair adds up to 0x7f, not 0x80, so every mix below (>> 7, i.e. / 128)
-    // darkens the colour very slightly, by up to 1/128 per pass.
-    int swapAmount = (WORD)swap >= 0x80 ? swap - 0x80 : 0x80 - swap;
-    int swapKeep = 0x7f - swapAmount;
-    int rotationAmount = (WORD)rotation >= 0x80 ? rotation - 0x80 : 0x80 - rotation;
-    int rotationKeep = 0x7f - rotationAmount;
-    unsigned int sa = swapAmount & 0xffff;
-    unsigned int sk = swapKeep & 0xffff;
-    unsigned int ra = rotationAmount & 0xffff;
-    unsigned int rk = rotationKeep & 0xffff;
-    // the colour table: every screen pixel through the curves, the swap and the rotation (555: also the upper half)
-    WORD lut[0x10000];
-    if (g_pixelFormat == 1) {
-        WORD* out = lut;
-        WORD* mirror = lut + 0x8000;
-        for (int r = 0; r < 32; r++) {
-            unsigned int red = (WORD)g_tintCurves[0][r * 8];
-            for (int g = 0; g < 32; g++) {
-                unsigned int green = (WORD)g_tintCurves[1][g * 8];
-                for (int b = 0; b < 32; b++) {
-                    unsigned int blue = (WORD)g_tintCurves[2][b * 8];
-                    int red1, green1, blue1;
-                    if ((WORD)swap < 0x80) {
-                        red1 = (int)(sk * red + sa * blue) >> 7;
-                        green1 = (int)(sk * green + sa * red) >> 7;
-                        blue1 = (int)(sa * green + sk * blue) >> 7;
-                    } else {
-                        red1 = (int)(sk * red + sa * green) >> 7;
-                        green1 = (int)(sk * green + sa * blue) >> 7;
-                        blue1 = (int)(sa * red + sk * blue) >> 7;
+        genome->Rewind();
+        if (genome->FindNextGene(2, 7, 8, 1, 5)) {
+            do {
+                swap = (int)(genome->ReadRange(0, 255) + (swap & 0xffff)) / 2;
+                rotation = (int)(genome->ReadRange(0, 255) + (rotation & 0xffff)) / 2;
+            } while (genome->FindNextGene(2, 7, 8, 1, 5));
+        }
+        int tint[3];
+        for (int c = 0; c < 3; c++) {
+            tint[c] = tintCount[c] > 0 ? (tintSum[c] / tintCount[c]) & 0xff : 0x80;
+        }
+        int curve[3][3];
+        for (int c = 0; c < 3; c++) {
+            int offset = tint[c] - 0x80;
+            curve[c][0] = (offset * 20 >> 7) + 0x40;
+            curve[c][1] = (offset * 32 >> 7) + 0x80;
+            curve[c][2] = (offset * 20 >> 7) + 0xc0;
+        }
+        for (int c = 0; c < 3; c++) {
+            int low = curve[c][0];
+            int middle = curve[c][1];
+            int high = curve[c][2];
+            int step0 = 0;
+            int step1 = 0;
+            int step2 = 0;
+            int step3 = 0;
+            for (int i = 0; i < 64; i++) {
+                g_tintCurves[c][i] = step0 >> 6;
+                g_tintCurves[c][64 + i] = (step1 >> 6) + low;
+                g_tintCurves[c][128 + i] = (step2 >> 6) + middle;
+                g_tintCurves[c][192 + i] = (step3 >> 6) + high;
+                step0 += low;
+                step1 += middle - low;
+                step2 += high - middle;
+                step3 += 0xff - high;
+            }
+        }
+        // FIXED (was ORIGINAL QUIRK): use 0x80 - amount so amount + keep == 0x80 (preventing darkening and preventing
+        // underflow to -1 / 0xffff when swap or rotation is 0).
+        int swapAmount = (WORD)swap >= 0x80 ? swap - 0x80 : 0x80 - swap;
+        int swapKeep = 0x80 - swapAmount;
+        int rotationAmount = (WORD)rotation >= 0x80 ? rotation - 0x80 : 0x80 - rotation;
+        int rotationKeep = 0x80 - rotationAmount;
+        unsigned int sa = swapAmount & 0xffff;
+        unsigned int sk = swapKeep & 0xffff;
+        unsigned int ra = rotationAmount & 0xffff;
+        unsigned int rk = rotationKeep & 0xffff;
+        // the colour table: every screen pixel through the curves, the swap and the rotation (555: also the upper half)
+        WORD lut[0x10000];
+        if (g_pixelFormat == 1) {
+            WORD* out = lut;
+            WORD* mirror = lut + 0x8000;
+            for (int r = 0; r < 32; r++) {
+                unsigned int red = (WORD)g_tintCurves[0][r * 8];
+                for (int g = 0; g < 32; g++) {
+                    unsigned int green = (WORD)g_tintCurves[1][g * 8];
+                    for (int b = 0; b < 32; b++) {
+                        unsigned int blue = (WORD)g_tintCurves[2][b * 8];
+                        int red1, green1, blue1;
+                        if ((WORD)swap < 0x80) {
+                            red1 = (int)(sk * red + sa * blue) >> 7;
+                            green1 = (int)(sk * green + sa * red) >> 7;
+                            blue1 = (int)(sa * green + sk * blue) >> 7;
+                        } else {
+                            red1 = (int)(sk * red + sa * green) >> 7;
+                            green1 = (int)(sk * green + sa * blue) >> 7;
+                            blue1 = (int)(sa * red + sk * blue) >> 7;
+                        }
+                        unsigned int r16 = red1 & 0xffff;
+                        unsigned int b16 = blue1 & 0xffff;
+                        int red2 = (int)(rk * r16 + ra * b16) >> 7;
+                        int blue2 = (int)(ra * r16 + rk * b16) >> 7;
+                        WORD pixel = (WORD)(((red2 & 0xf8) << 5 | (green1 & 0xf8)) << 2 | ((BYTE)blue2 >> 3 & 0x1f));
+                        *out = pixel != 0 ? pixel : 1;  // 0 is the transparent colour; a real colour that comes out as 0 becomes 1
+                        *mirror++ = *out++;
                     }
-                    unsigned int r16 = red1 & 0xffff;
-                    unsigned int b16 = blue1 & 0xffff;
-                    int red2 = (int)(rk * r16 + ra * b16) >> 7;
-                    int blue2 = (int)(ra * r16 + rk * b16) >> 7;
-                    WORD pixel = (WORD)(((red2 & 0xf8) << 5 | (green1 & 0xf8)) << 2 | ((BYTE)blue2 >> 3 & 0x1f));
-                    *out = pixel != 0 ? pixel : 1;  // 0 is the transparent colour; a real colour that comes out as 0 becomes 1
-                    *mirror++ = *out++;
+                }
+            }
+        } else {
+            WORD* out = lut;
+            for (int r = 0; r < 32; r++) {
+                unsigned int red = (WORD)g_tintCurves[0][r * 8];
+                for (int g = 0; g < 64; g++) {
+                    unsigned int green = (WORD)g_tintCurves[1][g * 4];
+                    for (int b = 0; b < 32; b++) {
+                        unsigned int blue = (WORD)g_tintCurves[2][b * 8];
+                        int red1, green1, blue1;
+                        if ((WORD)swap < 0x80) {
+                            red1 = (int)(sk * red + sa * blue) >> 7;
+                            green1 = (int)(sk * green + sa * red) >> 7;
+                            blue1 = (int)(sa * green + sk * blue) >> 7;
+                        } else {
+                            red1 = (int)(sk * red + sa * green) >> 7;
+                            green1 = (int)(sk * green + sa * blue) >> 7;
+                            blue1 = (int)(sa * red + sk * blue) >> 7;
+                        }
+                        unsigned int r16 = red1 & 0xffff;
+                        unsigned int b16 = blue1 & 0xffff;
+                        int red2 = (int)(rk * r16 + ra * b16) >> 7;
+                        int blue2 = (int)(ra * r16 + rk * b16) >> 7;
+                        WORD pixel = (WORD)(((red2 & 0xfff8) << 5 | (green1 & 0xfc)) << 3 | ((BYTE)blue2 >> 3 & 0x1f));
+                        *out++ = pixel != 0 ? pixel : 1;
+                    }
                 }
             }
         }
-    } else {
-        WORD* out = lut;
-        for (int r = 0; r < 32; r++) {
-            unsigned int red = (WORD)g_tintCurves[0][r * 8];
-            for (int g = 0; g < 64; g++) {
-                unsigned int green = (WORD)g_tintCurves[1][g * 4];
-                for (int b = 0; b < 32; b++) {
-                    unsigned int blue = (WORD)g_tintCurves[2][b * 8];
-                    int red1, green1, blue1;
-                    if ((WORD)swap < 0x80) {
-                        red1 = (int)(sk * red + sa * blue) >> 7;
-                        green1 = (int)(sk * green + sa * red) >> 7;
-                        blue1 = (int)(sa * green + sk * blue) >> 7;
-                    } else {
-                        red1 = (int)(sk * red + sa * green) >> 7;
-                        green1 = (int)(sk * green + sa * blue) >> 7;
-                        blue1 = (int)(sa * red + sk * blue) >> 7;
-                    }
-                    unsigned int r16 = red1 & 0xffff;
-                    unsigned int b16 = blue1 & 0xffff;
-                    int red2 = (int)(rk * r16 + ra * b16) >> 7;
-                    int blue2 = (int)(ra * r16 + rk * b16) >> 7;
-                    WORD pixel = (WORD)(((red2 & 0xfff8) << 5 | (green1 & 0xfc)) << 3 | ((BYTE)blue2 >> 3 & 0x1f));
-                    *out++ = pixel != 0 ? pixel : 1;
-                }
+        lut[0] = 0;  // transparent stays transparent
+        // every part's frames, recoloured, into the file
+        BYTE* entry = table;
+        for (int part = 0; part < partCount; part++) {
+            // FIXED (was ORIGINAL BUG): check for missing sprite file (FindBodyFile == 0) or NULL gallery returned by
+            // AcquireBacking before dereferencing it, and cap written frames to imageTotal so `table` never overflows.
+            baseImage[part] = imageCount;
+            unsigned int fileName = FindBodyFile(part, partGenus[part], gender, age, partBreed[part], "S16", 2);
+            CGallery* gallery = fileName != 0 ? AcquireBacking(fileName, 0, g_partImages[part], 0) : NULL;
+            if (gallery == NULL) {
+                continue;
             }
+            int limit = gallery->m_size;
+            if (imageCount + limit > imageTotal) {
+                limit = imageTotal - imageCount;
+            }
+            for (int k = 0; k < limit; k++) {
+                gallery->m_images[k].Recolour(lut);
+            }
+            for (int k = 0; k < limit; k++) {
+                CImage& image = gallery->Image(k);
+                WORD width = image.m_dim10;
+                WORD height = image.m_dim12;
+                *(DWORD*)entry = imageTotal * 8 + pixelOffset + 6;  // the pixels' file offset: after the 6-byte header and the table
+                *(WORD*)(entry + 4) = width;
+                *(WORD*)(entry + 6) = height;
+                entry += 8;
+                if (image.m_data != NULL && width > 0 && height > 0) {
+                    stream->Write(image.m_data, width * height * 2);
+                    pixelOffset += height * width * 2;
+                }
+                imageCount++;
+            }
+            ReleaseBacking(gallery);
         }
+        stream->Seek(0, CFile::begin);
+        file.Write(&is565, 4);
+        file.Write(&imageCount, 2);
+        file.Write(table, imageTotal * 8);
+        file.Close();
+    } catch (...) {
+        operator delete(table);
+        throw;
     }
-    lut[0] = 0;  // transparent stays transparent
-    // every part's frames, recoloured, into the file
-    int baseImage[14];
-    BYTE* entry = table;
-    for (int part = 0; part < partCount; part++) {
-        // ORIGINAL BUG: when no sprite file exists for the part (FindBodyFile returns 0) AcquireBacking returns NULL, and
-        // the loops below dereference it: a missing body part file crashes the game.
-        CGallery* gallery = AcquireBacking(FindBodyFile(part, partGenus[part], gender, age, partBreed[part], "S16", 2), 0,
-                                           g_partImages[part], 0);
-        baseImage[part] = imageCount;
-        for (int k = 0; k < gallery->m_size; k++) {
-            gallery->m_images[k].Recolour(lut);
-        }
-        for (int k = 0; k < gallery->m_size; k++) {
-            WORD width = gallery->Image(k).m_dim10;
-            WORD height = gallery->Image(k).m_dim12;
-            *(DWORD*)entry = imageTotal * 8 + pixelOffset + 6;  // the pixels' file offset: after the 6-byte header and the table
-            *(WORD*)(entry + 4) = width;
-            *(WORD*)(entry + 6) = height;
-            entry += 8;
-            CImage& image = gallery->Image(k);
-            stream->Write(image.m_data, image.m_dim10 * image.m_dim12 * 2);
-            imageCount++;
-            pixelOffset += height * width * 2;
-        }
-        ReleaseBacking(gallery);
-    }
-    stream->Seek(0, CFile::begin);
-    file.Write(&is565, 4);
-    file.Write(&imageCount, 2);
-    file.Write(table, imageTotal * 8);
-    file.Close();
     operator delete(table);
     // the new file becomes the creature's gallery; its first frame is locked in memory
     m_gallery = AcquireBacking(genome->m_fileId, 0, imageTotal, 0);
-    m_gallery->Image(0).Lock();
+    if (m_gallery != NULL && m_gallery->m_size > 0) {
+        m_gallery->Image(0).Lock();
+    }
     m_value254 = UniquePlane();
     m_body = new Body(LoadBodyJoints(1, partGenus[1], gender, age, partBreed[1]), m_gallery, (BYTE)baseImage[1], m_value254);
     // the chains, each built from its far end: 0 head; 2 = parts 5-6-7 and 1 = parts 2-3-4 (the legs: thigh, shin, foot);

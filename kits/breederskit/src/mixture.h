@@ -15,7 +15,7 @@ public:
     BYTE m_amounts[16];      // +0x20
     COLORREF m_colour;       // +0x30 the syringe fluid colour (CSyringePage::LoadMixtures); not set by the constructor or Serialize
 
-    CMixture() : m_count(0) {}   // inlined into CreateObject
+    CMixture() : m_count(0), m_colour(0) {}   // inlined into CreateObject
     virtual ~CMixture();         // 0x00406040
     virtual void Serialize(CArchive& ar);  // 0x004060d0 (vtable +0x08)
     void AddChemical(BYTE chemical, BYTE amount);  // ScienceKit.exe 0x00405f00 (ScienceKit.exe)

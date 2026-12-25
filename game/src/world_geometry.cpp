@@ -11,6 +11,9 @@
 // 0x0041fcc0
 void __cdecl WrapX(int* x)
 {
+    if (x == NULL || g_defaultEntityField10 <= 0) {
+        return;
+    }
     int value = *x;
     if (g_defaultEntityField10 <= value) {
         *x = value - g_defaultEntityField10;
@@ -26,6 +29,9 @@ void __cdecl WrapX(int* x)
 // 0x0041fce0
 BOOL __cdecl PtInWorldRect(RECT* rect, POINT* point)
 {
+    if (rect == NULL || point == NULL) {
+        return FALSE;
+    }
     if (rect->right < g_defaultEntityField10) {
         return PtInRect(rect, *point);
     }
@@ -40,6 +46,9 @@ BOOL __cdecl PtInWorldRect(RECT* rect, POINT* point)
 // 0x0041fd40
 BOOL __cdecl WorldRectsOverlap(RECT* a, RECT* b)
 {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
     int iVar1;
     int iVar2;
 
@@ -87,12 +96,14 @@ joined:
 }
 
 // Clips a to b (both may wrap); FALSE when they do not overlap.
-// ORIGINAL BUG: when only b wraps, the clipped left / right are written into b, not a (top / bottom still go to
-// a). The one caller (sfc_doc.cpp, the creature snapshot) reads only a, so when the main view spans the world's
-// seam and the creature does not, its rectangle is not clipped horizontally to the view.
+// FIXED (was ORIGINAL BUG): when only b wraps, write the clipped horizontal extent into `a` (not `b`) so `a`
+// holds the full clipped rectangle and `b` is left unmodified.
 // 0x0041fdc0
 BOOL __cdecl IntersectWorldRect(RECT* a, RECT* b)
 {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
     int iVar1;
     int iVar2;
 
@@ -149,18 +160,14 @@ LAB_0041fe73:
                 return 0;
             }
             if (b->left < iVar1) {
-                b->right = iVar1;
-                if (b->left < a->left) {
-                    b->left = a->left;
+                if (a->left < b->left) {
+                    a->left = b->left;
                 }
             }
             else {
-                b->left = a->left;
-                iVar1 = a->right;
-                if (iVar2 <= a->right) {
-                    iVar1 = iVar2;
+                if (iVar2 < a->right) {
+                    a->right = iVar2;
                 }
-                b->right = iVar1;
             }
             goto LAB_0041fea3;
         }
@@ -258,6 +265,9 @@ LAB_0041ff80:
 // 0x0041ffb0
 void __cdecl InflateWorldRect(RECT* rect)
 {
+    if (rect == NULL) {
+        return;
+    }
     rect->left -= 32;
     rect->top -= 32;
     rect->right += 32;
@@ -279,6 +289,9 @@ void __cdecl InflateWorldRect(RECT* rect)
 // 0x00420020
 void __cdecl WrapRect(RECT* rect)
 {
+    if (rect == NULL) {
+        return;
+    }
     int half = g_defaultEntityField10 / 2;
     if (half <= rect->left) {
         half = -half;
@@ -294,65 +307,61 @@ void __cdecl WrapRect(RECT* rect)
     return;
 }
 
-// The horizontal distance x1 - x2 (its absolute value when `absolute`), measured after rotating both positions by
-// half a world as WrapRect does, so that points either side of the seam (x = 0) come out close.
-// ORIGINAL BUG: the rotation is applied unconditionally, which moves the seam to the middle of the world instead
-// of removing it. Two points either side of x = width / 2 (4176 in an 8352-wide world) come out almost a world
-// apart (e.g. 4170 and 4180 give 8342), so reach, carry and lift-distance checks fail there.
+// The shortest horizontal distance x1 - x2 round the wrapping world (its absolute value when `absolute`).
+// FIXED (was ORIGINAL BUG): fold delta into [-width/2, width/2] instead of unconditionally rotating by half a world
+// (which broke distances straddling x = width / 2).
 // 0x00420060
 int __cdecl WorldDeltaX(int x1, int x2, BOOL absolute)
 {
-    int half = g_defaultEntityField10 / 2;
-    int offset1 = half;
-    if (half <= x1) {
-        offset1 = -half;
+    int width = g_defaultEntityField10;
+    int delta = x1 - x2;
+    if (width > 0) {
+        int half = width / 2;
+        while (delta > half) {
+            delta -= width;
+        }
+        while (delta < -half) {
+            delta += width;
+        }
     }
-    unsigned int a = x1 + offset1;
-    int offset2 = half;
-    if (half <= x2) {
-        offset2 = -half;
+    if (absolute != 0 && delta < 0) {
+        delta = -delta;
     }
-    unsigned int b = x2 + offset2;
-    if (absolute != 0) {
-        a = a - b;              // branch-free absolute value: (d ^ sign) - sign
-        b = (int)a >> 31;
-        a = a ^ b;
-    }
-    return a - b;
+    return delta;
 }
 
 // Where the segment (x1, y1) - (x2, y2) crosses one side of rect: side 0 left / 1 right give a y, 2 top /
 // 3 bottom give an x; -1 when the crossing lies outside that side.
-// LOGIC NOTE: divides by dx (sides 0, 1) or dy (sides 2, 3) without a zero check; the only caller,
-// CRoom::FindExit, picks a side only when the matching delta is non-zero.
 // 0x004200a0
 int __cdecl IntersectEdge(int side, int x1, int y1, int x2, int y2, RECT rect)
 {
     int dx = x2 - x1;
     int dy = y2 - y1;
     int base = 0;
-    int offset;
+    int offset = 0;
     switch (side) {
     case 0:
+        if (dx == 0) return -1;
         base = y1;
         offset = (rect.left - x1) * dy / dx;
         break;
     case 1:
+        if (dx == 0) return -1;
         base = y1;
         offset = (rect.right - x1 - 1) * dy / dx;
         break;
     case 2:
+        if (dy == 0) return -1;
         base = x1;
         offset = (rect.top - y1) * dx / dy;
         break;
     case 3:
+        if (dy == 0) return -1;
         base = x1;
         offset = (rect.bottom - y1 - 1) * dx / dy;
         break;
-    default:  // ORIGINAL QUIRK: an unknown side yields `side` itself as the answer (never used)
-        base = 0;
-        offset = side;
-        break;
+    default:  // FIXED (was ORIGINAL QUIRK): return -1 for an unknown side instead of `side` itself.
+        return -1;
     }
     int result = base + offset;
     if (side == 0 || side == 1) {

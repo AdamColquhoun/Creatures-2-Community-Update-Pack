@@ -173,7 +173,8 @@ void CBrainLayoutPage::UpdateLobeList()
     for (int i = 0; i < m_lobes.m_count; ++i) {
         char buffer[64];
         CString name = m_lobes.GetLobeName(i);
-        sprintf(buffer, "%d: %s", i, (LPCSTR)name);
+        _snprintf(buffer, sizeof(buffer), "%d: %s", i, (LPCSTR)name);
+        buffer[sizeof(buffer) - 1] = '\0';
 
         LVITEM item;
         item.mask = 1;  // LVIF_TEXT
@@ -183,11 +184,13 @@ void CBrainLayoutPage::UpdateLobeList()
         SendMessageA(m_lobeList.m_hWnd, 0x1007, 0, (LPARAM)&item);  // LVM_INSERTITEM
 
         item.iSubItem = 1;
-        sprintf(buffer, "%d", m_lobes.m_lobes[i].m_width * m_lobes.m_lobes[i].m_height);
+        _snprintf(buffer, sizeof(buffer), "%d", m_lobes.m_lobes[i].m_width * m_lobes.m_lobes[i].m_height);
+        buffer[sizeof(buffer) - 1] = '\0';
         SendMessageA(m_lobeList.m_hWnd, 0x1006, 0, (LPARAM)&item);  // LVM_SETITEM
 
         item.iSubItem = 2;
-        sprintf(buffer, "%d", m_lobes.m_lobes[i].m_dendriteCount);
+        _snprintf(buffer, sizeof(buffer), "%d", m_lobes.m_lobes[i].m_dendriteCount);
+        buffer[sizeof(buffer) - 1] = '\0';
         SendMessageA(m_lobeList.m_hWnd, 0x1006, 0, (LPARAM)&item);
     }
 }
@@ -197,7 +200,7 @@ void CBrainLayoutPage::UpdateLobeList()
 // 0x00405ea0
 void CBrainLayoutPage::Refresh()
 {
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL || m_game == NULL)
         return;
 
     if (!m_sheet->m_hasOwner) {
@@ -207,19 +210,24 @@ void CBrainLayoutPage::Refresh()
         try {  // FuncInfo 0x40ea08: try states 0..2 (the summary string is constructed inside the try)
             CString summary;
             LPCSTR reply = m_game->SendMacro(CString("inst,dde: lobe,endm"));
-            m_lobes.Read(&reply);
+            if (!IsReplyValid(reply)) {
+                m_lobes.m_count = 0;
+                m_inIcon.ShowWindow(SW_HIDE);
+            } else {
+                m_lobes.Read(&reply);
 
-            int neuronCount = 0;
-            int dendriteCount = 0;
-            for (int i = 0; i < m_lobes.m_count; ++i) {
-                neuronCount += m_lobes.m_lobes[i].m_width * m_lobes.m_lobes[i].m_height;
-                dendriteCount += m_lobes.m_lobes[i].m_dendriteCount;
+                int neuronCount = 0;
+                int dendriteCount = 0;
+                for (int i = 0; i < m_lobes.m_count; ++i) {
+                    neuronCount += m_lobes.m_lobes[i].m_width * m_lobes.m_lobes[i].m_height;
+                    dendriteCount += m_lobes.m_lobes[i].m_dendriteCount;
+                }
+
+                m_inIcon.ShowWindow(SW_HIDE);
+                summary.Format(0xd7, m_lobes.m_count, neuronCount, dendriteCount);  // lobes, neurons and dendrites in total
+                m_inIcon.SetWindowText(summary);
+                m_inIcon.ShowWindow(SW_SHOW);
             }
-
-            m_inIcon.ShowWindow(SW_HIDE);
-            summary.Format(0xd7, m_lobes.m_count, neuronCount, dendriteCount);  // lobes, neurons and dendrites in total
-            m_inIcon.SetWindowText(summary);
-            m_inIcon.ShowWindow(SW_SHOW);
         } catch (CKitException e) {  // catch funclet 0x405fb7, continues at the epilogue 0x406007
             e.Show();
             return;
@@ -227,6 +235,9 @@ void CBrainLayoutPage::Refresh()
     }
 
     m_layout.m_lobes = &m_lobes;
+    m_layout.m_selectedLobe = -1;
+    m_layout.m_cellX = -1;
+    m_layout.m_cellY = -1;
     m_layout.m_dendriteCount = 0;
     ::RedrawWindow(m_layout.m_hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
     UpdateLobeList();
@@ -243,7 +254,7 @@ void CBrainLayoutPage::OnPaint()
 // 0x00406040
 void CBrainLayoutPage::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
-    if (nSBCode == SB_THUMBPOSITION)
+    if (nSBCode == SB_THUMBPOSITION && pScrollBar != NULL)
         ::SetScrollPos(pScrollBar->m_hWnd, SB_CTL, nPos, TRUE);
     CWnd::OnHScroll(nSBCode, nPos, pScrollBar);
 }
@@ -252,7 +263,7 @@ void CBrainLayoutPage::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar
 // 0x00406080
 void CBrainLayoutPage::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
-    if (nSBCode == SB_THUMBPOSITION)
+    if (nSBCode == SB_THUMBPOSITION && pScrollBar != NULL)
         ::SetScrollPos(pScrollBar->m_hWnd, SB_CTL, nPos, TRUE);
     CWnd::OnVScroll(nSBCode, nPos, pScrollBar);
 }
@@ -283,7 +294,8 @@ BOOL CBrainLayoutPage::OnKillActive()
 // 0x00406100
 void CBrainLayoutPage::OnListNotify(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // Click in the lobe list: selects the clicked lobe in the picture.
@@ -291,12 +303,15 @@ void CBrainLayoutPage::OnListNotify(NMHDR* pNMHDR, LRESULT* pResult)
 void CBrainLayoutPage::OnListClick(NMHDR* pNMHDR, LRESULT* pResult)
 {
     const MSG* message = GetCurrentMessage();
-    CPoint point(message->pt.x, message->pt.y);
-    ::ScreenToClient(m_lobeList.m_hWnd, &point);
-    int lobe = m_lobeList.HitTest(point);
-    if (lobe != -1)
-        m_layout.SelectLobe(lobe, TRUE);
-    *pResult = 0;
+    if (message != NULL) {
+        CPoint point(message->pt.x, message->pt.y);
+        ::ScreenToClient(m_lobeList.m_hWnd, &point);
+        int lobe = m_lobeList.HitTest(point);
+        if (lobe != -1)
+            m_layout.SelectLobe(lobe, TRUE);
+    }
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // "In" button: zooms the picture in one step.
@@ -319,9 +334,8 @@ LRESULT CBrainLayoutPage::OnNeuronSelected(WPARAM wParam, LPARAM lParam)
 {
     int x = m_layout.m_cellX;
     int y = m_layout.m_cellY;
-    // ORIGINAL BUG: the original rejects y >= 64 but never rejects a negative y before the lobe hit test. In practice
-    // harmless: no lobe has a negative row, so the hit test then finds nothing.
-    if (x >= 0 && x < kBrainSize && y < kBrainSize) {
+    // FIXED (was ORIGINAL BUG): also reject negative y before the lobe hit test
+    if (x >= 0 && x < kBrainSize && y >= 0 && y < kBrainSize) {
         int lobe = m_lobes.HitTest(x, y, NULL);
         if (lobe != -1)
             ShowNeuron(lobe, x - m_lobes.m_lobes[lobe].m_x, y - m_lobes.m_lobes[lobe].m_y);
@@ -338,7 +352,7 @@ LRESULT CBrainLayoutPage::OnLobeSelected(WPARAM wParam, LPARAM lParam)
         SendMessageA(m_lobeList.m_hWnd, 0x1013, selected, 0);  // LVM_ENSUREVISIBLE
         for (int row = 0; row < m_lobes.m_count; ++row) {
             // LOGIC NOTE: ((row != selected) - 1) & 2 is LVIS_SELECTED (2) for the selected row and 0 for the others
-            m_lobeList.SetItemState(row, (row != selected) - 1 & 2, 2);
+            m_lobeList.SetItemState(row, ((row != selected) - 1) & 2, 2);
             SendMessageA(m_lobeList.m_hWnd, 0x102a, row, 0);  // LVM_UPDATE
         }
     }
@@ -354,45 +368,60 @@ void CBrainLayoutPage::ShowNeuron(int lobeIndex, int x, int y)
     CString text;
     CString tipText;
     m_layout.m_dendriteCount = 0;
+    if (m_game == NULL || lobeIndex < 0 || lobeIndex >= m_lobes.m_count)
+        return;
     Lobe* lobe = &m_lobes.m_lobes[lobeIndex];
     const int neuron = lobe->m_width * y + x;
 
     try {
         macro.Format("inst,dde: dend %d %d 0", lobeIndex, neuron);
         LPCSTR reply0 = m_game->SendMacro(macro);
-        int count0 = ReadReplyInt(&reply0);
-        int source0 = ReadReplyInt(&reply0);  // then three characters per dendrite: source x, source y, strength
-        int remaining0 = count0;
-        // ORIGINAL BUG: a negative reply count is decremented forever while the reply cursor advances unchecked.
-        while (remaining0 != 0) {
-            int sourceX = static_cast<signed char>(*reply0++) - '0';
-            int sourceY = static_cast<signed char>(*reply0++) - '0';
-            int strength = static_cast<signed char>(*reply0++) * 4 - 0xc0;  // (digit - '0') * 4
-            // ORIGINAL BUG: source0 (and source1 below) come from the reply and are not checked against the lobe count
-            // before indexing m_lobes, so a bad reply reads a garbage lobe rectangle
-            const Lobe& source = m_lobes.m_lobes[source0];
-            m_layout.AddDendrite(0, strength, lobe->m_x + x, lobe->m_y + y,
-                                 source.m_x + sourceX, source.m_y + sourceY);
-            --remaining0;
+        int count0 = 0;
+        if (IsReplyValid(reply0)) {
+            count0 = ReadReplyInt(&reply0);
+            int source0 = ReadReplyInt(&reply0);  // then three characters per dendrite: source x, source y, strength
+            int remaining0 = count0;
+            // FIXED (was ORIGINAL BUG): stop on negative count or premature end of reply, and validate source0 against m_lobes.m_count
+            while (remaining0 > 0) {
+                if (reply0[0] == '\0' || reply0[1] == '\0' || reply0[2] == '\0')
+                    break;
+                int sourceX = static_cast<unsigned char>(*reply0++) - '0';
+                int sourceY = static_cast<unsigned char>(*reply0++) - '0';
+                int strength = (static_cast<unsigned char>(*reply0++) - '0') * 4;
+                // FIXED (was ORIGINAL BUG): bounds-check source0 (and source1 below) against m_lobes.m_count before indexing m_lobes
+                if (source0 >= 0 && source0 < m_lobes.m_count) {
+                    const Lobe& source = m_lobes.m_lobes[source0];
+                    m_layout.AddDendrite(0, strength, lobe->m_x + x, lobe->m_y + y,
+                                         source.m_x + sourceX, source.m_y + sourceY);
+                }
+                --remaining0;
+            }
         }
 
         macro.Format("inst,dde: dend %d %d 1", lobeIndex, neuron);
         LPCSTR reply1 = m_game->SendMacro(macro);
-        int count1 = ReadReplyInt(&reply1);
-        int source1 = ReadReplyInt(&reply1);
-        int remaining1 = count1;
-        // ORIGINAL BUG: a negative reply count is decremented forever while the reply cursor advances unchecked.
-        while (remaining1 != 0) {
-            int sourceX = static_cast<signed char>(*reply1++) - '0';
-            int sourceY = static_cast<signed char>(*reply1++) - '0';
-            int strength = static_cast<signed char>(*reply1++) * 4 - 0xc0;
-            const Lobe& source = m_lobes.m_lobes[source1];
-            m_layout.AddDendrite(1, strength, lobe->m_x + x, lobe->m_y + y,
-                                 source.m_x + sourceX, source.m_y + sourceY);
-            --remaining1;
+        int count1 = 0;
+        if (IsReplyValid(reply1)) {
+            count1 = ReadReplyInt(&reply1);
+            int source1 = ReadReplyInt(&reply1);
+            int remaining1 = count1;
+            // FIXED (was ORIGINAL BUG): stop on negative count or premature end of reply, and validate source1 against m_lobes.m_count
+            while (remaining1 > 0) {
+                if (reply1[0] == '\0' || reply1[1] == '\0' || reply1[2] == '\0')
+                    break;
+                int sourceX = static_cast<unsigned char>(*reply1++) - '0';
+                int sourceY = static_cast<unsigned char>(*reply1++) - '0';
+                int strength = (static_cast<unsigned char>(*reply1++) - '0') * 4;
+                if (source1 >= 0 && source1 < m_lobes.m_count) {
+                    const Lobe& source = m_lobes.m_lobes[source1];
+                    m_layout.AddDendrite(1, strength, lobe->m_x + x, lobe->m_y + y,
+                                         source.m_x + sourceX, source.m_y + sourceY);
+                }
+                --remaining1;
+            }
         }
 
-        if (count0 == 0) {
+        if (count0 <= 0) {
             text.LoadString(0xd9);
         } else {
             CString sourceName = m_lobes.GetLobeName(lobe->m_source0);
@@ -400,7 +429,7 @@ void CBrainLayoutPage::ShowNeuron(int lobeIndex, int x, int y)
         }
         m_class0Label.SetWindowText(text);
 
-        if (count1 == 0) {
+        if (count1 <= 0) {
             text.LoadString(0xd9);
         } else {
             CString sourceName = m_lobes.GetLobeName(lobe->m_source1);

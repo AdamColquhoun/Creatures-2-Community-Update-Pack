@@ -79,10 +79,19 @@ void CLevelBar::OnPaint()
     int width = client.right - client.left;
     int height = client.bottom - client.top;
 
-    // ORIGINAL QUIRK: divides by m_max - m_min unchecked; a zero range would crash, but nothing sets one.
+    // FIXED (was ORIGINAL QUIRK): guard against zero/negative range and clamp m_value to [m_min, m_max]
+    int range = m_max - m_min;
+    if (range <= 0)
+        return;
+    int clamped = m_value;
+    if (clamped < m_min)
+        clamped = m_min;
+    else if (clamped > m_max)
+        clamped = m_max;
+
     if (m_vertical)
     {
-        int filled = (m_value - m_min) * height / (m_max - m_min);
+        int filled = (clamped - m_min) * height / range;
         if (m_empty != NULL)
             m_empty->Paint(&dc, client.left, client.top, 0, 0, width, height - filled);
         else
@@ -94,14 +103,14 @@ void CLevelBar::OnPaint()
     }
     else
     {
-        int filled = (m_value - m_min) * width / (m_max - m_min);
+        int filled = (clamped - m_min) * width / range;
         if (m_full != NULL)
             m_full->Paint(&dc, client.left, client.top, 0, 0, filled, height);
         else
             dc.FillSolidRect(client.left, client.top, filled, height, kFullColour);
         if (m_empty != NULL)
-            // ORIGINAL QUIRK: the source x adds the client rectangle's left (always 0) to the filled width
-            m_empty->Paint(&dc, client.left + filled, client.top, client.left + filled, 0, width - filled, height);
+            // FIXED (was ORIGINAL QUIRK): pass source x = filled directly without adding client.left
+            m_empty->Paint(&dc, client.left + filled, client.top, filled, 0, width - filled, height);
         else
             dc.FillSolidRect(client.left + filled, client.top, width - filled, height, kEmptyColour);
     }
@@ -141,7 +150,7 @@ BOOL CLevelBar::PreCreateWindow(CREATESTRUCT& cs)
 // 0x00405460: the window takes the size of the filled picture
 void CLevelBar::SizeToImage()
 {
-    if (m_full == NULL)
+    if (m_full == NULL || !m_full->IsValid())
         return;
 
     RECT rect;

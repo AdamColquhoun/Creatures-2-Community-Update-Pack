@@ -28,11 +28,11 @@ static BOOL g_colourTablesReady; // 0x00411860
 Sprite::~Sprite()
 {
     if (pixels != NULL) {
-        delete pixels;
+        delete[] pixels;
         pixels = NULL;
     }
     if (mask != NULL) {
-        delete mask;
+        delete[] mask;
         mask = NULL;
     }
 }
@@ -41,33 +41,36 @@ Sprite::~Sprite()
 // 0x00406ff0
 void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
 {
-    char text[1024];
-    unsigned int byteCount = srcWidth * srcHeight * 2;
-    try {
+    delete[] pixels;
+    pixels = NULL;
+    delete[] mask;
     mask = NULL;
-    WORD* dst = (WORD*)operator new(byteCount);
-    height = srcHeight;
-    pixels = dst;
+    width = 0;
+    height = 0;
     rgb565 = srcRgb565;
-    width = srcWidth;
-    if (srcPixels != NULL) {
-        const WORD* src = srcPixels;
-        for (unsigned int n = ((unsigned int)(srcWidth * srcHeight) & 0x7fffffff) >> 1; n != 0; n--) {
-            *(DWORD*)dst = *(const DWORD*)src;
-            src += 2;
-            dst += 2;
-        }
-        const BYTE* srcBytes = (const BYTE*)src;
-        BYTE* dstBytes = (BYTE*)dst;
-        for (unsigned int n = byteCount & 3; n != 0; n--) {
-            *dstBytes = *srcBytes;
-            srcBytes++;
-            dstBytes++;
-        }
+
+    if (srcWidth <= 0 || srcHeight <= 0) {
+        return;
     }
-    if (buildMask != 0) {
-        BuildMask(*pixels);
+
+    char text[1024];
+    if ((unsigned int)srcWidth > 0x3fffffffU / (unsigned int)srcHeight) {
+        throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
     }
+    unsigned int pixelCount = (unsigned int)srcWidth * (unsigned int)srcHeight;
+    try {
+        WORD* dst = new WORD[pixelCount];
+        height = srcHeight;
+        pixels = dst;
+        width = srcWidth;
+        if (srcPixels != NULL) {
+            memcpy(dst, srcPixels, pixelCount * sizeof(WORD));
+        } else {
+            memset(dst, 0, pixelCount * sizeof(WORD));
+        }
+        if (buildMask != 0) {
+            BuildMask(*pixels);
+        }
     } catch (CMemoryException* e) {
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
@@ -91,11 +94,14 @@ void Sprite::BuildMask(WORD transparent)
     char text[1024];
     try {
     if (mask != NULL) {
-        delete mask;
+        delete[] mask;
         mask = NULL;
     }
-    unsigned int count = height * width;
-    BYTE* dst = (BYTE*)operator new(count);
+    if (pixels == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+    unsigned int count = (unsigned int)height * (unsigned int)width;
+    BYTE* dst = new BYTE[count];
     mask = dst;
     const WORD* src = pixels;
     while (count != 0) {
@@ -149,6 +155,11 @@ void Sprite::InitColourTables()
 // 0x00407210
 void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int* srcY, int* w, int* h)
 {
+    if (dib == NULL || !dib->IsValid()) {
+        *w = 0;
+        *h = 0;
+        return;
+    }
     if (*x < 0) {
         *srcX = *srcX - *x;
         *w = *w + *x;
@@ -181,6 +192,9 @@ void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int*
 // Hatchery.exe 0x00405740
 void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 {
+    if (pixels == NULL || mask == NULL || dib == NULL || !dib->IsValid()) {
+        return;
+    }
     int w = this->width;
     int h = this->height;
     BYTE invAlpha = (BYTE)(-1 - alpha);
@@ -274,6 +288,9 @@ void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 // 0x004072b0
 void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || !dib->IsValid()) {
+        return;
+    }
     int row = 0;
     int w = width;
     int h = height;
@@ -329,7 +346,7 @@ void Sprite::DrawOpaque(const Dib* dib, int x, int y)
                 } while (row < h);
                 return;
             }
-        } else if (h > 0) {
+        } else if (dib->bytesPerPixel == 2 && h > 0) {
             do {
                 WORD* s = src;
                 BYTE* dst = dib->origin + (row + y) * dib->pitch + dib->bytesPerPixel * x;
@@ -355,6 +372,9 @@ void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 // 0x004074d0
 void Sprite::Draw(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || !dib->IsValid()) {
+        return;
+    }
     if (mask == NULL) {
         DrawOpaque(dib, x, y);
         return;
@@ -429,7 +449,7 @@ void Sprite::Draw(const Dib* dib, int x, int y)
                     return;
                 }
             }
-        } else {
+        } else if (dib->bytesPerPixel == 2) {
             int row = 0;
             const WORD* cur = src;
             if (0 < h) {

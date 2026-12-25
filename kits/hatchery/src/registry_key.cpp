@@ -79,10 +79,20 @@ RegistryKey::~RegistryKey()
 void RegistryKey::Create(HKEY hParent, LPCSTR lpSubKey, DWORD* lpdwDisposition)
 {
     char buffer[512];
-    DWORD disposition;
+    DWORD disposition = 0;
+    char emptyClass[] = "";
 
-    if (RegCreateKeyExA(hParent, lpSubKey, 0, "", 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != ERROR_SUCCESS)
+    if (hKey != 0)
+        Close();
+    LONG status = RegCreateKeyExA(hParent, lpSubKey, 0, emptyClass, 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition);
+    if (status == ERROR_ACCESS_DENIED) {
+        status = RegOpenKeyExA(hParent, lpSubKey, 0, KEY_READ, &hKey);
+        disposition = REG_OPENED_EXISTING_KEY;
+    }
+    if (status != ERROR_SUCCESS) {
+        hKey = 0;
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
+    }
     if (lpdwDisposition != NULL)
         *lpdwDisposition = disposition;
 }
@@ -103,16 +113,25 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 {
     char buffer[512];
 
-    if (RegOpenKeyExA(hParent, lpSubKey, 0, KEY_ALL_ACCESS, &hKey) != ERROR_SUCCESS)
+    if (hKey != 0)
+        Close();
+    LONG status = RegOpenKeyExA(hParent, lpSubKey, 0, KEY_ALL_ACCESS, &hKey);
+    if (status == ERROR_ACCESS_DENIED)
+        status = RegOpenKeyExA(hParent, lpSubKey, 0, KEY_READ, &hKey);
+    if (status != ERROR_SUCCESS) {
+        hKey = 0;
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
+    }
 }
 
 // Closes the key.
 // 0x00405190
 void RegistryKey::Close()
 {
-    RegCloseKey(hKey);
-    hKey = 0;
+    if (hKey != 0) {
+        RegCloseKey(hKey);
+        hKey = 0;
+    }
 }
 
 // Reads a string value; FALSE when missing, throws (string 0x18cf) on a wrong type or other error.
@@ -127,6 +146,7 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
     LONG status = RegQueryValueExA(hKey, lpValueName, NULL, &type, data, &size);
     if (status == ERROR_SUCCESS) {
         if (type == REG_SZ || type == REG_EXPAND_SZ) {
+            data[size < sizeof(data) ? size : sizeof(data) - 1] = '\0';
             value = (LPCSTR)data;
             return TRUE;
         }
@@ -146,9 +166,12 @@ BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
     DWORD size = sizeof data;
     char buffer[512];
 
+    if (lpData == NULL)
+        return FALSE;
+
     LONG status = RegQueryValueExA(hKey, lpValueName, NULL, &type, data, &size);
     if (status == ERROR_SUCCESS) {
-        if (type == REG_BINARY) {
+        if (type == REG_BINARY && size == sizeof data) {
             memcpy(lpData, data, sizeof data);
             return TRUE;
         }
@@ -160,14 +183,15 @@ BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
 }
 
 // Writes a string value; throws (string 0x18d0) on failure.
-// ORIGINAL BUG: the size passed is strlen without the terminator, so the value is stored unterminated; reading it
-// back (QueryString) relies on Windows adding the terminator.
+// FIXED (was ORIGINAL BUG): include the NUL terminator (+ 1) in the byte count passed to RegSetValueExA.
 // 0x00405300
 void RegistryKey::SetString(LPCSTR lpValueName, LPCSTR lpValue)
 {
     char buffer[512];
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue)) != ERROR_SUCCESS)
+    if (lpValue == NULL)
+        lpValue = "";
+    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue) + 1) != ERROR_SUCCESS)
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18d0));
 }
 
@@ -177,6 +201,6 @@ void RegistryKey::SetBinary8(LPCSTR lpValueName, BYTE* lpData)
 {
     char buffer[512];
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != ERROR_SUCCESS)
+    if (lpData == NULL || RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != ERROR_SUCCESS)
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18d0));
 }

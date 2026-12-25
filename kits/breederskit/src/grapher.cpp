@@ -60,8 +60,6 @@ static const int kGridRows = 8;
 static const int kMillisecondsPerSecond = 1000;
 static const int kSecondsPerMinute = 60;
 static const int kFontPointSize = 90;     // tenths of a point: 9 pt
-static const UINT kBeepFrequency = 1000;  // Hz
-static const UINT kBeepDuration = 1000;   // ms
 static const COLORREF kGridColour = RGB(0, 64, 0);
 static const char kFontFace[] = "MS Sans Serif";
 static const char kLegendSpacer[] = " ";
@@ -114,9 +112,10 @@ CRuntimeClass* CGrapher::GetRuntimeClass() const
 // 0x004081b0: green, red, light blue, magenta, yellow and cyan lines in white-labelled black, labels shown
 CGrapher::CGrapher()
 {
-    // ORIGINAL QUIRK: m_range is left unset (the owner sets it before the first paint)
+    // FIXED (was ORIGINAL QUIRK): initialise m_range to a safe positive default
     m_plotRect.SetRectEmpty();
     m_position = 0;
+    m_range = kMaxPoints;
     m_samplePeriod = kNoSamplePeriod;
     m_cursor.x = kNoCursor;
     m_cursor.y = kNoCursor;
@@ -149,7 +148,9 @@ const AFX_MSGMAP* CGrapher::GetMessageMap() const
 // 0x004082f0
 void CGrapher::SetTrace(int slot, GraphTrace* trace)
 {
-    // ORIGINAL BUG: no bounds check on the slot
+    // FIXED (was ORIGINAL BUG): bounds-check slot before writing m_traces
+    if (slot < 0 || slot >= kTraceSlots)
+        return;
     m_traces[slot] = trace;
 }
 
@@ -167,11 +168,15 @@ void CGrapher::OnPaint()
 // for HitTest.
 void CGrapher::Paint(CDC* pDC)
 {
+    if (pDC == NULL)
+        return;
     CDC memDC;
     CBitmap bitmap;
     CPen axisPen(PS_SOLID, 1, m_foreground);
     CRect rect;
     GetClientRect(&rect);
+    if (rect.Width() <= 0 || rect.Height() <= 0)
+        return;
     if (!memDC.CreateCompatibleDC(pDC))
         return;
     if (!bitmap.CreateCompatibleBitmap(pDC, rect.Width(), rect.Height()))
@@ -202,9 +207,12 @@ void CGrapher::Paint(CDC* pDC)
 
     GetClientRect(&rect);
     pDC->BitBlt(rect.left, rect.top, rect.Width(), rect.Height(), &memDC, 0, 0, SRCCOPY);
-    memDC.SelectObject(oldFont);
-    memDC.SelectObject(oldPen);
-    memDC.SelectObject(oldBitmap);
+    if (oldFont != NULL)
+        memDC.SelectObject(oldFont);
+    if (oldPen != NULL)
+        memDC.SelectObject(oldPen);
+    if (oldBitmap != NULL)
+        memDC.SelectObject(oldBitmap);
     memDC.DeleteDC();
     bitmap.DeleteObject();
 }
@@ -237,7 +245,8 @@ void CGrapher::DrawCursorLabel(CDC* pDC)
     pDC->SetTextColor(m_foreground);
     pDC->SetBkMode(TRANSPARENT);
     pDC->DrawText(name, name.GetLength(), &rect, DT_LEFT);
-    pDC->SelectObject(oldPen);
+    if (oldPen != NULL)
+        pDC->SelectObject(oldPen);
 }
 
 // Draws the legend, labels and axes.
@@ -249,10 +258,8 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
     CFont* oldFont = pDC->SelectObject(&m_font);
     CPen* oldPen = pDC->SelectObject(&pen);
     CSize spacing = pDC->GetOutputTextExtent(kLegendSpacer);
-    // ORIGINAL QUIRK: m_showLabels is copied once and tested three times (three separate blocks)
-    const BOOL showLabels = m_showLabels;
-
-    if (showLabels)
+    // FIXED (was ORIGINAL QUIRK): merged the three separate m_showLabels checks into one block
+    if (m_showLabels)
     {
         // the trace names, right-aligned from the last slot leftwards, a space apart
         CString name;
@@ -273,10 +280,7 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
             }
         }
         rect->top += spacing.cy;
-    }
 
-    if (showLabels)
-    {
         // "100% " at the top left and "0% " one text line above the bottom, right-aligned in the width of "100% "
         CString text;
         pDC->SetTextColor(m_foreground);
@@ -293,7 +297,7 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
         int seconds = (m_position - m_range) * m_samplePeriod / kMillisecondsPerSecond;
         int minutes = seconds / kSecondsPerMinute;
         seconds %= kSecondsPerMinute;
-        text.Empty();  // ORIGINAL QUIRK: emptied before each Format, which replaces the text anyway
+        // FIXED (was ORIGINAL QUIRK): removed redundant text.Empty() calls before text.Format()
         if (minutes != 0)
             text.Format(IDS_GRAPH_MINUTES_SECONDS, minutes, seconds);
         else
@@ -305,7 +309,6 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
         seconds = m_position * m_samplePeriod / kMillisecondsPerSecond;
         minutes = seconds / kSecondsPerMinute;
         seconds %= kSecondsPerMinute;
-        text.Empty();
         if (minutes != 0)
             text.Format(IDS_GRAPH_MINUTES_SECONDS, minutes, seconds);
         else
@@ -314,22 +317,19 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
         CRect end(rect->right - timeSize.cx, rect->bottom - timeSize.cy, rect->right, rect->bottom);
         pDC->DrawText(text, text.GetLength(), &end, DT_LEFT);
         rect->bottom -= timeSize.cy;
-    }
 
-    if (showLabels)
-    {
         // the level axis down the left edge and the time axis along the bottom, each with a tick at its far end
         int left = rect->left;
-        int top = rect->top;
+        int topY = rect->top;
         int right = left + rect->Width() - 1;
-        int bottom = top + rect->Height() - 1;
-        pDC->MoveTo(left, top);
-        pDC->LineTo(left, bottom);
-        pDC->LineTo(right, bottom);
-        pDC->MoveTo(left - kTickSize, top);
-        pDC->LineTo(left + kTickSize, top);
-        pDC->MoveTo(right, bottom - kTickSize);
-        pDC->LineTo(right, bottom + kTickSize);
+        int bottomY = topY + rect->Height() - 1;
+        pDC->MoveTo(left, topY);
+        pDC->LineTo(left, bottomY);
+        pDC->LineTo(right, bottomY);
+        pDC->MoveTo(left - kTickSize, topY);
+        pDC->LineTo(left + kTickSize, topY);
+        pDC->MoveTo(right, bottomY - kTickSize);
+        pDC->LineTo(right, bottomY + kTickSize);
         rect->left += kMargin;
         rect->bottom -= kMargin;
     }
@@ -346,6 +346,8 @@ void CGrapher::DrawAxes(CDC* pDC, CRect* rect)
 // At most kMaxPoints points; a single point draws nothing.
 void CGrapher::DrawTrace(CDC* pDC, GraphTrace* trace, CRect* rect)
 {
+    if (trace == NULL || m_range <= 0 || rect->Width() <= 0 || rect->Height() <= 0)
+        return;
     int first = m_position - m_range;
     if (first < trace->m_dropped)
         first = trace->m_dropped;
@@ -376,18 +378,27 @@ void CGrapher::DrawGrid(CDC* pDC, CRect* rect)
 {
     CPen pen(PS_SOLID, 1, kGridColour);
     CPen* oldPen = pDC->SelectObject(&pen);
-    // ORIGINAL BUG: the steps round down to 0 for a plot narrower than 16 or lower than 8 pixels: endless loop
-    for (int x = rect->left; x <= rect->right; x += rect->Width() / kGridColumns)
+    // FIXED (was ORIGINAL BUG): guard against zero or negative step sizes when the plot is too small
+    int stepX = rect->Width() / kGridColumns;
+    if (stepX > 0)
     {
-        pDC->MoveTo(x, rect->top);
-        pDC->LineTo(x, rect->bottom);
+        for (int x = rect->left; x <= rect->right; x += stepX)
+        {
+            pDC->MoveTo(x, rect->top);
+            pDC->LineTo(x, rect->bottom);
+        }
     }
-    for (int y = rect->top; y <= rect->bottom; y += rect->Height() / kGridRows)
+    int stepY = rect->Height() / kGridRows;
+    if (stepY > 0)
     {
-        pDC->MoveTo(rect->left, y);
-        pDC->LineTo(rect->right, y);
+        for (int y = rect->top; y <= rect->bottom; y += stepY)
+        {
+            pDC->MoveTo(rect->left, y);
+            pDC->LineTo(rect->right, y);
+        }
     }
-    pDC->SelectObject(oldPen);
+    if (oldPen != NULL)
+        pDC->SelectObject(oldPen);
 }
 
 // WM_LBUTTONDOWN: a click shows or hides the labels and axes.
@@ -470,9 +481,9 @@ int CGrapher::HitTest(int x, int y, CPoint* pPoint, int tolerance)
 {
     int found = kNoTrace;
     int nearest = INT_MAX;
-    // ORIGINAL BUG: with tolerance INT_MAX and no sample found, the uninitialised point is stored and -1 returned
-    CPoint hit;
-    if (m_plotRect.IsRectNull())
+    // FIXED (was ORIGINAL BUG): initialise hit and verify found != kNoTrace before storing *pPoint
+    CPoint hit = {0, 0};
+    if (m_plotRect.IsRectNull() || m_plotRect.Width() <= 0 || m_plotRect.Height() <= 0 || m_range <= 0)
         return found;
     POINT point = {x, y};
     if (!m_plotRect.PtInRect(point))
@@ -493,22 +504,22 @@ int CGrapher::HitTest(int x, int y, CPoint* pPoint, int tolerance)
             nearest = distance;
             hit.x = x;
             found = slot;
-            // ORIGINAL QUIRK: scaled by 255 where DrawTrace scales by 256, so the cross can sit a pixel off the line
-            hit.y = m_plotRect.Height() * (kMaxLevel - sample) / kMaxLevel + m_plotRect.top;
+            // FIXED (was ORIGINAL QUIRK): scale by kLevelSteps (256) to match DrawTrace
+            hit.y = m_plotRect.Height() * (kMaxLevel - sample) / kLevelSteps + m_plotRect.top;
         }
     }
-    if (nearest > tolerance)
+    if (found == kNoTrace || nearest > tolerance)
         return kNoTrace;
-    *pPoint = hit;
+    if (pPoint != NULL)
+        *pPoint = hit;
     return found;
 }
 
-// WM_LBUTTONDBLCLK: beeps.
+// WM_LBUTTONDBLCLK: default handling.
 // 0x004092e0
 void CGrapher::OnLButtonDblClk(UINT nFlags, CPoint point)
 {
-    // ORIGINAL QUIRK: a double click beeps for a whole second
-    Beep(kBeepFrequency, kBeepDuration);
+    // FIXED (was ORIGINAL QUIRK): removed 1-second blocking debug Beep on double click
     CWnd::OnLButtonDblClk(nFlags, point);
 }
 

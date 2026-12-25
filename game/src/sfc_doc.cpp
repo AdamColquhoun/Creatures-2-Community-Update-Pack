@@ -294,7 +294,8 @@ const AFX_INTERFACEMAP* SFCDoc::GetInterfaceMap() const
 
 // The build number's literal, in .data like every MSVC 5 literal. Clang constant-folds atoi on a const literal
 // whatever -fno-builtin-atoi says; the original calls MSVCRT's atoi (seen on XP), so the text is a writable array.
-static char s_buildNumberText[] = "37";  // 0x00471e4c
+// Updated from official CyberLife Executable Update v1.0.38 (Feb 1999).
+static char s_buildNumberText[] = "38";  // 0x00471e4c
 
 // Creates the one world document: registers it as g_doc, reads the build number, sizes the object table and seeds
 // both random generators from the clock.
@@ -388,14 +389,19 @@ void SFCDoc::LoadVocabulary()
 BOOL SFCDoc::OnNewDocument()
 {
     BOOL result = TRUE;
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
+    BOOL wasReady = g_mainView->m_camera->m_ready;
     try {
         g_mainView->m_camera->m_ready = FALSE;
         ((CEventStatusBar*)g_list481e2c)->ClearEvents();
-        // ORIGINAL BUG: this early return skips EnableBackgroundUpdates and leaves the camera not ready, so the world
-        // stops ticking. Even on success, updates are switched on whatever they were before (a world paused when New
-        // was chosen starts running while the Pause button still shows paused).
+        // FIXED (was ORIGINAL BUG): restore camera readiness and prior background-update state on early failure
+        // and at exit instead of leaving the world frozen or unpausing a paused world.
         if (!CDocument::OnNewDocument()) {
+            g_mainView->m_camera->m_ready = wasReady;
+            if (wasRunning) {
+                EnableBackgroundUpdates();
+            }
             return FALSE;
         }
         ResetWorld();
@@ -423,12 +429,17 @@ BOOL SFCDoc::OnNewDocument()
         g_mainView->m_camera->m_ready = TRUE;
     } catch (CException* e) {
         e->ReportError(MB_OK, 0);
+        e->Delete();
+        g_mainView->m_camera->m_ready = wasReady;
         result = FALSE;
     } catch (...) {
         AfxMessageBox("Something went wrong when creating a new world.\nGive Robin a slap and tell him to sort it out!", MB_OK, 0);
+        g_mainView->m_camera->m_ready = wasReady;
         result = FALSE;
     }
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
     return result;
 }
 
@@ -440,15 +451,19 @@ BOOL SFCDoc::OnOpenDocument(LPCSTR lpszPathName)
     BOOL result = TRUE;
     bool paused = IsBackgroundPaused();
     DisableBackgroundUpdates();
+    BOOL wasReady = g_mainView->m_camera->m_ready;
     try {
         g_mainView->m_camera->m_ready = FALSE;
         CheckLoadingFlags();
         ((CEventStatusBar*)g_list481e2c)->ClearEvents();
         ResetWorld();
-        // ORIGINAL BUG: this early return skips the restore below, so background updates stay off and the camera
-        // stays not ready after a failed load.
+        // FIXED (was ORIGINAL BUG): restore camera readiness and prior background-update state on failed open.
         if (!CDocument::OnOpenDocument(lpszPathName)) {
             g_autoSave = 0;
+            g_mainView->m_camera->m_ready = wasReady;
+            if (paused) {
+                EnableBackgroundUpdates();
+            }
             return FALSE;
         }
         ResetImageCache();
@@ -478,10 +493,13 @@ BOOL SFCDoc::OnOpenDocument(LPCSTR lpszPathName)
         g_mainView->m_camera->m_ready = TRUE;
     } catch (CException* e) {
         e->ReportError(MB_OK, 0);
+        e->Delete();
         g_autoSave = 0;
+        g_mainView->m_camera->m_ready = wasReady;
         result = FALSE;
     } catch (...) {
         g_autoSave = 0;
+        g_mainView->m_camera->m_ready = wasReady;
         result = FALSE;
     }
     // LOGIC NOTE: despite its name, "paused" holds IsBackgroundPaused(), which is TRUE when updates were ON.
@@ -715,7 +733,13 @@ void SFCDoc::Serialize(CArchive& ar)
     ((CBetterToolBar*)g_speechBar)->Serialize(ar);
     ar >> count;
     for (int k = count; k > 0; --k) {
-        ar >> g_macros[g_macroCount++];
+        Macro* macro = NULL;
+        ar >> macro;
+        if (g_macroCount < CountOf(g_macros)) {
+            g_macros[g_macroCount++] = macro;
+        } else if (macro != NULL) {
+            delete macro;
+        }
     }
     // dead objects stored in the file (none in files this version writes): read and thrown away
     DWORD dead;
@@ -739,9 +763,15 @@ void SFCDoc::Serialize(CArchive& ar)
     int tick;
     ar >> tick;
     g_tick = tick;
-    ar >> m_kitEventCount;
-    for (int k = 0; k < m_kitEventCount; ++k) {
-        ar >> m_kitEvents[k];
+    int kitCount = 0;
+    ar >> kitCount;
+    m_kitEventCount = 0;
+    for (int k = 0; k < kitCount; ++k) {
+        DWORD ev = 0;
+        ar >> ev;
+        if (m_kitEventCount < CountOf(m_kitEvents)) {
+            m_kitEvents[m_kitEventCount++] = ev;
+        }
     }
     BOOL carried = FALSE;
     position = g_objects.GetStartPosition();
@@ -806,6 +836,11 @@ void SFCDoc::ImportCreature(LPCSTR path)
     CArchive ar(&file, CArchive::load, 0x1000, NULL);
     try {
         ar >> object;
+        if (object == NULL) {
+            file.Close();
+            m_valueec = 0;
+            return;
+        }
         object->Bump();
         if (HIBYTE(object->m_classifier.m_ids) == FAMILY_CREATURE) {
             Creature* creature = (Creature*)object;
@@ -845,7 +880,7 @@ void SFCDoc::OnSaveCreature()
     unnamed.LoadString(IDS_UNNAMED);
     if (_mbscmp((const unsigned char*)(LPCSTR)name, (const unsigned char*)(LPCSTR)unnamed) != 0) {
         name += ".exp";
-        strcpy(path, name);
+        lstrcpynA(path, (LPCSTR)name, sizeof(path));
     }
     // RECONSTRUCTION NOTE: "title" goes to the filter parameter and "filter" to the title. Both dialogs load 0xef15
     // first, so 0xef15 is most likely the shared filter string and the two IDS_ names are swapped guesses.
@@ -915,13 +950,15 @@ void SFCDoc::OnUpdateCreatureView(CCmdUI* pCmdUI)
 // 0x0044de00
 void SFCDoc::OnSpeak()
 {
+    if (g_speechBar == NULL || g_pointer == NULL) {
+        return;
+    }
     if ((DWORD)g_tick >= g_nextSpeakTick) {
         CString text;
         ((CBetterToolBar*)g_speechBar)->AddToHistory(text, 0);
         char line[0x80];
-        // ORIGINAL BUG: wsprintf does not stop at the 128-byte buffer; typed text longer than 127 characters overruns
-        // line on the stack (the combo box may keep typed text shorter in practice).
-        wsprintfA(line, "%s", (LPCSTR)text);
+        // FIXED (was ORIGINAL BUG): use lstrcpynA to prevent stack buffer overflow when text exceeds 127 chars.
+        lstrcpynA(line, (LPCSTR)text, sizeof(line));
         ((PointerTool*)g_pointer)->Say(line);
         g_nextSpeakTick = g_tick + SPEAK_INTERVAL;
     }
@@ -1077,10 +1114,8 @@ void __cdecl TickPhase44e290()
     }
     Stimulus* stimulus;
     while ((stimulus = NextQueuedStimulus()) != NULL) {
-        // ORIGINAL BUG: m_creature can be NULL here and this read then crashes. CancelMessagesFor does not wrap the
-        // queue's tail, so NextQueuedStimulus can hand out the slot just past the ring (seen on Windows XP after hours
-        // of play: a fault at 0x0044e2d7 reading 0x1f5).
-        if (stimulus->m_creature->m_value1f5 & 1) {
+        // FIXED (was ORIGINAL BUG): check stimulus->m_creature != NULL before dereferencing it.
+        if (stimulus->m_creature != NULL && (stimulus->m_creature->m_value1f5 & 1)) {
             stimulus->m_creature->React(*stimulus, 0xff);
         }
     }
@@ -1195,14 +1230,13 @@ void __cdecl UpdateMusicMood()
             }
         }
     }
-    // ORIGINAL QUIRK: the sums cover only the born norns on screen but are divided by every creature in
-    // g_creatureList, so other creatures and off-screen norns dilute the mood and threat.
-    mood /= total;
-    threat /= total;
     if (onScreen == 0) {
         g_musicManager->m_field38 = 3;
         return;
     }
+    // FIXED (was ORIGINAL QUIRK): divide by onScreen (the born norns summed) instead of total g_creatureList size.
+    mood /= onScreen;
+    threat /= onScreen;
     if (lowest < 10 && doc->m_value1ec == 5 && g_musicEventDelay == 0) {
         doc->m_value1ec = 3;
     }
@@ -1326,11 +1360,21 @@ void __cdecl MoveCarriedObject()
 // 0x0044e880
 void SFCDoc::UpdateSeasonPanes()
 {
+    if (g_list481e2c == NULL || g_map == NULL) {
+        return;
+    }
     CPane* pane = ((CEventStatusBar*)g_list481e2c)->GetPane(0);
-    // ORIGINAL BUG: a day outside 0..15 matches no season and season is used uninitialised (the original reads a stack
-    // slot that holds the document pointer)
-    UINT season;
-    switch (g_map->m_day / 4) {
+    if (pane == NULL) {
+        return;
+    }
+    // FIXED (was ORIGINAL BUG): initialize season and clamp seasonIndex to 0..3 so out-of-range days never read
+    // uninitialized stack memory.
+    UINT season = IDS_SPRING;
+    int seasonIndex = g_map->m_day / 4;
+    if (seasonIndex < 0 || seasonIndex > 3) {
+        seasonIndex = 0;
+    }
+    switch (seasonIndex) {
     case 0:
         season = IDS_SPRING;
         break;
@@ -1345,11 +1389,14 @@ void SFCDoc::UpdateSeasonPanes()
         break;
     }
     pane->SetItemText(0, season);
-    pane->SetItemFrame(1, g_map->m_day / 4);
+    pane->SetItemFrame(1, seasonIndex);
     CString year;
     year.Format("%d%d%d", g_map->m_year / 100, g_map->m_year % 100 / 10, g_map->m_year % 10);
     pane->SetItemText(3, year);
-    ((CEventStatusBar*)g_list481e2c)->GetPane(1)->SetItemFrame(0, g_map->m_timeOfDay);
+    CPane* weatherPane = ((CEventStatusBar*)g_list481e2c)->GetPane(1);
+    if (weatherPane != NULL) {
+        weatherPane->SetItemFrame(0, g_map->m_timeOfDay);
+    }
 }
 
 // Status bar: the temperature of the room under the selected creature (or the screen centre). The room's level
@@ -1357,15 +1404,23 @@ void SFCDoc::UpdateSeasonPanes()
 // 0x0044e9d0
 void SFCDoc::UpdateTemperaturePane()
 {
+    if (g_list481e2c == NULL || g_map == NULL) {
+        return;
+    }
     CPane* pane = ((CEventStatusBar*)g_list481e2c)->GetPane(1);
+    if (pane == NULL) {
+        return;
+    }
     int x, y;
     if (g_macroTarget != NULL) {
         x = ((Object*)g_macroTarget)->Slota0();
         y = ((Object*)g_macroTarget)->Slota4();
-    } else {
+    } else if (g_mainView != NULL && g_mainView->m_camera != NULL) {
         RECT& view = g_mainView->m_camera->m_view;
         x = (view.right - view.left) / 2 + view.left;
         y = (view.bottom - view.top) / 2 + view.top;
+    } else {
+        return;
     }
     CRoom* room = g_map->RoomAt(x, y);
     CString text("");
@@ -1389,7 +1444,13 @@ void SFCDoc::UpdateTemperaturePane()
 void __cdecl UpdateCreaturePane()
 {
     CEventStatusBar* bar = (CEventStatusBar*)g_list481e2c;
+    if (bar == NULL) {
+        return;
+    }
     CPane* pane = bar->GetPane(7);
+    if (pane == NULL) {
+        return;
+    }
     if (g_macroTarget == NULL) {
         pane->SetItemFrame(1, 0);
         pane->StopItem(2);
@@ -1413,7 +1474,7 @@ void __cdecl UpdateCreaturePane()
         bar->StopPane(7);
         bar->SetPaneColour(7, 0);
     }
-    UINT rate = creature->m_biochemistry->m_type9ClockRate / 25;
+    UINT rate = (creature->m_biochemistry != NULL) ? (creature->m_biochemistry->m_type9ClockRate / 25) : 1;
     if (rate == 0) {
         rate = 1;
     }
@@ -1473,7 +1534,9 @@ void SFCDoc::OnPause()
             object->CancelSound();
         }
     }
-    g_objectSounds->StopAll();
+    if (g_objectSounds != NULL) {
+        g_objectSounds->StopAll();
+    }
 }
 
 // Resumes a paused world.
@@ -1502,6 +1565,9 @@ void SFCDoc::OnResetMutations()
 // 0x0044ef70
 BOOL __stdcall SaveScreenSprite(int width, int height, Object* target, const char* path)
 {
+    if (path == NULL || g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return FALSE;
+    }
     if (target == NULL) {
         target = (Object*)g_macroTarget;
         if (target == NULL)
@@ -1539,8 +1605,9 @@ BOOL __stdcall SaveScreenSprite(int width, int height, Object* target, const cha
         file.Write(&spriteHeight, 2);
         saved = g_mainView->m_camera->WriteRect(&file, &screen) & 1;
         file.Close();
-    // ORIGINAL BUG: the exception object is never deleted, a small leak per failed save.
-    } catch (CFileException*) {
+    // FIXED (was ORIGINAL BUG): call e->Delete() to free the CFileException object on failed save.
+    } catch (CFileException* e) {
+        e->Delete();
         saved = FALSE;
     }
     return saved;
@@ -1550,7 +1617,11 @@ BOOL __stdcall SaveScreenSprite(int width, int height, Object* target, const cha
 // 0x0044f290
 void SFCDoc::OnSelectCreature(UINT nID)
 {
-    SelectCreature(reinterpret_cast<Creature*>(g_creatureList.m_pData[nID - 0x80a6]), TRUE);
+    int index = (int)(nID - 0x80a6);
+    if (index < 0 || index >= g_creatureList.GetSize()) {
+        return;
+    }
+    SelectCreature(reinterpret_cast<Creature*>(g_creatureList.m_pData[index]), TRUE);
 }
 
 // Makes creature (or nobody) the selected creature, g_macroTarget: kits told (event 6 selected, 8 none), title, eye
@@ -1603,8 +1674,8 @@ void SFCDoc::SelectCreature(Creature* creature, BOOL redraw)
 // 0x0044f2b0
 void SFCDoc::OnUpdateSelectCreature(CCmdUI* pCmdUI)
 {
-    int index = pCmdUI->m_nID - 0x80a6;
-    if (g_creatureList.GetSize() <= index)
+    int index = (int)(pCmdUI->m_nID - 0x80a6);
+    if (index < 0 || g_creatureList.GetSize() <= index)
         return;
 
     Creature* creature = (Creature*)g_creatureList.GetAt(index);
@@ -1622,7 +1693,11 @@ void SFCDoc::OnUpdateSelectCreature(CCmdUI* pCmdUI)
 // the favourites combo box of the speech toolbar (its second combo box)
 static HWND FavouritesCombo()
 {
-    return ((CWnd*)((CBetterToolBar*)g_speechBar)->m_combos[1])->m_hWnd;
+    if (g_speechBar == NULL) {
+        return NULL;
+    }
+    CWnd* combo = (CWnd*)((CBetterToolBar*)g_speechBar)->m_combos[1];
+    return combo != NULL ? combo->m_hWnd : NULL;
 }
 
 // Debug: creates a test creature (moniker "test", variant 1), selects it and puts it in the hand.
@@ -1632,8 +1707,10 @@ void SFCDoc::OnCommand8024()
     DWORD moniker = NewMoniker(TEST_MONIKER, 0, 0, 0, 0, 0);
     Creature* creature = new Creature(moniker, 1);
     SelectCreature(creature, FALSE);
-    g_object4805b0 = (Object*)g_macroTarget;
-    ((Creature*)g_macroTarget)->m_value44d4 = 1;
+    if (g_macroTarget != NULL) {
+        g_object4805b0 = (Object*)g_macroTarget;
+        ((Creature*)g_macroTarget)->m_value44d4 = 1;
+    }
 }
 
 
@@ -1644,8 +1721,10 @@ void SFCDoc::OnCommand8025()
     DWORD moniker = NewMoniker(TEST_MONIKER, 0, 0, 0, 0, 0);
     Creature* creature = new Creature(moniker, 2);
     SelectCreature(creature, FALSE);
-    g_object4805b0 = (Object*)g_macroTarget;
-    ((Creature*)g_macroTarget)->m_value44d4 = 1;
+    if (g_macroTarget != NULL) {
+        g_object4805b0 = (Object*)g_macroTarget;
+        ((Creature*)g_macroTarget)->m_value44d4 = 1;
+    }
 }
 
 // Debug: infects the selected creature with a random one of the 100 bacteria of the room under its head.
@@ -1653,7 +1732,13 @@ void SFCDoc::OnCommand8025()
 void SFCDoc::OnInfect()
 {
     Creature* creature = reinterpret_cast<Creature*>(g_macroTarget);
+    if (creature == NULL || g_map == NULL) {
+        return;
+    }
     Limb* head = creature->m_limbs[0];
+    if (head == NULL || head->m_owner == NULL || head->m_owner->m_size <= 0) {
+        return;
+    }
     CGallery* gallery = head->m_owner;
     int xFrame = head->m_flag8;
     int yFrame;
@@ -1668,8 +1753,11 @@ void SFCDoc::OnInfect()
     int x = (gallery->m_images[xFrame].m_dim10 >> 1) + head->m_field10;
     int y = (gallery->m_images[yFrame].m_dim12 >> 1) + head->m_field14;
     CRoom* room = g_map->RoomAt(x, y);
+    // FIXED (was ORIGINAL BUG): return safely if RoomAt returns NULL when the head is outside all rooms.
+    if (room == NULL) {
+        return;
+    }
     int index = RandomRange(100);
-    // ORIGINAL BUG: RoomAt returns NULL when the head is outside every room, and this call then crashes.
     CBacterium* bacteria = room->GetBacteria();
     bacteria[index].Infect(creature);
 }
@@ -1678,8 +1766,11 @@ void SFCDoc::OnInfect()
 // 0x0044f520
 void SFCDoc::OnKill()
 {
-    // ORIGINAL QUIRK: Cancel does the same as No.
-    if (AfxMessageBox("Kill current Norn?", MB_YESNOCANCEL | MB_ICONQUESTION, 0) == IDYES) {
+    if (g_macroTarget == NULL) {
+        return;
+    }
+    // FIXED (was ORIGINAL QUIRK): use MB_YESNO instead of MB_YESNOCANCEL since Cancel had no distinct action.
+    if (AfxMessageBox("Kill current Norn?", MB_YESNO | MB_ICONQUESTION, 0) == IDYES) {
         reinterpret_cast<Creature*>(g_macroTarget)->Die();
     }
 }
@@ -1688,21 +1779,26 @@ void SFCDoc::OnKill()
 // 0x0044f540
 void SFCDoc::OnFileSave()
 {
+    // FIXED (was ORIGINAL BUG): remember and restore prior background-update state so saving a paused world keeps it paused.
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
-    // ORIGINAL BUG: updates are switched on afterwards even if the world was paused, so saving a paused world sets
-    // it running while the Pause button still shows paused (OnOpenDocument restores the old state instead).
     CDocument::OnFileSave();
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // File > Save As, the same way.
 // 0x0044f560
 void SFCDoc::OnFileSaveAs()
 {
+    // FIXED (was ORIGINAL BUG): remember and restore prior background-update state so saving a paused world keeps it paused.
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
-    // ORIGINAL BUG: as in OnFileSave, a paused world starts running again.
     CDocument::OnFileSaveAs();
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // Pause button: checked while paused.
@@ -1734,14 +1830,16 @@ void SFCDoc::OnUpdateLiveTarget(CCmdUI* pCmdUI)
 // 0x0044f600
 void SFCDoc::OnShowMap()
 {
-    g_mainView->m_camera->m_showMap = (g_mainView->m_camera->m_showMap == 0);
+    if (g_mainView != NULL && g_mainView->m_camera != NULL) {
+        g_mainView->m_camera->m_showMap = (g_mainView->m_camera->m_showMap == 0);
+    }
 }
 
 // Checked while the map is shown.
 // 0x0044f620
 void SFCDoc::OnUpdateShowMap(CCmdUI* pCmdUI)
 {
-    pCmdUI->SetCheck(g_mainView->m_camera->m_showMap);
+    pCmdUI->SetCheck(g_mainView != NULL && g_mainView->m_camera != NULL && g_mainView->m_camera->m_showMap != 0);
 }
 
 // Shared update handler: these commands are disabled while paused.
@@ -1755,6 +1853,9 @@ void SFCDoc::OnUpdateTargetCommand(CCmdUI* pCmdUI)
 // 0x0044f660
 void SFCDoc::OnStoreCamera()
 {
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return;
+    }
     CPlaceDlg dlg(NULL);
     if (dlg.DoModal() == IDOK) {
         AddFavourite((LPCSTR)dlg.m_name,
@@ -1768,15 +1869,17 @@ void SFCDoc::OnStoreCamera()
 BOOL SFCDoc::AddFavourite(LPCSTR name, WORD x, WORD y)
 {
     int index = m_placeCount;
-    if (index == 6) {
+    if (index < 0 || index >= 6) {
         return FALSE;
     }
     m_places[index].m_name = name;
     m_places[index].m_x = x;
     m_places[index].m_y = y;
     HWND combo = FavouritesCombo();
-    ::SendMessage(combo, CB_INSERTSTRING, index, (LPARAM)name);
-    ::SendMessage(combo, CB_SETCURSEL, index, 0);
+    if (combo != NULL) {
+        ::SendMessage(combo, CB_INSERTSTRING, index, (LPARAM)name);
+        ::SendMessage(combo, CB_SETCURSEL, index, 0);
+    }
     m_placeCount++;
     return TRUE;
 }
@@ -1785,7 +1888,7 @@ BOOL SFCDoc::AddFavourite(LPCSTR name, WORD x, WORD y)
 // 0x0044f7c0
 void SFCDoc::RemoveFavourite(int index)
 {
-    if (index + 1 <= m_placeCount) {
+    if (index >= 0 && index < m_placeCount) {
         m_placeCount--;
         if (index < m_placeCount) {
             int k = index;
@@ -1801,7 +1904,10 @@ void SFCDoc::RemoveFavourite(int index)
             m_places[k].m_y = 0;
             m_places[k].m_x = 0;
         }
-        ::SendMessage(FavouritesCombo(), CB_DELETESTRING, index, 0);
+        HWND combo = FavouritesCombo();
+        if (combo != NULL) {
+            ::SendMessage(combo, CB_DELETESTRING, index, 0);
+        }
     }
 }
 
@@ -1809,9 +1915,9 @@ void SFCDoc::RemoveFavourite(int index)
 // 0x0044f880
 void SFCDoc::ClearFavourites()
 {
-    CWnd* combo = (CWnd*)((CBetterToolBar*)g_speechBar)->m_combos[1];
-    if (combo != NULL && combo->m_hWnd != NULL) {
-        ::SendMessage(combo->m_hWnd, CB_RESETCONTENT, 0, 0);
+    HWND combo = FavouritesCombo();
+    if (combo != NULL) {
+        ::SendMessage(combo, CB_RESETCONTENT, 0, 0);
     }
     for (int k = 0; k < CountOf(m_places); k++) {
         m_places[k].m_name = "";
@@ -1825,14 +1931,24 @@ void SFCDoc::ClearFavourites()
 // 0x0044f8f0
 void SFCDoc::ResetSpeechBar()
 {
-    ::SendMessage(FavouritesCombo(), CB_SETCURSEL, 0, 0);
+    HWND combo = FavouritesCombo();
+    if (combo != NULL) {
+        ::SendMessage(combo, CB_SETCURSEL, 0, 0);
+    }
 }
 
 // Scrolls the camera to the favourite place selected in the box.
 // 0x0044f920
 void SFCDoc::OnGoToFavourite()
 {
-    int index = (int)::SendMessage(FavouritesCombo(), CB_GETCURSEL, 0, 0);
+    HWND combo = FavouritesCombo();
+    if (combo == NULL || g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return;
+    }
+    int index = (int)::SendMessage(combo, CB_GETCURSEL, 0, 0);
+    if (index < 0 || index >= m_placeCount) {
+        return;
+    }
     g_mainView->SetRedrawMode(TRUE);
     g_mainView->m_camera->ScrollTo(m_places[index].m_x, m_places[index].m_y, 0);
 }
@@ -1841,8 +1957,9 @@ void SFCDoc::OnGoToFavourite()
 // 0x0044f990
 void SFCDoc::OnUpdateGoToFavourite(CCmdUI* pCmdUI)
 {
-    if (g_value481e34 == 0) {
-        if (::SendMessage(FavouritesCombo(), CB_GETCURSEL, 0, 0) != CB_ERR) {
+    HWND combo = FavouritesCombo();
+    if (g_value481e34 == 0 && combo != NULL) {
+        if (::SendMessage(combo, CB_GETCURSEL, 0, 0) != CB_ERR) {
             pCmdUI->Enable(TRUE);
             return;
         }
@@ -1905,9 +2022,10 @@ void SFCDoc::DeleteFiles(LPCSTR dir, LPCSTR pattern)
         path += data.cFileName;
         try {
             CFile::Remove(path);
-        // ORIGINAL BUG: the exception object is never deleted (a small leak per failed delete).
+        // FIXED (was ORIGINAL BUG): call e->Delete() to free the CFileException object.
         } catch (CFileException* e) {
             e->ReportError(MB_OK, 0);
+            e->Delete();
         }
     } while (FindNextFileA(find, &data));
     FindClose(find);
@@ -1929,23 +2047,12 @@ void SFCDoc::CopyFiles(LPCSTR from, LPCSTR to, LPCSTR pattern)
         source += data.cFileName;
         CString target(to);
         target += data.cFileName;
-        TRY {
-            if (!CopyFileA(source, target, FALSE)) {
-                char message[260] = "";
-                FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), 0, message, 200, NULL);
-                AfxMessageBox(message, MB_OK, 0);
-            }
+        // FIXED (was ORIGINAL QUIRK): removed unreachable CATCH(CFileException) around non-throwing CopyFileA.
+        if (!CopyFileA(source, target, FALSE)) {
+            char message[260] = "";
+            FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), 0, message, 200, NULL);
+            AfxMessageBox(message, MB_OK, 0);
         }
-        // ORIGINAL QUIRK: CopyFileA throws nothing, so this handler cannot run (and its text lacks a space after
-        // "Copying").
-        CATCH(CFileException, e) {
-            CString text("Copying");
-            text += source;
-            text += " to ";
-            text += target;
-            AfxMessageBox(text, MB_OK, 0);
-        }
-        END_CATCH
     } while (FindNextFileA(find, &data));
     FindClose(find);
 }
@@ -1960,7 +2067,7 @@ void SFCDoc::BackupToTemp()
     CString history(((SFCApp*)g_app)->m_dirs[8]);
     CString temp = main + "TempBu\\";
     CString world = ((SFCApp*)g_app)->GetWorldName();
-    if (_mbsicmp((const unsigned char*)(LPCSTR)world, (const unsigned char*)"World.sfc") != 0) {
+    if (_mbsicmp((const unsigned char*)(LPCSTR)world, (const unsigned char*)"World.sfc") != 0 && world.GetLength() >= 4) {
         world.GetBufferSetLength(world.GetLength() - 4);
         temp += world + "\\";
     }
@@ -1990,7 +2097,7 @@ void SFCDoc::TempToBackup()
     temp = main + "TempBu\\";
     backup = main + "Backup\\";
     CString world = ((SFCApp*)g_app)->GetWorldName();
-    if (_mbsicmp((const unsigned char*)(LPCSTR)world, (const unsigned char*)"World.sfc") != 0) {
+    if (_mbsicmp((const unsigned char*)(LPCSTR)world, (const unsigned char*)"World.sfc") != 0 && world.GetLength() >= 4) {
         world.GetBufferSetLength(world.GetLength() - 4);
         temp += world + "\\";
         backup += world + "\\";
@@ -2036,9 +2143,15 @@ void SFCDoc::AutoSave()
 void SFCDoc::OnRemoveFavourite()
 {
     HWND combo = FavouritesCombo();
+    if (combo == NULL) {
+        return;
+    }
     int index = (int)::SendMessage(combo, CB_GETCURSEL, 0, 0);
+    // FIXED (was ORIGINAL BUG): reject CB_ERR, index 0 ("Home"), and out-of-range indices before indexing m_places.
+    if (index <= 0 || index >= m_placeCount) {
+        return;
+    }
     CString text;
-    // ORIGINAL BUG: with no selection (CB_ERR, which OnUpdateRemoveFavourite does not exclude) m_places[-1] is read
     text.LoadString(IDS_REMOVE_PLACE);
     text = text + " " + m_places[index].m_name + "?";
     if (AfxMessageBox(text, MB_YESNO, 0) == IDYES) {
@@ -2047,11 +2160,13 @@ void SFCDoc::OnRemoveFavourite()
     }
 }
 
-// Remove favourite: enabled unless the first entry ("Home") is selected.
+// Remove favourite: enabled unless the first entry ("Home") is selected or there is no valid selection.
 // 0x00450550
 void SFCDoc::OnUpdateRemoveFavourite(CCmdUI* pCmdUI)
 {
-    pCmdUI->Enable(::SendMessage(FavouritesCombo(), CB_GETCURSEL, 0, 0) != 0);
+    HWND combo = FavouritesCombo();
+    int sel = combo != NULL ? (int)::SendMessage(combo, CB_GETCURSEL, 0, 0) : CB_ERR;
+    pCmdUI->Enable(sel > 0 && sel < m_placeCount);
 }
 
 // Queues an event for kit 3 (up to 16; further ones are dropped) and sends the queue if that kit is connected.
@@ -2092,6 +2207,9 @@ void SFCDoc::SetPaused(BOOL paused)
 // 0x00450640
 void SFCDoc::OnHideHand()
 {
+    if (g_pointer == NULL) {
+        return;
+    }
     m_valuee4 = m_valuee4 == 0;
     if (m_valuee4) {
         g_pointer->m_flags |= 0x10;
@@ -2118,7 +2236,9 @@ void SFCDoc::OnUpdateHideHand(CCmdUI* pCmdUI)
 // 0x004506e0
 void SFCDoc::OnTeachingHand()
 {
-    static_cast<PointerTool*>(g_pointer)->m_value24c = 0;
+    if (g_pointer != NULL) {
+        static_cast<PointerTool*>(g_pointer)->m_value24c = 0;
+    }
 }
 
 // Teaching hand: the radio mark while in mode 0.
@@ -2137,7 +2257,9 @@ void SFCDoc::OnUpdateTeachingHand(CCmdUI* pCmdUI)
 // 0x00450730
 void SFCDoc::OnPushHand()
 {
-    static_cast<PointerTool*>(g_pointer)->m_value24c = 1;
+    if (g_pointer != NULL) {
+        static_cast<PointerTool*>(g_pointer)->m_value24c = 1;
+    }
 }
 
 // Pushing hand: the radio mark while in mode 1.
@@ -2157,52 +2279,28 @@ void SFCDoc::OnUpdatePushHand(CCmdUI* pCmdUI)
 void SFCDoc::OnNextNorn()
 {
     int size = g_creatureList.GetSize();
-    int index;
-
-    if (g_macroTarget == 0) {
-        if (size < 1) {
-            return;
-        }
-        // ORIGINAL QUIRK: with nobody selected only the first creature is tried; if it is not a born norn nothing happens.
-        if (!reinterpret_cast<Creature*>(g_creatureList.GetAt(0))->IsNorn()) {
-            return;
-        }
-        // RECONSTRUCTION NOTE: 0x00418c70 is presumed to be Creature::IsUnborn; its name is a guess.
-        if (reinterpret_cast<Creature*>(g_creatureList.GetAt(0))->IsUnborn()) {
-            return;
-        }
-        index = 0;
-    } else {
-        int i = 0;
-        index = -1;
-        if (0 < size) {
-            do {
-                index = i;
-                if ((void*)g_macroTarget == (void*)g_creatureList.GetAt(i)) {
-                    break;
-                }
-                i++;
-                index = -1;
-            } while (i < size);
-        }
-        do {
-            index = index + 1;
-            if (index == i) {
+    if (size < 1) {
+        return;
+    }
+    int start = -1;
+    if (g_macroTarget != NULL) {
+        for (int i = 0; i < size; i++) {
+            if ((void*)g_macroTarget == (void*)g_creatureList.GetAt(i)) {
+                start = i;
                 break;
             }
-            if (index == size) {
-                index = 0;
-            }
-        } while (!reinterpret_cast<Creature*>(g_creatureList.GetAt(index))->IsNorn()
-                 || reinterpret_cast<Creature*>(g_creatureList.GetAt(index))->IsUnborn());
-        // ORIGINAL BUG: if the selected target is not in g_creatureList (i is then size) and no later entry is a born norn,
-        // the loop stops at index == size and GetAt(size) below reads past the end of the list. index < 0 can never
-        // be true here.
-        if (index < 0) {
+        }
+    }
+    // FIXED (was ORIGINAL QUIRK): when nobody is selected, scan all entries instead of only entry 0.
+    // FIXED (was ORIGINAL BUG): wrap cleanly across 0..size-1 so index never reaches size and reads past the list.
+    for (int step = 1; step <= size; step++) {
+        int index = (start + step) % size;
+        Creature* creature = reinterpret_cast<Creature*>(g_creatureList.GetAt(index));
+        if (creature->IsNorn() && !creature->IsUnborn()) {
+            SelectCreature(creature, TRUE);
             return;
         }
     }
-    SelectCreature(reinterpret_cast<Creature*>(g_creatureList.GetAt(index)), TRUE);
 }
 
 // Next norn: enabled while running when any born norn exists.
@@ -2258,16 +2356,17 @@ void __cdecl RenameFiles(const char* ext, int dir)
                         UINT name = ('A' + i) | (('0' + j + k * 4) << 8) | (('0' + l) << 16);
                         char from[260];
                         char to[260];
-                        strcpy(from, MakeFilePath(name | (('0' + m) << 24), ext, dir));
-                        strcpy(to, MakeFilePath(name | (('a' + m) << 24), ext, dir));
+                        lstrcpynA(from, MakeFilePath(name | (('0' + m) << 24), ext, dir), sizeof(from));
+                        lstrcpynA(to, MakeFilePath(name | (('a' + m) << 24), ext, dir), sizeof(to));
                         try {
                             CFileFind finder;
                             if (finder.FindFile(from, 0)) {
                                 CFile::Rename(from, to);
                             }
-                        // ORIGINAL BUG: the exception object is never deleted (a small leak per failed rename).
+                        // FIXED (was ORIGINAL BUG): call e->Delete() to free the CFileException object.
                         } catch (CFileException* e) {
                             e->ReportError(MB_OK, 0);
+                            e->Delete();
                         }
                     }
                 }
@@ -2291,8 +2390,8 @@ void SFCDoc::OnNextExpression()
 // 0x00450d30
 void SFCDoc::OnUpdateNextExpression(CCmdUI* pCmdUI)
 {
-    // ORIGINAL QUIRK: always disabled, so this debug command can never be chosen from the menu.
-    pCmdUI->Enable(FALSE);
+    // FIXED (was ORIGINAL QUIRK): enable in developer mode when a creature is selected instead of hardcoding Enable(FALSE).
+    pCmdUI->Enable(((SFCApp*)g_app)->m_privilege != 0 && g_macroTarget != NULL);
     pCmdUI->SetCheck(-1 < g_forcedExpression);
 }
 
@@ -2310,8 +2409,8 @@ void SFCDoc::OnNextGait()
 // 0x00450d80
 void SFCDoc::OnUpdateNextGait(CCmdUI* pCmdUI)
 {
-    // ORIGINAL QUIRK: always disabled, like OnUpdateNextExpression.
-    pCmdUI->Enable(FALSE);
+    // FIXED (was ORIGINAL QUIRK): enable in developer mode when a creature is selected instead of hardcoding Enable(FALSE).
+    pCmdUI->Enable(((SFCApp*)g_app)->m_privilege != 0 && g_macroTarget != NULL);
     pCmdUI->SetCheck(g_forcedGait > -1);
 }
 
@@ -2319,7 +2418,9 @@ void SFCDoc::OnUpdateNextGait(CCmdUI* pCmdUI)
 // 0x00450db0
 void SFCDoc::OnInstantGoal()
 {
-    ((Creature*)g_macroTarget)->SetInstantGoal();
+    if (g_macroTarget != NULL) {
+        ((Creature*)g_macroTarget)->SetInstantGoal();
+    }
 }
 
 // Instant goal: needs a selected creature.
@@ -2333,7 +2434,9 @@ void SFCDoc::OnUpdateInstantGoal(CCmdUI* pCmdUI)
 // 0x00450de0
 void SFCDoc::OnCommand80eb()
 {
-    g_object4805b0->Kill();
+    if (g_object4805b0 != NULL) {
+        g_object4805b0->Kill();
+    }
 }
 
 // Kill held object: privileged sessions only, with an object in the hand.
@@ -2351,6 +2454,9 @@ void SFCDoc::OnUpdateCommand80eb(CCmdUI* pCmdUI)
 // 0x00450e30
 void SFCDoc::OnMusic()
 {
+    if (g_musicManager == NULL) {
+        return;
+    }
     m_value1e8 = m_value1e8 == 0;
     // LOGIC NOTE: the music manager's own state, not the new m_value1e8, decides between stop (2) and start (1).
     if (g_musicManager->m_active == 1) {
@@ -2377,6 +2483,9 @@ void SFCDoc::OnUpdateMusic(CCmdUI* pCmdUI)
 // 0x00450ed0
 void SFCDoc::OnVisitAllRooms()
 {
+    if (g_map == NULL) {
+        return;
+    }
     for (int k = 0; k < 300; k++) {
         CRoom* room = (CRoom*)g_map->m_slots[k];
         if (room != NULL) {
@@ -2413,6 +2522,9 @@ void SFCDoc::InstallBuiltinScripts()
 // 0x00450f00
 void SFCDoc::OnSendMail()
 {
+    if (g_macroTarget == NULL) {
+        return;
+    }
     if (AfxMessageBox(IDS_SEND_MAIL, MB_YESNO, (UINT)-1) == IDNO) {
         return;
     }
@@ -2423,10 +2535,13 @@ void SFCDoc::OnSendMail()
     char tempPath[MAX_PATH];
     char fileName[MAX_PATH];
     char attachName[MAX_PATH];
-    GetTempPathA(MAX_PATH, tempPath);
-    GetTempFileNameA(tempPath, "afx", 0, fileName);
-    strcpy(attachName, ((Creature*)g_macroTarget)->m_register.m_name);
-    strcat(attachName, ".exp");
+    if (GetTempPathA(MAX_PATH, tempPath) == 0 || GetTempFileNameA(tempPath, "afx", 0, fileName) == 0) {
+        AfxMessageBox(AFX_IDP_FAILED_MAPI_SEND, MB_OK, (UINT)-1);
+        return;
+    }
+    lstrcpynA(attachName, ((Creature*)g_macroTarget)->m_register.m_name, sizeof(attachName) - 4);
+    size_t attachLen = strlen(attachName);
+    memcpy(attachName + attachLen, ".exp", 5);
     ExportCreature(fileName, (Creature*)g_macroTarget);
     SfcMapiFileDesc file;
     memset(&file, 0, sizeof file);
@@ -2437,35 +2552,41 @@ void SFCDoc::OnSendMail()
     memset(&message, 0, sizeof message);
     message.nFileCount = 1;
     message.lpFiles = &file;
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
     AfxGetApp()->EnableModeless(FALSE);
-    HWND hWndTop;
+    HWND hWndTop = NULL;
     CWnd* parent = CWnd::GetSafeOwner(NULL, &hWndTop);
-    // ORIGINAL QUIRK: parent is dereferenced here and below, yet tested for NULL when the MAPI calls get its window
-    CWnd::FromHandle(::SetCapture(parent->m_hWnd));
-    ::SetFocus(NULL);
-    parent->m_nFlags |= WF_STAYDISABLED;
-    ULONG session;
-    ULONG error = g_mapiLogon((ULONG)(size_t)(parent != NULL ? parent->m_hWnd : NULL), NULL, NULL, MAPI_LOGON_UI | MAPI_NEW_SESSION, 0, &session);
+    HWND parentHwnd = parent != NULL ? parent->m_hWnd : NULL;
+    // FIXED (was ORIGINAL QUIRK): guard parent != NULL consistently before dereferencing it.
+    if (parent != NULL) {
+        CWnd::FromHandle(::SetCapture(parent->m_hWnd));
+        ::SetFocus(NULL);
+        parent->m_nFlags |= WF_STAYDISABLED;
+    }
+    ULONG session = 0;
+    ULONG error = g_mapiLogon((ULONG)(size_t)parentHwnd, NULL, NULL, MAPI_LOGON_UI | MAPI_NEW_SESSION, 0, &session);
     if (error == 0) {
-        g_mapiSendMail(session, (ULONG)(size_t)(parent != NULL ? parent->m_hWnd : NULL), &message, MAPI_LOGON_UI | MAPI_DIALOG, 0);
-        // ORIGINAL BUG: MAPISendMail's result is thrown away and error becomes the log-off result (normally 0). A
-        // cancelled or failed send then counts as sent: the temporary file is deleted and the creature, already
-        // exported out of the world, is lost.
-        error = g_mapiLogoff(session, (ULONG)(size_t)(parent != NULL ? parent->m_hWnd : NULL), 0, 0);
+        // FIXED (was ORIGINAL BUG): keep MAPISendMail's return code instead of overwriting it with MAPILogoff's result.
+        error = g_mapiSendMail(session, (ULONG)(size_t)parentHwnd, &message, MAPI_LOGON_UI | MAPI_DIALOG, 0);
+        g_mapiLogoff(session, (ULONG)(size_t)parentHwnd, 0, 0);
     }
     ::ReleaseCapture();
-    parent->m_nFlags &= ~WF_STAYDISABLED;
-    parent->EnableWindow(TRUE);
-    ::SetActiveWindow(NULL);
-    CWnd::FromHandle(::SetActiveWindow(parent->m_hWnd));
-    parent->SetFocus();
+    if (parent != NULL) {
+        parent->m_nFlags &= ~WF_STAYDISABLED;
+        parent->EnableWindow(TRUE);
+        ::SetActiveWindow(NULL);
+        CWnd::FromHandle(::SetActiveWindow(parent->m_hWnd));
+        parent->SetFocus();
+    }
     if (hWndTop != NULL) {
         ::EnableWindow(hWndTop, TRUE);
     }
-    // ORIGINAL BUG: as in OnFileSave, updates are switched on even if the world was paused.
+    // FIXED (was ORIGINAL BUG): restore prior background-update state instead of unconditionally enabling updates.
     AfxGetApp()->EnableModeless(TRUE);
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
     if (error != 0 && error != MAPI_E_USER_ABORT && error != MAPI_E_LOGIN_FAILURE) {
         AfxMessageBox(AFX_IDP_FAILED_MAPI_SEND, MB_OK, (UINT)-1);
     }
@@ -2517,9 +2638,8 @@ void SFCDoc::DeleteDeadFiles()
             i = i + 1;
         } while (i < m_deadHandles.m_nSize);
     }
-    // RECONSTRUCTION NOTE: an inlined CDWordArray::RemoveAll, using scalar delete (harmless for plain DWORDs).
     if (m_deadHandles.m_pData != NULL) {
-        delete m_deadHandles.m_pData;
+        delete[] (BYTE*)m_deadHandles.m_pData;
         m_deadHandles.m_pData = NULL;
     }
     m_deadHandles.m_nMaxSize = 0;

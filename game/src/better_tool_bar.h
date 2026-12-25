@@ -48,7 +48,7 @@ public:
     // (class 154) 0x00405090 TBBS_LABEL: AddLabel, TBBS_COMBOBOX: AddComboBox, else CFlatToolBar's
     void SetButtonInfo(int index, UINT id, UINT style, int image);
     void AddComboBox(int index, UINT id, UINT style, int width);   // (class 154) 0x004050e0
-    void AddLabel(int index, UINT id, UINT style, UINT stringId);  // (class 154) 0x00405320 (ORIGINAL BUG: its DC is not released)
+    void AddLabel(int index, UINT id, UINT style, UINT stringId);  // (class 154) 0x00405320
     void AddToHistory(CString& text, int index);      // (class 154) 0x00405510 the combo box's text first, at most 10 kept
     virtual void ShowText(BOOL show);                 // (class 154) vtable +0xec 0x004057e0 the labels and combo boxes moved
 

@@ -70,7 +70,7 @@ CPaneItem::CPaneItem()
 }
 
 // Copy constructor: copies the settings and gives the copy its own frame list.
-// ORIGINAL QUIRK: allocates a frame array even when there are no frames (new DWORD[0]).
+// FIXED (was ORIGINAL QUIRK): only allocate m_frames when m_frameCount > 0.
 // 0x00403ce0
 CPaneItem::CPaneItem(const CPaneItem& other)
 {
@@ -86,9 +86,14 @@ CPaneItem::CPaneItem(const CPaneItem& other)
     m_frame = other.m_frame;
     m_firstFrame = other.m_firstFrame;
     m_lastFrame = other.m_lastFrame;
-    m_frames = new DWORD[other.m_frameCount];
-    for (int k = 0; k < m_frameCount; ++k) {
-        m_frames[k] = other.m_frames[k];
+    if (m_frameCount > 0 && other.m_frames != NULL) {
+        m_frames = new DWORD[m_frameCount];
+        for (int k = 0; k < m_frameCount; ++k) {
+            m_frames[k] = other.m_frames[k];
+        }
+    } else {
+        m_frameCount = 0;
+        m_frames = NULL;
     }
 }
 
@@ -96,8 +101,7 @@ CPaneItem::CPaneItem(const CPaneItem& other)
 // 0x00403dc0
 CPaneItem::~CPaneItem()
 {
-    // RECONSTRUCTION NOTE: m_frames came from new[]; MSVC 5 compiles delete[] of a DWORD array to this bare call.
-    operator delete(m_frames); // MSVC 5: unguarded operator delete (POD)
+    delete[] m_frames;
 }
 
 // Saves or loads the item's layout, text and animation settings.
@@ -129,7 +133,12 @@ void CPaneItem::Serialize(CArchive& ar)
         ar >> m_frame;
         ar >> m_firstFrame;
         ar >> m_lastFrame;
-        // ORIGINAL BUG: loading reuses m_frames as it is: a stored item with more frames overruns it
+        // FIXED (was ORIGINAL BUG): reallocate m_frames to match the loaded m_frameCount instead of overrunning it.
+        if (m_frameCount < 0) {
+            m_frameCount = 0;
+        }
+        delete[] m_frames;
+        m_frames = (m_frameCount > 0) ? new DWORD[m_frameCount] : NULL;
         for (k = 0; k < m_frameCount; ++k) {
             ar >> m_frames[k];
         }
@@ -142,23 +151,28 @@ void CPaneItem::Serialize(CArchive& ar)
 // 0x004040b0
 int CPaneItem::Update(UINT tick, RECT* pane, int* x)
 {
+    if (x == NULL) {
+        return FALSE;
+    }
     int changed = Layout(x[0], x[1]);
-    if (m_frameCount > 0 && m_rate > 0) {
+    if (m_frameCount > 0 && m_rate > 0 && 10 / m_rate > 0) {
         if (tick % (UINT)(10 / m_rate) == 0 && m_animating) {
-            // LOGIC NOTE: the wrap only happens on an exact match, so a frame set past m_lastFrame (SetItemFrame) would keep
-            // counting upwards; the game never does that.
-            if (m_frame++ == m_lastFrame) {
+            if (m_frame >= m_lastFrame) {
                 m_frame = m_firstFrame;
+            } else {
+                m_frame++;
             }
             changed = TRUE;
         } else if (!changed) {
             x[0] += m_rect.right - m_rect.left;
             return changed;
         }
-        RECT rect = m_rect;
-        OffsetRect(&rect, pane->left, pane->top);
-        InflateRect(&rect, 0, 1);
-        InvalidateRect(g_statusBar->m_hWnd, &rect, FALSE);
+        if (pane != NULL && g_statusBar != NULL && g_statusBar->m_hWnd != NULL) {
+            RECT rect = m_rect;
+            OffsetRect(&rect, pane->left, pane->top);
+            InflateRect(&rect, 0, 1);
+            InvalidateRect(g_statusBar->m_hWnd, &rect, FALSE);
+        }
     }
     x[0] += m_rect.right - m_rect.left;
     return changed;
@@ -169,18 +183,24 @@ int CPaneItem::Update(UINT tick, RECT* pane, int* x)
 // 0x004041a0
 void CPaneItem::Draw(CDC* dc, int* position)
 {
+    if (dc == NULL || position == NULL) {
+        return;
+    }
     Layout(position[0], position[1]);
     RECT bitmapRect = GetBitmapRect();
-    if (m_frameCount != 0)
+    if (m_frameCount > 0 && m_frames != NULL && m_frame >= 0 && m_frame < m_frameCount)
     {
         OffsetRect(&bitmapRect, position[0], position[1]);
         const int x = bitmapRect.left;
         const int y = bitmapRect.top;
         CBetterBitmap bitmap;
         LPCSTR name = MAKEINTRESOURCE(LOWORD(m_frames[m_frame]));
-        bitmap.Attach(LoadBitmap(AfxFindResourceHandle(name, RT_BITMAP), name));
-        bitmap.Draw(dc->GetSafeHdc(), x, y, m_transparent);
-        bitmap.DeleteObject();
+        HBITMAP hBmp = LoadBitmap(AfxFindResourceHandle(name, RT_BITMAP), name);
+        if (hBmp != NULL) {
+            bitmap.Attach(hBmp);
+            bitmap.Draw(dc->GetSafeHdc(), x, y, m_transparent);
+            bitmap.DeleteObject();
+        }
     }
     if (_mbscmp((const unsigned char*)(LPCSTR)m_text, (const unsigned char*)"") != 0)
     {
@@ -199,7 +219,9 @@ void CPaneItem::Draw(CDC* dc, int* position)
 // 0x00404360
 void CPaneItem::GetRect(RECT* rect)
 {
-    *rect = m_rect;
+    if (rect != NULL) {
+        *rect = m_rect;
+    }
 }
 
 // Where the text goes, relative to the item: to the right of nothing, centred across `width` (the bitmap's width, or
@@ -208,58 +230,70 @@ void CPaneItem::GetRect(RECT* rect)
 RECT CPaneItem::GetTextRect(int width)
 {
     RECT rect = {0, 0, 0, 0};
-    if (m_text.GetLength() != 0)
+    if (m_text.GetLength() != 0 && g_statusBar != NULL && g_statusBar->m_hWnd != NULL)
     {
-        CDC* dc = CDC::FromHandle(::GetDC(g_statusBar->m_hWnd));
-        CFont* oldFont = dc->SelectObject(&g_statusBar->m_font);
-        int horz, vert, spacing;
-        g_statusBar->GetStatusBarCtrl().GetBorders(horz, vert, spacing);
-        RECT pane;
-        g_statusBar->GetItemRect(0, &pane);
-        SIZE size;
-        GetTextExtentPoint32(dc->m_hAttribDC, m_text, m_text.GetLength(), &size);
-        if (width == 0)
+        HDC hDC = ::GetDC(g_statusBar->m_hWnd);
+        if (hDC == NULL)
         {
-            width = size.cx;
+            return rect;
         }
-        // before the bar is shown its panes have no height yet: use the text's own height
-        if (pane.bottom - pane.top == 0)
+        CDC* dc = CDC::FromHandle(hDC);
+        if (dc != NULL)
         {
-            SetRect(&pane, 0, 0, 0, size.cy + vert);
+            CFont* oldFont = dc->SelectObject(&g_statusBar->m_font);
+            int horz = 0, vert = 0, spacing = 0;
+            g_statusBar->GetStatusBarCtrl().GetBorders(horz, vert, spacing);
+            RECT pane = {0, 0, 0, 0};
+            g_statusBar->GetItemRect(0, &pane);
+            SIZE size = {0, 0};
+            GetTextExtentPoint32(dc->m_hAttribDC, m_text, m_text.GetLength(), &size);
+            if (width == 0)
+            {
+                width = size.cx;
+            }
+            // before the bar is shown its panes have no height yet: use the text's own height
+            if (pane.bottom - pane.top == 0)
+            {
+                SetRect(&pane, 0, 0, 0, size.cy + vert);
+            }
+            const int left = width / 2 - size.cx / 2;
+            const int top = (pane.bottom - pane.top) / 2 - size.cy / 2 - vert / 2;
+            SetRect(&rect, left, top, size.cx + left, size.cy + top);
+            if (oldFont != NULL)
+            {
+                dc->SelectObject(oldFont);
+            }
         }
-        const int left = width / 2 - size.cx / 2;
-        const int top = (pane.bottom - pane.top) / 2 - size.cy / 2 - vert / 2;
-        SetRect(&rect, left, top, size.cx + left, size.cy + top);
-        dc->SelectObject(oldFont);
-        ::ReleaseDC(g_statusBar->m_hWnd, dc->m_hDC);
+        ::ReleaseDC(g_statusBar->m_hWnd, hDC);
     }
     return rect;
 }
 
 // Where the bitmap goes, relative to the item: the size of the first frame, centred vertically in the bar. Empty when
 // there are no frames.
-// ORIGINAL QUIRK: DPtoLP on a plain window DC changes nothing, and the bitmap height is asked for twice.
+// FIXED (was ORIGINAL QUIRK): removed no-op GetDC/DPtoLP/ReleaseDC and duplicate GetHeight() call.
 // 0x004044f0
 RECT CPaneItem::GetBitmapRect()
 {
     RECT rect = {0, 0, 0, 0};
-    if (m_frameCount > 0)
+    if (m_frameCount > 0 && m_frames != NULL && g_statusBar != NULL)
     {
-        CDC* dc = CDC::FromHandle(::GetDC(g_statusBar->m_hWnd));
         CBetterBitmap bitmap;
         LPCSTR name = MAKEINTRESOURCE(LOWORD(m_frames[0]));
-        bitmap.Attach(LoadBitmap(AfxFindResourceHandle(name, RT_BITMAP), name));
-        const int height = bitmap.GetHeight();
-        SetRect(&rect, 0, 0, bitmap.GetWidth(), height);
-        DPtoLP(dc->m_hAttribDC, (POINT*)&rect, 2);
-        int horz, vert, spacing;
-        g_statusBar->GetStatusBarCtrl().GetBorders(horz, vert, spacing);
-        RECT pane;
-        g_statusBar->GetItemRect(0, &pane);
-        const int top = (pane.bottom - pane.top) / 2 - vert / 2 - bitmap.GetHeight() / 2;
-        SetRect(&rect, 0, top, rect.right - rect.left, rect.bottom - rect.top + top);
-        bitmap.DeleteObject();
-        ::ReleaseDC(g_statusBar->m_hWnd, dc->m_hDC);
+        HBITMAP hBmp = LoadBitmap(AfxFindResourceHandle(name, RT_BITMAP), name);
+        if (hBmp != NULL)
+        {
+            bitmap.Attach(hBmp);
+            const int width = bitmap.GetWidth();
+            const int height = bitmap.GetHeight();
+            int horz = 0, vert = 0, spacing = 0;
+            g_statusBar->GetStatusBarCtrl().GetBorders(horz, vert, spacing);
+            RECT pane = {0, 0, 0, 0};
+            g_statusBar->GetItemRect(0, &pane);
+            const int top = (pane.bottom - pane.top) / 2 - vert / 2 - height / 2;
+            SetRect(&rect, 0, top, width, height + top);
+            bitmap.DeleteObject();
+        }
     }
     return rect;
 }

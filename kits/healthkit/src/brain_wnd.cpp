@@ -59,5 +59,6 @@ int CBrainWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 void CBrainWnd::OnPaint()
 {
     CPaintDC dc(this);
-    m_brain.Paint(&dc, 0, 0, 0, 0, -1, -1);
+    if (m_brain.IsValid())
+        m_brain.Paint(&dc, 0, 0, 0, 0, -1, -1);
 }

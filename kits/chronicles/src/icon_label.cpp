@@ -23,7 +23,10 @@ const AFX_MSGMAP CIconLabel::messageMap = {&CScoreBar::_GetBaseMessageMap, &CIco
 // 0x00407cf0
 CIconLabel::CIconLabel()
 {
+    m_iconAlign = 0;
     m_hIcon = NULL;
+    m_iconWidth = 0;
+    m_value4c = 0;
 }
 
 // Nothing to free.
@@ -49,7 +52,7 @@ void CIconLabel::OnPaint()
     CPaintDC dc(this);
     CString text;
     RECT rect;
-    CFont* oldFont;
+    CFont* oldFont = NULL;
 
     ::GetClientRect(m_hWnd, &rect);
 

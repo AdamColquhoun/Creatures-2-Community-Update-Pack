@@ -32,11 +32,15 @@ const AFX_MSGMAP CBitmapDialog::messageMap = {&CBitmapDialog_GetBaseMessageMap, 
 BOOL CBitmapDialog::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground == NULL) {
+    if (m_hBackground == NULL || pDC == NULL || m_tileWidth <= 0 || m_tileHeight <= 0) {
         return FALSE;
     }
-    HDC hdc = (pDC == NULL) ? (HDC)NULL : pDC->m_hDC;
-    memDC.Attach(::CreateCompatibleDC(hdc));
+    HDC hdc = pDC->m_hDC;
+    HDC hMemDC = ::CreateCompatibleDC(hdc);
+    if (hMemDC == NULL) {
+        return FALSE;
+    }
+    memDC.Attach(hMemDC);
     CGdiObject* pBitmap = CGdiObject::FromHandle(m_hBackground);
     HGDIOBJ hBitmap = (pBitmap == NULL) ? (HGDIOBJ)NULL : pBitmap->m_hObject;
     CGdiObject* pOld = CDC::SelectGdiObject(memDC.m_hDC, hBitmap);
@@ -69,6 +73,7 @@ BOOL CBitmapDialog::OnEraseBkgnd(CDC* pDC)
 // (Creatures2.exe passes the message to CDialog)
 HBRUSH CBitmapDialog::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 {
-    pDC->SetBkMode(TRANSPARENT);
+    if (pDC != NULL)
+        pDC->SetBkMode(TRANSPARENT);
     return (HBRUSH)m_hBrush;
 }

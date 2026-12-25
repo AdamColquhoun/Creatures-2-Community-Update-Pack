@@ -65,15 +65,24 @@ void RainCloud::Kill()
 }
 
 // Saves or loads the cloud's rain (the SimpleObject part saves nothing in NornVerter.exe).
-// ORIGINAL BUG: m_inset is not saved (nor the rain kind and height, which never change from their defaults).
-// In Creatures 2, after a load m_inset is 0 and is never worked out again, so a moved cloud places its rain a
-// tenth of its width too far left. NornVerter.exe never moves a cloud, so the bug has no effect here.
+// FIXED (was ORIGINAL BUG): recompute the unsaved derived m_inset on load from the cloud sprite's width without
+// changing the archive format.
 // 0x0040b700
 void RainCloud::Serialize(CArchive& ar)
 {
     SimpleObject::Serialize(ar);
-    if (ar.IsStoring())
+    if (ar.IsStoring()) {
         ar << m_effect;
-    else
+    } else {
         ar >> m_effect;
+        if (m_part != NULL && m_part->m_owner != NULL && m_part->m_owner->m_images != NULL &&
+            m_part->m_owner->m_size > 0) {
+            int frame = m_part->m_flag8;
+            if (frame < 0)
+                frame = 0;
+            else if (frame >= m_part->m_owner->m_size)
+                frame = m_part->m_owner->m_size - 1;
+            m_inset = m_part->m_owner->m_images[frame].m_dim10 / 10;
+        }
+    }
 }

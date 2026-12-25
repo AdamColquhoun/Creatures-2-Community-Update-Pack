@@ -2,6 +2,7 @@
 // src/sound_manager.h. Compiler-generated, not written as source: 0x004585f0 scalar deleting destructor (calls the
 // destructor, then operator delete when bit 0 of its flag is set).
 #include <windows.h>
+#include <string.h>
 #include "sound_manager.h"
 
 // RE_CLASS(SoundManager)
@@ -55,33 +56,40 @@ SoundSlot::SoundSlot()
 }
 
 // The first instance creates the DirectSound object and sets the primary buffer to 22 kHz 16-bit stereo.
-// ORIGINAL BUG: on a failed set-up it returns early, leaving m_disabled, m_playing and m_nextSerial uninitialised
-// (MFC's operator new does not clear memory). SetLevels, Stop, Pause and Resume test only m_disabled.
+// FIXED (was ORIGINAL BUG): initialize m_disabled (1), m_playing (0), and m_nextSerial (1) before setup, and clean up
+// partially created DirectSound objects and g_soundRefs on failure.
 // 0x00458420
 SoundManager::SoundManager()
 {
     // vtable stores, CObArray (+0x18, +0x338) and SoundSlot (x32 at +0x30,
     // stride 0x18) construction are compiler-generated member/base construction.
     m_defaultId = 0;            // +0x04
+    m_disabled = 1;             // +0x08
     m_budget = 0;               // +0x0c
     m_used = 0;                 // +0x10
     m_serial = 0;               // +0x14
+    m_playing = 0;              // +0x2c
+    m_nextSerial = 1;           // +0x330
     m_ready = 0;                // +0x334
     m_field34c = 0;             // +0x34c
     m_field350 = 0;             // +0x350
     m_baseAttenuation = 0;      // +0x354
     m_field358 = 0;             // +0x358 (BYTE store)
     if (++g_soundRefs == 1) {
-        // a failed set-up returns with m_ready still 0 (and g_soundRefs still counted)
         if (DirectSoundCreate(NULL, &g_ds, NULL) != 0) {
+            --g_soundRefs;
             return;
         }
-        CWnd* mainWnd = AfxGetApp()->m_pMainWnd;
+        CWinApp* app = AfxGetApp();
+        CWnd* mainWnd = (app != NULL) ? app->m_pMainWnd : NULL;
         HWND hwnd = NULL;
         if (mainWnd != NULL) {
             hwnd = mainWnd->m_hWnd;
         }
         if (g_ds->SetCooperativeLevel(hwnd, COOP_PRIORITY) != 0) {
+            g_ds->Release();
+            g_ds = NULL;
+            --g_soundRefs;
             return;
         }
         DsBufferDesc desc;
@@ -91,9 +99,13 @@ SoundManager::SoundManager()
         desc.dwReserved = 0;
         desc.lpwfxFormat = NULL;
         if (g_ds->CreateSoundBuffer(&desc, &g_dsPrimary, NULL) != 0) {
+            g_ds->Release();
+            g_ds = NULL;
+            --g_soundRefs;
             return;
         }
         DsWaveFormat format;
+        memset(&format, 0, sizeof(format));
         g_dsPrimary->GetFormat(&format, WAVE_FORMAT_SIZE, NULL);
         // 22 kHz 16-bit stereo
         format.nChannels = 2;
@@ -103,11 +115,17 @@ SoundManager::SoundManager()
         format.wBitsPerSample = 16;
         if (g_dsPrimary->SetFormat(&format) != 0) {
             g_dsPrimary->GetFormat(&format, WAVE_FORMAT_SIZE, NULL);
+            g_dsPrimary->Release();
+            g_dsPrimary = NULL;
+            g_ds->Release();
+            g_ds = NULL;
+            --g_soundRefs;
             return;
         }
+    } else if (g_ds == NULL) {
+        --g_soundRefs;
+        return;
     }
-    m_playing = 0;             // +0x2c
-    m_nextSerial = 1;          // +0x330
     for (int i = 0; i < SLOT_COUNT; ++i) {
         m_slots[i].m_serial = 0;
     }
@@ -124,8 +142,14 @@ SoundManager::~SoundManager()
         ReleaseAll();
         g_soundRefs = g_soundRefs - 1;
         if (g_soundRefs == 0) {
-            g_dsPrimary->Release();
-            g_ds->Release();
+            if (g_dsPrimary != NULL) {
+                g_dsPrimary->Release();
+                g_dsPrimary = NULL;
+            }
+            if (g_ds != NULL) {
+                g_ds->Release();
+                g_ds = NULL;
+            }
         }
     }
 }
@@ -134,130 +158,148 @@ SoundManager::~SoundManager()
 // 0x004586b0
 CachedSound* SoundManager::LoadSound(unsigned int id)
 {
-    if (m_ready == 0) {
+    if (m_ready == 0 || g_ds == NULL) {
         return NULL;
     }
 
     CFile file;
+    DsBuffer* buffer = NULL;
 
-    bool music = id >= MUSIC_ID_BASE;
-    if (!music) {
-        if (!file.Open(MakeFilePath(id, "wav", 1), OPEN_SHARE_DENY_READ, NULL)) {
-            return NULL;
-        }
-    } else {
-        if (!file.Open("Sounds\\Music.mng", CFile::modeRead, NULL)) {
-            return NULL;
-        }
-        // a track is a bare "fmt " chunk body onwards (no RIFF / WAVE / fmt tags)
-        DWORD offset, length;
-        file.Seek((id - MUSIC_ID_BASE) * 8 + MNG_INDEX_OFFSET, CFile::begin);
-        file.Read(&offset, sizeof offset);
-        file.Read(&length, sizeof length);
-        file.Seek(offset, CFile::begin);
-    }
-
-    char tag[5];
-    memcpy(tag, "xxxx", 5);
-    DsWaveFormat format;
-    DWORD riffSize;
-    char msg[80];
-
-    if (!music) {
-        file.Read(tag, 4);
-        if (strcmp(tag, "RIFF") != 0) {
-            return NULL;
-        }
-        file.Read(&riffSize, 4);
-        file.Read(tag, 4);
-        if (strcmp(tag, "WAVE") != 0) {
-            return NULL;
-        }
-        file.Read(tag, 4);
-        if (strcmp(tag, "fmt ") != 0) {
-            return NULL;
-        }
-    }
-
-    DWORD formatSize;
-    file.Read(&formatSize, 4);
-    file.Read(&format.wFormatTag, 2);
-    file.Read(&format.nChannels, 2);
-    file.Read(&format.nSamplesPerSec, 4);
-    file.Read(&format.nAvgBytesPerSec, 4);
-    file.Read(&format.nBlockAlign, 2);
-    file.Read(&format.wBitsPerSample, 2);
-    if (formatSize > 0x10) {  // the extra format bytes skipped
-        file.Seek(formatSize - 0x10, CFile::current);
-    }
-
-    file.Read(tag, 4);
-    if (strcmp(tag, "fact") == 0) {  // a 4-byte fact chunk skipped
-        file.Seek(8, CFile::current);
-        file.Read(tag, 4);
-    }
-    if (strcmp(tag, "data") != 0) {
-        return NULL;
-    }
-
-    DWORD dataSize;
-    file.Read(&dataSize, 4);
-
-    DsBufferDesc desc;
-    desc.dwSize = BUFFER_DESC_SIZE;
-    desc.dwFlags = SOUND_BUFFER_CAPS;
-    desc.dwBufferBytes = dataSize;
-    desc.dwReserved = 0;
-    desc.lpwfxFormat = &format;
-
-    DsBuffer* buffer;
-    long hr = g_ds->CreateSoundBuffer(&desc, &buffer, NULL);
-    if (hr != 0) {
-        const char* text;
-        if (hr == (long)0x80070057) {
-            text = "Invalid parameter";
-        } else if (hr == (long)0x80040110) {
-            text = "NO aggregation?";
-        } else if (hr == (long)0x8007000E) {
-            text = "Not enough memory";
-        } else if (hr == (long)0x8878000A) {
-            text = "Resources already in use?";
-        } else if (hr == (long)0x88780064) {
-            text = "Wave format not supported";
+    try {
+        bool music = id >= MUSIC_ID_BASE;
+        if (!music) {
+            if (!file.Open(MakeFilePath(id, "wav", 1), OPEN_SHARE_DENY_READ, NULL)) {
+                return NULL;
+            }
         } else {
+            if (!file.Open("Sounds\\Music.mng", CFile::modeRead, NULL)) {
+                return NULL;
+            }
+            // a track is a bare "fmt " chunk body onwards (no RIFF / WAVE / fmt tags)
+            DWORD offset = 0, length = 0;
+            file.Seek((LONG)((id - MUSIC_ID_BASE) * 8 + MNG_INDEX_OFFSET), CFile::begin);
+            if (file.Read(&offset, sizeof offset) != sizeof offset ||
+                file.Read(&length, sizeof length) != sizeof length) {
+                return NULL;
+            }
+            file.Seek((LONG)offset, CFile::begin);
+        }
+
+        char tag[5];
+        memcpy(tag, "xxxx", 5);
+        DsWaveFormat format;
+        memset(&format, 0, sizeof(format));
+        DWORD riffSize = 0;
+
+        if (!music) {
+            if (file.Read(tag, 4) != 4 || strcmp(tag, "RIFF") != 0) {
+                return NULL;
+            }
+            if (file.Read(&riffSize, 4) != 4) {
+                return NULL;
+            }
+            if (file.Read(tag, 4) != 4 || strcmp(tag, "WAVE") != 0) {
+                return NULL;
+            }
+            if (file.Read(tag, 4) != 4 || strcmp(tag, "fmt ") != 0) {
+                return NULL;
+            }
+        }
+
+        DWORD formatSize = 0;
+        if (file.Read(&formatSize, 4) != 4 || formatSize < 0x10) {
             return NULL;
         }
-        // ORIGINAL QUIRK: the error text is copied into a local and never used
-        strcpy(msg, text);  // (never shown)
-        return NULL;
-    }
+        if (file.Read(&format.wFormatTag, 2) != 2 ||
+            file.Read(&format.nChannels, 2) != 2 ||
+            file.Read(&format.nSamplesPerSec, 4) != 4 ||
+            file.Read(&format.nAvgBytesPerSec, 4) != 4 ||
+            file.Read(&format.nBlockAlign, 2) != 2 ||
+            file.Read(&format.wBitsPerSample, 2) != 2) {
+            return NULL;
+        }
+        if (formatSize > 0x10) {  // the extra format bytes skipped
+            file.Seek((LONG)(formatSize - 0x10), CFile::current);
+        }
 
-    void* part1;
-    DWORD bytes1;
-    void* part2;
-    DWORD bytes2;
-    hr = buffer->Lock(0, dataSize, &part1, &bytes1, &part2, &bytes2, 0);
-    if (hr == (long)0x88780096) {  // DSERR_BUFFERLOST
-        buffer->Restore();
+        if (file.Read(tag, 4) != 4) {
+            return NULL;
+        }
+        if (strcmp(tag, "fact") == 0) {  // a 4-byte fact chunk skipped
+            file.Seek(8, CFile::current);
+            if (file.Read(tag, 4) != 4) {
+                return NULL;
+            }
+        }
+        if (strcmp(tag, "data") != 0) {
+            return NULL;
+        }
+
+        DWORD dataSize = 0;
+        if (file.Read(&dataSize, 4) != 4 || dataSize == 0) {
+            return NULL;
+        }
+
+        DsBufferDesc desc;
+        desc.dwSize = BUFFER_DESC_SIZE;
+        desc.dwFlags = SOUND_BUFFER_CAPS;
+        desc.dwBufferBytes = dataSize;
+        desc.dwReserved = 0;
+        desc.lpwfxFormat = &format;
+
+        long hr = g_ds->CreateSoundBuffer(&desc, &buffer, NULL);
+        if (hr != 0 || buffer == NULL) {
+            // FIXED (was ORIGINAL QUIRK): removed unused local error message buffer copy.
+            return NULL;
+        }
+
+        void* part1 = NULL;
+        DWORD bytes1 = 0;
+        void* part2 = NULL;
+        DWORD bytes2 = 0;
         hr = buffer->Lock(0, dataSize, &part1, &bytes1, &part2, &bytes2, 0);
-    }
-    if (hr != 0) {  // ORIGINAL BUG: the new buffer is not released on this path (a leak)
+        if (hr == (long)0x88780096) {  // DSERR_BUFFERLOST
+            buffer->Restore();
+            hr = buffer->Lock(0, dataSize, &part1, &bytes1, &part2, &bytes2, 0);
+        }
+        // FIXED (was ORIGINAL BUG): release the created buffer if Lock fails so it does not leak.
+        if (hr != 0) {
+            buffer->Release();
+            return NULL;
+        }
+
+        if (part1 != NULL && bytes1 > 0) {
+            UINT read1 = file.Read(part1, bytes1);
+            if (read1 < bytes1) {
+                memset((BYTE*)part1 + read1, 0, bytes1 - read1);
+            }
+        }
+        if (part2 != NULL && bytes2 > 0) {
+            UINT read2 = file.Read(part2, bytes2);
+            if (read2 < bytes2) {
+                memset((BYTE*)part2 + read2, 0, bytes2 - read2);
+            }
+        }
+        buffer->Unlock(part1, bytes1, part2, bytes2);
+
+        CachedSound* item = new CachedSound;
+        if (item == NULL) {
+            buffer->Release();
+            return NULL;
+        }
+        item->m_value04 = id;
+        item->m_value08 = m_serial++;
+        item->m_value0c = dataSize;
+        item->m_value10 = 0;
+        item->m_data = (BYTE*)buffer;
+        return item;
+    } catch (CFileException* e) {
+        e->Delete();
+        if (buffer != NULL) {
+            buffer->Release();
+        }
         return NULL;
     }
-
-    file.Read(part1, bytes1);
-    if (part2 != NULL) {
-        file.Read(part2, bytes2);
-    }
-    buffer->Unlock(part1, bytes1, part2, bytes2);
-
-    CachedSound* item = new CachedSound;
-    item->m_value04 = id;
-    item->m_value08 = m_serial++;
-    item->m_value0c = dataSize;
-    item->m_value10 = 0;
-    item->m_data = (BYTE*)buffer;
-    return item;
 }
 
 // Clears the queue and stops every playing slot.
@@ -295,16 +337,24 @@ void SoundManager::ClearQueue()
 // 0x00458f10
 void SoundManager::StopSlot(int index)
 {
-    if (m_playing != 0 && m_ready != 0) {
+    if (m_playing != 0 && m_ready != 0 && 0 <= index && index < SLOT_COUNT) {
         SoundSlot* slot = &m_slots[index];
         if (slot->m_serial != 0) {
             slot->m_serial = 0;
-            slot->m_buffer->Stop();
-            if (slot->m_cache != NULL) {
-                slot->m_buffer->Release();
-                slot->m_cache->m_value10 = slot->m_cache->m_value10 - 1;
+            if (slot->m_buffer != NULL) {
+                slot->m_buffer->Stop();
+                if (slot->m_cache != NULL) {
+                    slot->m_buffer->Release();
+                    if (slot->m_cache->m_value10 > 0) {
+                        slot->m_cache->m_value10 = slot->m_cache->m_value10 - 1;
+                    }
+                }
             }
-            m_playing = m_playing - 1;
+            slot->m_buffer = NULL;
+            slot->m_cache = NULL;
+            if (m_playing > 0) {
+                m_playing = m_playing - 1;
+            }
         }
     }
 }
@@ -344,17 +394,11 @@ int SoundManager::ReleaseAll()
 {
     if (m_ready != 0) {
         StopAll();
-        if (0 < m_budget) {
-            int i = 0;
-            if (0 < m_cache.m_nSize) {
-                do {
-                    ReleaseCached((CachedSound*)m_cache.m_pData[i]);
-                    i = i + 1;
-                } while (i < m_cache.m_nSize);
+        if (0 < m_cache.m_nSize) {
+            for (int i = 0; i < m_cache.m_nSize; i++) {
+                ReleaseCached((CachedSound*)m_cache.m_pData[i]);
             }
             m_cache.SetSize(0, -1);
-            m_used = 0;
-            return 0;
         }
     }
     m_used = 0;
@@ -367,14 +411,14 @@ CachedSound* SoundManager::FindOrLoad(unsigned int id)
 {
     for (int i = 0; i < m_cache.m_nSize; i++) {
         CachedSound* item = (CachedSound*)m_cache.m_pData[i];
-        if ((unsigned int)item->m_value04 == id) {
+        if (item != NULL && (unsigned int)item->m_value04 == id) {
             item->m_value08 = m_serial;
             m_serial = m_serial + 1;
             return item;
         }
     }
     unsigned long size = GetSoundSize(id);
-    if (MakeRoom((int)size) != 0) {
+    if (size == 0 || size > 0x7fffffffUL || MakeRoom((int)size) != 0) {
         return NULL;
     }
     CachedSound* item = LoadSound(id);
@@ -410,6 +454,9 @@ int SoundManager::PlayOrQueue(unsigned int id, int mode, int arg3, int arg4)
         int result = Preload(useId);
         if (result == 0) {
             SoundQueueItem* item = new SoundQueueItem;
+            if (item == NULL) {
+                return 3;
+            }
             item->m_arg3 = arg3;
             item->m_id = useId;
             item->m_mode = mode;
@@ -438,7 +485,9 @@ int SoundManager::Play(int id, int* outHandle, int attenuation, int pan, int fla
         CachedSound* item = FindOrLoad(useId);
         if (item != NULL) {
             int slot = StartSlot(item, attenuation, pan, flag);
-            *outHandle = slot;
+            if (outHandle != NULL) {
+                *outHandle = slot;
+            }
             if (slot != -1) {
                 m_slots[slot].m_field08 = 1;
                 return 0;
@@ -450,15 +499,15 @@ int SoundManager::Play(int id, int* outHandle, int attenuation, int pan, int fla
 }
 
 // Sets a sound's attenuation and pan.
-// ORIGINAL BUG: it checks only that the handle is in range, not that the slot is in use, so a stale handle (e.g.
-// after StopAll) calls through a released duplicate buffer or a NULL one.
+// FIXED (was ORIGINAL BUG): check that the slot is in use (m_serial != 0) and has a valid m_buffer before calling
+// SetVolume/SetPan, and also check m_ready != 0.
 // 0x00459540
 int SoundManager::SetLevels(int handle, int attenuation, int pan)
 {
-    if (m_disabled != 0) {
+    if (m_disabled != 0 || m_ready == 0) {
         return 6;
     }
-    if (0 <= handle && handle < SLOT_COUNT) {
+    if (0 <= handle && handle < SLOT_COUNT && m_slots[handle].m_serial != 0 && m_slots[handle].m_buffer != NULL) {
         m_slots[handle].m_value = attenuation;
         int volume = attenuation + m_baseAttenuation;
         if (volume < QUIETEST) {
@@ -475,10 +524,11 @@ int SoundManager::SetLevels(int handle, int attenuation, int pan)
 // 0x004595b0
 int SoundManager::IsFinished(int handle)
 {
-    if (m_disabled == 0 && 0 <= handle && handle < 32 && m_slots[handle].m_serial != 0) {
-        // RECONSTRUCTION NOTE: the status DWORD reuses the handle argument's stack slot (GetStatus writes through &handle).
-        m_slots[handle].m_buffer->GetStatus((DWORD*)&handle);
-        if ((handle & 1) != 0) {
+    if (m_disabled == 0 && m_ready != 0 && 0 <= handle && handle < SLOT_COUNT &&
+        m_slots[handle].m_serial != 0 && m_slots[handle].m_buffer != NULL) {
+        DWORD status = 0;
+        m_slots[handle].m_buffer->GetStatus(&status);
+        if ((status & 1) != 0) {
             return 0;
         }
     }
@@ -490,12 +540,15 @@ int SoundManager::IsFinished(int handle)
 // 0x00459600
 int SoundManager::Stop(int handle, int fade)
 {
-    if (m_disabled != 0) {
+    if (m_disabled != 0 || m_ready == 0) {
         return 6;
     }
-    if (0 <= handle && handle < 32) {
+    if (0 <= handle && handle < SLOT_COUNT) {
         SoundSlot* slot = &m_slots[handle];
         slot->m_field08 = 0;
+        if (slot->m_serial == 0) {
+            return 0;
+        }
         if (fade != 0) {
             slot->m_field0c = (-5000 - slot->m_value) / 15;
             if (slot->m_field0c < 0) {
@@ -512,14 +565,15 @@ int SoundManager::Stop(int handle, int fade)
 // 0x004590d0
 int SoundManager::EvictEntry(int index)
 {
-    // Guard polarity confirmed: fall-through block 0x4590dd is "return 3",
-    // reached when m_nSize < index (compiler emits jge to the body at 0x4590e7).
-    if (m_cache.m_nSize < index) {  // ORIGINAL BUG: off by one; index == m_nSize passes and reads past the array (MakeRoom only passes valid indices)
+    // FIXED (was ORIGINAL BUG): reject index < 0 or index >= m_cache.m_nSize (was m_nSize < index, off by one).
+    if (index < 0 || index >= m_cache.m_nSize) {
         return 3;
     }
     CachedSound* item = (CachedSound*)m_cache.m_pData[index];
-    m_used = m_used - item->m_value0c;
-    ReleaseCached(item);
+    if (item != NULL) {
+        m_used = m_used - item->m_value0c;
+        ReleaseCached(item);
+    }
     m_cache.RemoveAt(index, 1);
     return 0;
 }
@@ -528,7 +582,7 @@ int SoundManager::EvictEntry(int index)
 // 0x00459120
 int SoundManager::MakeRoom(int size)
 {
-    if (m_budget < size) {
+    if (size < 0 || m_budget < size) {
         return 2;
     }
     bool failed = false;
@@ -545,8 +599,8 @@ int SoundManager::MakeRoom(int size)
                 int i = 0;
                 do {
                     CachedSound* item = (CachedSound*)m_cache.m_pData[i];
-                    if (item->m_value08 < oldest) {
-                        DWORD status;
+                    if (item != NULL && item->m_data != NULL && item->m_value08 < oldest) {
+                        DWORD status = 0;
                         ((DsBuffer*)item->m_data)->GetStatus(&status);
                         if ((status & 1) == 0 && item->m_value10 == 0) {
                             oldest = item->m_value08;
@@ -566,66 +620,87 @@ int SoundManager::MakeRoom(int size)
             return 2;
         }
     }
-    g_ds->Compact();
+    if (g_ds != NULL) {
+        g_ds->Compact();
+    }
     return 0;
 }
 
 // Starts a cached sound in the first free slot (on a duplicate buffer if the cached one is already playing) and
 // returns the slot index, or -1 when not ready or all 32 slots are busy.
-// ORIGINAL BUG: if the duplicate cannot be made or Play fails, the slot index is still returned as success, the
-// slot stays free, and the entry's duplicate count (m_value10) is never taken back down, so the entry can never be
-// evicted. A failed Play on a duplicate also leaks that buffer.
+// FIXED (was ORIGINAL BUG): on DuplicateSoundBuffer or Play failure, release any duplicated buffer, do not leave
+// m_value10 incremented, clear the slot, and return -1.
 // 0x00458bf0
 int SoundManager::StartSlot(CachedSound* item, int attenuation, int pan, int loop)
 {
+    if (item == NULL || item->m_data == NULL || g_ds == NULL) {
+        return -1;
+    }
     DsBuffer* buffer = (DsBuffer*)item->m_data;
     DWORD flags = 0;
-    DWORD status;
+    DWORD status = 0;
 
     if (m_ready == 0 || m_playing >= SLOT_COUNT) {
         return -1;
     }
 
     int i = 0;
-    while (m_slots[i].m_serial != 0 && i < SLOT_COUNT) {  // ORIGINAL QUIRK: the slot is read before the bound check, as in the binary; harmless, as m_playing < 32 guarantees a free slot
+    // FIXED (was ORIGINAL QUIRK): check index bound before reading m_slots[i].
+    while (i < SLOT_COUNT && m_slots[i].m_serial != 0) {
         i++;
+    }
+    if (i >= SLOT_COUNT) {
+        return -1;
     }
 
     SoundSlot* slot = &m_slots[i];
     slot->m_value = attenuation;
 
-    bool ready = true;
+    bool isDuplicate = false;
     buffer->GetStatus(&status);
     if (status & STATUS_PLAYING) {
         // the cached buffer is busy: a duplicate plays, counted on the cached sound
         long hr = g_ds->DuplicateSoundBuffer(buffer, &slot->m_buffer);
+        if (hr != 0 || slot->m_buffer == NULL) {
+            slot->m_buffer = NULL;
+            slot->m_cache = NULL;
+            return -1;
+        }
         slot->m_cache = item;
         item->m_value10++;
-        ready = hr == 0;
+        isDuplicate = true;
     } else {
         slot->m_buffer = buffer;
         slot->m_cache = NULL;
     }
 
-    if (ready) {
-        if (loop) {
-            flags = PLAY_LOOPING;
+    if (loop) {
+        flags = PLAY_LOOPING;
+    }
+    DsBuffer* b = slot->m_buffer;
+    int volume = attenuation + m_baseAttenuation;
+    if (volume < QUIETEST) {
+        volume = QUIETEST;
+    }
+    b->SetVolume(volume);
+    b->SetPan(pan);
+    if (b->Play(0, 0, flags) != 0) {
+        if (isDuplicate) {
+            b->Release();
+            item->m_value10--;
         }
-        DsBuffer* b = slot->m_buffer;
-        int volume = attenuation + m_baseAttenuation;
-        if (volume < QUIETEST) {
-            volume = QUIETEST;
-        }
-        b->SetVolume(volume);
-        b->SetPan(pan);
-        if (b->Play(0, 0, flags) == 0) {
-            slot->m_serial = ++m_nextSerial;
-            m_playing++;
-        }
+        slot->m_buffer = NULL;
+        slot->m_cache = NULL;
+        return -1;
     }
 
-    m_slots[i].m_field08 = 0;
-    m_slots[i].m_field0c = 0;
+    if (++m_nextSerial == 0) {
+        m_nextSerial = 1;
+    }
+    slot->m_serial = m_nextSerial;
+    m_playing++;
+    slot->m_field08 = 0;
+    slot->m_field0c = 0;
     return i;
 }
 
@@ -633,21 +708,28 @@ int SoundManager::StartSlot(CachedSound* item, int attenuation, int pan, int loo
 // 0x00459210
 unsigned long __stdcall GetSoundSize(unsigned int id)
 {
-    DWORD size;  // a 4-byte length (unsigned long is wider on a 64-bit host)
+    DWORD size = 0;  // a 4-byte length (unsigned long is wider on a 64-bit host)
 
-    if (id < MUSIC_ID_BASE) {
-        CFile file;
-        if (!file.Open(MakeFilePath(id, "wav", 1), OPEN_SHARE_DENY_READ, NULL)) {
-            return 0;
+    try {
+        if (id < MUSIC_ID_BASE) {
+            CFile file;
+            if (!file.Open(MakeFilePath(id, "wav", 1), OPEN_SHARE_DENY_READ, NULL)) {
+                return 0;
+            }
+            size = file.GetLength();
+        } else {
+            CFile file;
+            if (!file.Open("Sounds\\Music.mng", CFile::modeRead, NULL)) {
+                return 0;
+            }
+            file.Seek((LONG)((id - MUSIC_ID_BASE) * 8 + MNG_INDEX_OFFSET + 4), CFile::begin);  // the track's length
+            if (file.Read(&size, sizeof size) != sizeof size) {
+                return 0;
+            }
         }
-        size = file.GetLength();
-    } else {
-        CFile file;
-        if (!file.Open("Sounds\\Music.mng", CFile::modeRead, NULL)) {
-            return 0;
-        }
-        file.Seek((id - MUSIC_ID_BASE) * 8 + MNG_INDEX_OFFSET + 4, CFile::begin);  // the track's length
-        file.Read(&size, sizeof size);
+    } catch (CFileException* e) {
+        e->Delete();
+        return 0;
     }
     return size;
 }
@@ -657,6 +739,11 @@ unsigned long __stdcall GetSoundSize(unsigned int id)
 void SoundManager::SetBudget(int kilobytes)
 {
     ReleaseAll();
+    if (kilobytes < 0) {
+        kilobytes = 0;
+    } else if (kilobytes > (0x7fffffff >> 10)) {
+        kilobytes = (0x7fffffff >> 10);
+    }
     m_budget = kilobytes << 10;
     m_used = 0;
     m_serial = 0;
@@ -714,6 +801,10 @@ void SoundManager::RunQueue()
 {
     for (int i = m_queue.m_nSize - 1; i >= 0; i--) {
         SoundQueueItem* item = (SoundQueueItem*)m_queue.m_pData[i];
+        if (item == NULL) {
+            m_queue.RemoveAt(i, 1);
+            continue;
+        }
         if (item->m_mode <= 0) {
             PlayOrQueue(item->m_id, 0, item->m_arg3, item->m_arg4);
             delete item;
@@ -754,7 +845,11 @@ void SoundManager::Update()
         if (slot->m_serial == 0) {
             continue;
         }
-        DWORD status;
+        if (slot->m_buffer == NULL) {
+            StopSlot(i);
+            continue;
+        }
+        DWORD status = 0;
         slot->m_buffer->GetStatus(&status);
         if ((status & 1) == 0) {
             if (slot->m_field08 == 0) {

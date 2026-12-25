@@ -219,16 +219,24 @@ float* MusicExpression::ParseOperand(MusicTokenizer* tokenizer, MusicManager* ma
             p++;
         }
         tokenizer->Next();
-        MusicLayer* found = track->FindItem((const unsigned char*)layerName.m_pchData);  // ORIGINAL BUG: track is NULL in manager-level blocks, so "Layer_Var" there dereferences NULL and crashes
+        // FIXED (was ORIGINAL BUG): check track != NULL before calling FindItem so "Layer_Var" in manager-level blocks fails cleanly instead of crashing.
+        if (track == NULL) {
+            return NULL;
+        }
+        MusicLayer* found = track->FindItem((const unsigned char*)layerName.m_pchData);
         if (found == NULL) {
             return NULL;
         }
         return (float*)found->GetVariable((const unsigned char*)variableName.m_pchData, 0);
     }
-    if (tokenizer->m_type != kTokenName) {  // ORIGINAL QUIRK: any non-name token, not only a number, is accepted here as the constant m_value (0.0 for punctuation), so e.g. "x = )" parses as x = 0
+    // FIXED (was ORIGINAL QUIRK): only accept kTokenNumber as a numeric constant; reject punctuation/EOF/errors.
+    if (tokenizer->m_type == kTokenNumber) {
         float value = tokenizer->m_value;
         tokenizer->Next();
         return NewExpressionConstant(value);
+    }
+    if (tokenizer->m_type != kTokenName) {
+        return NULL;
     }
     CString name(tokenizer->m_token.m_pchData);
     tokenizer->Next();
@@ -243,6 +251,9 @@ float* MusicExpression::ParseOperand(MusicTokenizer* tokenizer, MusicManager* ma
         if (variable != NULL) {
             return variable;
         }
+    }
+    if (manager == NULL) {
+        return NULL;
     }
     return (float*)manager->GetVariable((const unsigned char*)name.m_pchData, 0);
 }

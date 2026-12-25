@@ -15,7 +15,7 @@ public:
     BYTE m_amounts[16];      // +0x20
     DWORD m_value30;         // +0x30 not set by the constructor or Serialize
 
-    CMixture() : m_count(0) {}   // inlined into CreateObject
+    CMixture() : m_count(0), m_value30(0) {}   // inlined into CreateObject
     virtual ~CMixture();         // 0x00405e90
     virtual void Serialize(CArchive& ar);  // 0x00405f20 (vtable +0x08)
 

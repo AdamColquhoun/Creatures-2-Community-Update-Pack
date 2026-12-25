@@ -44,12 +44,21 @@ CRuntimeClass* CCreatureRegister::GetRuntimeClass() const
 // 0x00403bf0
 CCreatureRegister::CCreatureRegister()
 {
+    m_value04 = 0;
+    m_motherMoniker = 0;
+    m_fatherMoniker = 0;
     m_birthTime = CTime::GetCurrentTime();
     m_birthText = m_birthTime.Format("%H:%M %b %d %Y");
     m_state = 0;
+    m_sex = 0;
     m_value3c = 0;
     m_value44 = -1;
+    m_time48.m_time = 0;
+    m_time50.m_time = 0;
     m_value54 = 0;
+    m_genus = 0;
+    m_lifeStage = 0;
+    memset(m_bytes, 0, sizeof(m_bytes));
 }
 
 // Members clean themselves up.

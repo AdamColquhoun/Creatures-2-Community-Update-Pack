@@ -94,10 +94,14 @@ BOOL CSplashWnd::Create(CWnd* pParentWnd)
         return FALSE;
 
     BITMAP bm;
-    m_bitmap.GetBitmap(&bm);
+    if (!m_bitmap.GetBitmap(&bm))
+        return FALSE;
 
-    return CreateEx(0, AfxRegisterWndClass(0, AfxGetApp()->LoadStandardCursor(IDC_ARROW)), NULL, WS_POPUP | WS_VISIBLE, 0, 0,
-                    bm.bmWidth, bm.bmHeight, pParentWnd->GetSafeHwnd(), NULL);
+    CWinApp* app = AfxGetApp();
+    HCURSOR cursor = (app != NULL) ? app->LoadStandardCursor(IDC_ARROW) : NULL;
+    HWND parentHwnd = (pParentWnd != NULL) ? pParentWnd->GetSafeHwnd() : NULL;
+    return CreateEx(0, AfxRegisterWndClass(0, cursor), NULL, WS_POPUP | WS_VISIBLE, 0, 0,
+                    bm.bmWidth, bm.bmHeight, parentHwnd, NULL);
 }
 
 // Closes the splash window and repaints the main window beneath it.
@@ -105,7 +109,9 @@ BOOL CSplashWnd::Create(CWnd* pParentWnd)
 void CSplashWnd::HideSplashScreen()
 {
     DestroyWindow();
-    AfxGetMainWnd()->UpdateWindow();
+    CWnd* mainWnd = AfxGetMainWnd();
+    if (mainWnd != NULL)
+        mainWnd->UpdateWindow();
 }
 
 // MFC's last call for the window.
@@ -139,11 +145,13 @@ void CSplashWnd::OnPaint()
         return;
 
     BITMAP bm;
-    m_bitmap.GetBitmap(&bm);
+    if (!m_bitmap.GetBitmap(&bm))
+        return;
 
     CBitmap* pOldBitmap = dcImage.SelectObject(&m_bitmap);
     dc.BitBlt(0, 0, bm.bmWidth, bm.bmHeight, &dcImage, 0, 0, SRCCOPY);
-    dcImage.SelectObject(pOldBitmap);
+    if (pOldBitmap != NULL)
+        dcImage.SelectObject(pOldBitmap);
 }
 
 // The delay is over: hide the window.

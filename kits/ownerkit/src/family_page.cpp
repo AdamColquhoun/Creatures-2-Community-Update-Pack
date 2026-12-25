@@ -177,6 +177,11 @@ BOOL CFamilyPage::IsCreatureItem(DWORD itemData)
 // shows the closed folder.
 void CFamilyPage::OnItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
 {
+    if (pNMHDR == NULL) {
+        if (pResult != NULL)
+            *pResult = 0;
+        return;
+    }
     NMTREEVIEW* notify = (NMTREEVIEW*)pNMHDR;
     HTREEITEM item = notify->itemNew.hItem;
     DWORD data = m_tree.GetItemData(item);
@@ -203,7 +208,8 @@ void CFamilyPage::OnItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
     } else {
         m_tree.SetItem(item, TVIF_IMAGE | TVIF_SELECTEDIMAGE, NULL, kClosedGroupImage, kClosedGroupImage, 0, 0, 0);
     }
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // TVN_ITEMEXPANDED: throws away a collapsed item's subtree so it is rebuilt fresh next time.
@@ -211,25 +217,32 @@ void CFamilyPage::OnItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
 // expanded); the "Parents" group keeps them.
 void CFamilyPage::OnItemExpanded(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    NMTREEVIEW* notify = (NMTREEVIEW*)pNMHDR;
-    HTREEITEM item = notify->itemNew.hItem;
-    if (notify->action == TVE_COLLAPSE && m_tree.GetItemData(item) != kParentsItem) {
-        HTREEITEM child;
-        while ((child = m_tree.GetChildItem(item)) != NULL)
-            m_tree.DeleteItem(child);
+    if (pNMHDR != NULL) {
+        NMTREEVIEW* notify = (NMTREEVIEW*)pNMHDR;
+        HTREEITEM item = notify->itemNew.hItem;
+        if (notify->action == TVE_COLLAPSE && m_tree.GetItemData(item) != kParentsItem) {
+            HTREEITEM child;
+            while ((child = m_tree.GetChildItem(item)) != NULL)
+                m_tree.DeleteItem(child);
+        }
     }
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // Adds a creature item given its moniker as text (packs the four characters into a number).
 // 0x00406680: the moniker's four characters, the first in the lowest byte (as CGameLog::MonikerString writes them)
 void CFamilyPage::InsertCreature(LPCSTR moniker, HTREEITEM parent)
 {
-    // ORIGINAL QUIRK: the characters are sign-extended chars, so one above 0x7f sets every higher byte
-    DWORD packed = (DWORD)moniker[3];
-    packed = packed << 8 | (DWORD)moniker[2];
-    packed = packed << 8 | (DWORD)moniker[1];
-    packed = packed << 8 | (DWORD)moniker[0];
+    // FIXED (was ORIGINAL QUIRK): cast moniker characters to BYTE to avoid sign-extension, and guard against short/NULL strings.
+    if (moniker == NULL || strlen(moniker) < 4) {
+        InsertCreature((DWORD)0, parent);
+        return;
+    }
+    DWORD packed = (DWORD)(BYTE)moniker[3];
+    packed = (packed << 8) | (DWORD)(BYTE)moniker[2];
+    packed = (packed << 8) | (DWORD)(BYTE)moniker[1];
+    packed = (packed << 8) | (DWORD)(BYTE)moniker[0];
     InsertCreature(packed, parent);
 }
 
@@ -287,9 +300,8 @@ void CFamilyPage::InsertCreature(DWORD moniker, HTREEITEM parent)
 // otherwise InsertCreature (which shows "<Unregistered>" for an unknown parent). Any MFC exception is reported.
 void CFamilyPage::InsertGroups(HTREEITEM item)
 {
-    CString unusedText1, unusedText2;  // ORIGINAL QUIRK: two strings constructed and never used
+    // FIXED (was ORIGINAL QUIRK): removed unused local CStrings and CCreatureRegisters.
     CCreatureRegister creature;
-    CCreatureRegister unusedRegister1, unusedRegister2;  // ORIGINAL QUIRK: two registers constructed and never used
     CString text;
     TVINSERTSTRUCT insert;
     try {
@@ -361,6 +373,7 @@ int CFamilyPage::InsertChildren(DWORD parent, HTREEITEM group)
         m_log.Clear();  // skipped when an exception leaves the loop early; harmless, the next Scan starts afresh
     }
     catch (CException* e) {
+        m_log.Clear();
         e->ReportError();
         e->Delete();
     }

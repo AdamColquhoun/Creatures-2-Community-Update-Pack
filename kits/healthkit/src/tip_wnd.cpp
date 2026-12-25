@@ -49,6 +49,9 @@ CTipWnd::CTipWnd()
 {
     m_timerId = 0;
     m_delay = kDefaultDelay;
+    m_x = 0;
+    m_y = 0;
+    m_sticky = FALSE;
 }
 
 // Nothing to do here.
@@ -89,8 +92,11 @@ void CTipWnd::Show(LPCSTR text, int x, int y, BOOL sticky)
 // 0x0040a370
 void CTipWnd::Hide()
 {
-    if (m_timerId != 0)
-        ::KillTimer(m_hWnd, m_timerId);  // ORIGINAL QUIRK: m_timerId is not cleared, a later Hide kills the dead timer again
+    if (m_timerId != 0) {
+        ::KillTimer(m_hWnd, m_timerId);
+        // FIXED (was ORIGINAL QUIRK): clear m_timerId so a subsequent Hide does not kill the dead timer again
+        m_timerId = 0;
+    }
     ShowWindow(SW_HIDE);
 }
 
@@ -101,8 +107,11 @@ void CTipWnd::OnPaint()
     CPaintDC dc(this);
     CWnd* parent = GetParent();
     CFont* oldFont = NULL;
-    if (parent != NULL)
-        oldFont = dc.SelectObject(parent->GetFont());
+    if (parent != NULL) {
+        CFont* font = parent->GetFont();
+        if (font != NULL)
+            oldFont = dc.SelectObject(font);
+    }
     CRect rect;
     GetClientRect(&rect);
     dc.FillSolidRect(&rect, ::GetSysColor(COLOR_INFOBK));
@@ -127,9 +136,10 @@ void CTipWnd::OnTimer(UINT nIDEvent)
             int y = m_y;
             CDC* pDC = GetDC();
             if (pDC != NULL) {
-                CFont* oldFont = pDC->SelectObject(parent->GetFont());
-                // ORIGINAL QUIRK: the rectangle is not initialised: DT_CALCRECT sets its size from its own corner, only the size is used
-                CRect rect;
+                CFont* font = parent->GetFont();
+                CFont* oldFont = font != NULL ? pDC->SelectObject(font) : NULL;
+                // FIXED (was ORIGINAL QUIRK): initialise rect before DT_CALCRECT
+                CRect rect(0, 0, 0, 0);
                 pDC->DrawText(m_text, &rect, kMeasureFormat);
                 if (oldFont != NULL)
                     pDC->SelectObject(oldFont);

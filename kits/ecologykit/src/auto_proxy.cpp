@@ -86,6 +86,7 @@ CRuntimeClass* CEcologyKitAutoProxy::GetRuntimeClass() const
 // Turns on automation and keeps the application alive while the game holds the object.
 // 0x00405a80
 CEcologyKitAutoProxy::CEcologyKitAutoProxy()
+    : m_unused(0)
 {
     EnableAutomation();
     AfxOleLockApp();
@@ -151,9 +152,20 @@ const AFX_INTERFACEMAP* CEcologyKitAutoProxy::GetInterfaceMap() const
 // 0x00405c10
 BOOL CEcologyKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
-    // ORIGINAL QUIRK: the VARIANT's type is not checked and the reply is never filled in.
-    long value = message->lVal;
-    ((CEcologyKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    if (message == NULL)
+        return FALSE;
+    long value;
+    if (message->vt == VT_I4) {
+        value = message->lVal;
+    } else if (message->vt == (VT_I4 | VT_BYREF) && message->plVal != NULL) {
+        value = *message->plVal;
+    } else {
+        return FALSE;
+    }
+    CEcologyKitApp* app = (CEcologyKitApp*)AfxGetApp();
+    if (app == NULL || app->m_pSheet == NULL)
+        return FALSE;
+    app->m_pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }
 

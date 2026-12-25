@@ -49,8 +49,8 @@ const AFX_MSGMAP* CSFCFileDialog::GetMessageMap() const
 }
 
 // Relabels the read-only check box "Filter Swear Words:" and ticks it.
-// ORIGINAL QUIRK: in NornVerter the box means nothing: the converter never reads it. If the box were missing
-// altogether, pCheck would be NULL and the calls below would crash; the standard dialog always has it.
+// FIXED (was ORIGINAL QUIRK): check parent and pCheck for NULL before calling SetWindowText/SetCheck, and call
+// e->Delete() on CMemoryException*. (The check box itself remains unused in NornVerter.)
 // 0x0040e720
 // the label is NornVerter.exe's string IDS_FILTER_SWEAR_WORDS (Creatures2.exe loads it from 0xee)
 BOOL CSFCFileDialog::OnInitDialog()
@@ -59,15 +59,24 @@ BOOL CSFCFileDialog::OnInitDialog()
 
     // The read-only check box: in the dialog itself, or (Explorer style) in its parent
     CWnd* pCheck = GetDlgItem(IDC_READ_ONLY);
-    if (pCheck == NULL)
-        pCheck = CWnd::FromHandle(::GetParent(m_hWnd))->GetDlgItem(IDC_READ_ONLY);
-    CString strLabel;
-    try {
-        strLabel.LoadString(IDS_FILTER_SWEAR_WORDS);
-    } catch (CMemoryException* e) {
-        e->ReportError();
+    if (pCheck == NULL) {
+        HWND hParent = ::GetParent(m_hWnd);
+        if (hParent != NULL) {
+            CWnd* pParent = CWnd::FromHandle(hParent);
+            if (pParent != NULL)
+                pCheck = pParent->GetDlgItem(IDC_READ_ONLY);
+        }
     }
-    pCheck->SetWindowText(strLabel);
-    ((CButton*)pCheck)->SetCheck(1);
+    if (pCheck != NULL) {
+        CString strLabel;
+        try {
+            strLabel.LoadString(IDS_FILTER_SWEAR_WORDS);
+        } catch (CMemoryException* e) {
+            e->ReportError();
+            e->Delete();
+        }
+        pCheck->SetWindowText(strLabel);
+        ((CButton*)pCheck)->SetCheck(1);
+    }
     return TRUE;
 }

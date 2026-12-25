@@ -120,10 +120,7 @@ void CHatcheryApp::WinHelp(DWORD dwData, UINT nCmd)
         CString keyName;
         CString helpFile;
         CString dir;
-        // ORIGINAL QUIRK: three more CStrings, never used (constructed after dir, destroyed first; ebp-0x34/-0x30/-0x2c)
-        CString unused1;
-        CString unused2;
-        CString unused3;
+        // FIXED (was ORIGINAL QUIRK): removed three unused local CString objects.
 
         keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
         key.Open(HKEY_LOCAL_MACHINE, keyName);
@@ -135,8 +132,10 @@ void CHatcheryApp::WinHelp(DWORD dwData, UINT nCmd)
             dir += '\\';
         }
 
-        // ORIGINAL QUIRK: the result is ignored; with no help file HtmlHelp is called with an empty path and does nothing
-        FindLocalisedFile(dir, "Help", ".chm", helpFile);
+        // FIXED (was ORIGINAL QUIRK): return early if no help file was found instead of calling HtmlHelpA with an empty path.
+        if (!FindLocalisedFile(dir, "Help", ".chm", helpFile)) {
+            return;
+        }
 
         HWND hOwner = NULL;
         CWinThread* pThread = AfxGetThread();

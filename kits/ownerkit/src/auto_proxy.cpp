@@ -148,8 +148,12 @@ const AFX_INTERFACEMAP* COwnerKitAutoProxy::GetInterfaceMap() const
 // 0x0040ac60
 BOOL COwnerKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
+    if (message == NULL)
+        return FALSE;
     long value = message->lVal;
-    ((COwnerKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    COwnerKitApp* app = (COwnerKitApp*)AfxGetApp();
+    if (app != NULL && app->m_pSheet != NULL)
+        app->m_pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }
 

@@ -13,11 +13,17 @@
 // 0x004073d0
 void __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
 {
+    if (cursor == NULL || *cursor == NULL) {
+        if (buffer != NULL && size > 0) {
+            buffer[0] = '\0';
+        }
+        return;
+    }
     int count = 0;
     LPCSTR p = *cursor;
     char c = *p;
     while (c != '\0' && c != '|') {
-        if (count < size - 1) {
+        if (buffer != NULL && count < size - 1) {
             buffer[count] = c;
             count++;
         }
@@ -28,7 +34,9 @@ void __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
         p++;
     }
     *cursor = p;
-    buffer[count] = '\0';
+    if (buffer != NULL && size > 0) {
+        buffer[count] = '\0';
+    }
 }
 
 // Reads the next reply field as an integer (at most 15 digits).

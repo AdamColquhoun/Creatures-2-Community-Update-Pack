@@ -55,7 +55,7 @@ const AFX_MSGMAP* CEmergencyApp::GetMessageMap() const
 // Builds the application object and its registry helper for the game's key.
 // 0x00401c50
 CEmergencyApp::CEmergencyApp()
-    : m_registry(kRegistryCompany, kRegistryProduct, kRegistryVersion)
+    : m_registry(kRegistryCompany, kRegistryProduct, kRegistryVersion), m_gameMutex(NULL)
 {
     // Place all significant initialization in InitInstance
 }
@@ -91,6 +91,10 @@ BOOL CEmergencyApp::InitInstance()
 const char* CEmergencyApp::GetDirectory(int directory)
 {
     static char path[MAX_PATH];
+    if (directory < 0 || directory >= DIRECTORY_COUNT) {
+        path[0] = '\0';
+        return path;
+    }
     m_registry.GetString(TRUE, kDirectoryNames[directory], path, sizeof path, "");
     return path;
 }
@@ -106,10 +110,11 @@ int CEmergencyApp::ExitInstance()
 // 0x00401f20
 BOOL CEmergencyApp::IsGameRunning()
 {
-    // ORIGINAL QUIRK: the handle is kept in a member that nothing else reads, and stays there after it is closed
+    // FIXED (was ORIGINAL QUIRK): clear m_gameMutex after closing so it does not keep a dangling handle
     m_gameMutex = OpenMutex(MUTEX_ALL_ACCESS, TRUE, kGameMutex);
     if (m_gameMutex == NULL)
         return FALSE;
     CloseHandle(m_gameMutex);
+    m_gameMutex = NULL;
     return TRUE;
 }

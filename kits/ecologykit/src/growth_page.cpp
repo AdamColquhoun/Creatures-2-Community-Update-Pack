@@ -100,10 +100,11 @@ CRuntimeClass* CGrowthPage::GetRuntimeClass() const
 // Constructs the page from dialog template 0x84 with no timer and every genus shown.
 // 0x00407750
 CGrowthPage::CGrowthPage()
-    : CPropertyPage(IDD_GROWTH), m_timerId(0), m_schema(NULL), m_genusFilter(kAllGenera)
+    : CPropertyPage(IDD_GROWTH), m_timerId(0), m_sampleCount(0), m_schema(NULL), m_genusFilter(kAllGenera)
 {
     // ORIGINAL QUIRK: m_sheet and m_schema stay NULL: nothing in EcologyKit.exe sets them and the sheet never adds the page
     m_sheet = NULL;
+    ClearPlotted();
 }
 
 // Destructor.
@@ -159,9 +160,8 @@ BOOL CGrowthPage::OnInitDialog()
 // 0x00407a70
 void CGrowthPage::OnTimer(UINT nIDEvent)
 {
-    // ORIGINAL BUG: assigns the event id to m_timerId instead of comparing them, so every non-zero timer id samples
-    m_timerId = nIDEvent;
-    if (m_timerId != 0)
+    // FIXED (was ORIGINAL BUG): compare nIDEvent to m_timerId instead of assigning it
+    if (m_timerId != 0 && nIDEvent == m_timerId)
     {
         Sample();
         // The graph shows at least its full range: the newest sample stays at the right edge once it is filled
@@ -182,6 +182,8 @@ void CGrowthPage::FillPlantList()
     lvi.iSubItem = 0;
 
     m_plantList.DeleteAllItems();
+    if (m_schema == NULL)
+        return;
     ReadGroupFilter();
     int item = 0;
     POSITION pos = m_schema->m_entries.GetHeadPosition();
@@ -207,6 +209,8 @@ void CGrowthPage::FillPlantList()
 // 0x00407c00
 int CGrowthPage::FindPlant(const CString& name)
 {
+    if (m_schema == NULL)
+        return kNoPlant;
     int index = 0;
     POSITION pos = m_schema->m_entries.GetHeadPosition();
     while (pos != NULL)
@@ -223,14 +227,16 @@ int CGrowthPage::FindPlant(const CString& name)
 // skipped)
 void CGrowthPage::NameTraces()
 {
+    if (m_schema == NULL)
+        return;
     int trace = 0;
     POSITION pos = m_schema->m_entries.GetHeadPosition();
-    while (pos != NULL)
+    while (pos != NULL && trace < kTraceCount)
     {
         SchemaEntry* entry = m_schema->m_entries.GetNext(pos);
         if (entry != NULL)
         {
-            // ORIGINAL BUG: no bound check: a schema of more than 21 entries names strings past m_traces (past the page)
+            // FIXED (was ORIGINAL BUG): stop at kTraceCount (21) to prevent out-of-bounds write past m_traces
             m_traces[trace].SetName(entry->GetName());
             trace++;
         }
@@ -241,22 +247,28 @@ void CGrowthPage::NameTraces()
 // 0x00407d00: one sample of every schema entry: the game's total of that classifier
 void CGrowthPage::Sample()
 {
+    if (m_schema == NULL || m_sheet == NULL)
+        return;
     EnableTimer(false);
     POSITION pos = m_schema->m_entries.GetHeadPosition();
     CString macro;
     try
     {
         int trace = 0;
-        while (pos != NULL)
+        while (pos != NULL && trace < kTraceCount)
         {
             SchemaEntry* entry = m_schema->m_entries.GetNext(pos);
             if (entry != NULL)
             {
                 macro.Format("dde: putv totl %d %d %d", entry->m_family, entry->m_genus, entry->m_species);
-                // ORIGINAL BUG: no bound check: more than 21 entries add samples to traces past m_traces. Also, the
-                // count is stored as a BYTE, so a population above 255 wraps round.
-                m_traces[trace].Add(atoi(m_sheet->m_game.SendMacro(macro.GetBuffer(0))));
-                macro.ReleaseBuffer();
+                // FIXED (was ORIGINAL BUG): stop at kTraceCount (21) and clamp population to 0..255 instead of wrapping
+                LPCSTR reply = m_sheet->m_game.SendMacro((LPCSTR)macro);
+                int total = (reply != NULL) ? atoi(reply) : 0;
+                if (total < 0)
+                    total = 0;
+                else if (total > 255)
+                    total = 255;
+                m_traces[trace].Add((BYTE)total);
                 trace++;
             }
         }
@@ -275,7 +287,7 @@ void CGrowthPage::Sample()
 void CGrowthPage::ShowTraces()
 {
     for (int slot = 0; slot < kGraphSlots; slot++)
-        m_graph.SetTrace(slot, m_plotted[slot] == kNoPlant ? NULL : &m_traces[m_plotted[slot]]);
+        m_graph.SetTrace(slot, (m_plotted[slot] < 0 || m_plotted[slot] >= kTraceCount) ? NULL : &m_traces[m_plotted[slot]]);
 }
 
 // Empties every graph slot.
@@ -290,14 +302,17 @@ void CGrowthPage::ClearPlotted()
 // 0x00407e80: plots the double-clicked plant in the first free slot, or removes it from its slot
 void CGrowthPage::OnDblclkPlantList(NMHDR* pNMHDR, LRESULT* pResult)
 {
+    // FIXED (was ORIGINAL QUIRK): always initialise *pResult before any early return
+    if (pResult != NULL)
+        *pResult = 0;
     DWORD position = ::GetMessagePos();
     CPoint point;
-    point.x = LOWORD(position);
-    point.y = HIWORD(position);
+    point.x = (short)LOWORD(position);
+    point.y = (short)HIWORD(position);
     m_plantList.ScreenToClient(&point);
     int item = m_plantList.HitTest(point, NULL);
     if (item == -1)
-        return;  // ORIGINAL QUIRK: *pResult is left unset here and on the two returns below
+        return;
 
     LVITEM lvi;
     lvi.mask = LVIF_IMAGE | LVIF_PARAM;
@@ -313,15 +328,17 @@ void CGrowthPage::OnDblclkPlantList(NMHDR* pNMHDR, LRESULT* pResult)
             slot++;
         if (slot == kGraphSlots)
             return;
-        m_plotted[slot] = FindPlant(m_plantList.GetItemText(item, 0));
+        int plant = FindPlant(m_plantList.GetItemText(item, 0));
+        if (plant < 0 || plant >= kTraceCount)
+            return;
+        m_plotted[slot] = plant;
     }
-    else
+    else if (lvi.iImage >= 1 && lvi.iImage <= kGraphSlots)
     {
         m_plotted[lvi.iImage - 1] = kNoPlant;
     }
     UpdatePlantMarks();
     Sample();
-    *pResult = 0;
 }
 
 // A different plant group was chosen: refills the plant list.
@@ -335,6 +352,8 @@ void CGrowthPage::OnSelchangeGroupList()
 // 0x00407fd0: sets each list item's icon to the graph slot (+1) plotting its entry, 0 if none (the first slot wins)
 void CGrowthPage::UpdatePlantMarks()
 {
+    if (m_schema == NULL)
+        return;
     int count = m_plantList.GetItemCount();
     for (int item = 0; item < count; item++)
     {
@@ -372,37 +391,43 @@ void CGrowthPage::UpdatePlantMarks()
 // 0x004080b0
 void CGrowthPage::FillGroupList()
 {
-    m_groupList.InsertString(-1, "All");
-    m_groupList.SetItemData(0, (DWORD)kAllGenera);
-    m_groupList.InsertString(-1, "Bad Plants");
-    m_groupList.SetItemData(1, kGenusBadPlant);
-    m_groupList.InsertString(-1, "Good Plants");
-    m_groupList.SetItemData(2, kGenusGoodPlant);
-    m_groupList.InsertString(-1, "Flowers");
-    m_groupList.SetItemData(3, kGenusFlower);
-    m_groupList.InsertString(-1, "Fruit");
-    m_groupList.SetItemData(4, kGenusFruit);
-    m_groupList.InsertString(-1, "Roots");
-    m_groupList.SetItemData(5, kGenusRoot);
-    m_groupList.InsertString(-1, "Seeds");
-    m_groupList.SetItemData(6, kGenusSeed);
+    static const struct {
+        const char* name;
+        int genus;
+    } kGroups[] = {
+        {"All", kAllGenera},
+        {"Bad Plants", kGenusBadPlant},
+        {"Good Plants", kGenusGoodPlant},
+        {"Flowers", kGenusFlower},
+        {"Fruit", kGenusFruit},
+        {"Roots", kGenusRoot},
+        {"Seeds", kGenusSeed},
+    };
+    for (int i = 0; i < (int)(sizeof(kGroups) / sizeof(kGroups[0])); i++)
+    {
+        int idx = m_groupList.InsertString(-1, kGroups[i].name);
+        if (idx != LB_ERR)
+            m_groupList.SetItemData(idx, (DWORD)kGroups[i].genus);
+    }
+    m_groupList.SetCurSel(0);
 }
 
 // Reads the genus filter from the selected group.
 // 0x004081d0
 void CGrowthPage::ReadGroupFilter()
 {
-    // ORIGINAL QUIRK: nothing selects a group: GetCurSel gives LB_ERR and GetItemData(LB_ERR) gives LB_ERR (-1), which
-    // happens to be the "All" filter
-    m_genusFilter = (int)m_groupList.GetItemData(m_groupList.GetCurSel());
+    // FIXED (was ORIGINAL QUIRK): handle LB_ERR explicitly and select "All" in FillGroupList()
+    int sel = m_groupList.GetCurSel();
+    m_genusFilter = (sel == LB_ERR) ? kAllGenera : (int)m_groupList.GetItemData(sel);
 }
 
 // On destruction: stops the sample timer.
 // 0x00408210
 void CGrowthPage::OnDestroy()
 {
+    // FIXED (was ORIGINAL QUIRK): stop the timer before tearing down the window in CPropertyPage::OnDestroy
+    EnableTimer(false);
     CPropertyPage::OnDestroy();
-    EnableTimer(false);  // ORIGINAL QUIRK: runs after the base handler, so KillTimer works on a window being torn down
 }
 
 // Page shown: starts sampling.

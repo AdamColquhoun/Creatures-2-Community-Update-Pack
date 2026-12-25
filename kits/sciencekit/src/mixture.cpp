@@ -49,20 +49,36 @@ CRuntimeClass* CMixture::GetRuntimeClass() const
 // 0x00405d90
 void CMixture::Serialize(CArchive& ar)
 {
+    static const int kMaxChemicals = sizeof(m_chemicals) / sizeof(m_chemicals[0]);
     if (ar.IsLoading()) {
         ar >> m_name;
         ar >> m_description;
-        ar >> m_count;
-        // ORIGINAL BUG: the count read from the file is not checked: more than 16 overruns m_chemicals / m_amounts
-        for (int i = 0; i < m_count; i++) {
-            ar >> m_chemicals[i];
-            ar >> m_amounts[i];
+        int count = 0;
+        ar >> count;
+        if (count < 0)
+            count = 0;
+        // FIXED (was ORIGINAL BUG): clamp stored m_count to kMaxChemicals (16) and skip any excess pairs on load
+        m_count = count < kMaxChemicals ? count : kMaxChemicals;
+        for (int i = 0; i < count; i++) {
+            BYTE chemical = 0;
+            BYTE amount = 0;
+            ar >> chemical;
+            ar >> amount;
+            if (i < kMaxChemicals) {
+                m_chemicals[i] = chemical;
+                m_amounts[i] = amount;
+            }
         }
     } else {
+        int count = m_count;
+        if (count < 0)
+            count = 0;
+        else if (count > kMaxChemicals)
+            count = kMaxChemicals;
         ar << m_name;
         ar << m_description;
-        ar << m_count;
-        for (int i = 0; i < m_count; i++) {
+        ar << count;
+        for (int i = 0; i < count; i++) {
             ar << m_chemicals[i];
             ar << m_amounts[i];
         }
@@ -73,8 +89,10 @@ void CMixture::Serialize(CArchive& ar)
 // 0x00405f00 (ScienceKit.exe only; CSyringePage 0x0041118e builds its mixture with it)
 void CMixture::AddChemical(BYTE chemical, BYTE amount)
 {
-    // ORIGINAL BUG: no check against the 16 entries the arrays hold. CSyringePage::LoadMixtures adds every pair on a
-    // line of the mixtures file, so a line with more than 16 chemicals writes past m_chemicals / m_amounts.
+    static const int kMaxChemicals = sizeof(m_chemicals) / sizeof(m_chemicals[0]);
+    // FIXED (was ORIGINAL BUG): guard against adding more than 16 entries to m_chemicals / m_amounts
+    if (m_count < 0 || m_count >= kMaxChemicals)
+        return;
     m_chemicals[m_count] = chemical;
     m_amounts[m_count] = amount;
     m_count++;

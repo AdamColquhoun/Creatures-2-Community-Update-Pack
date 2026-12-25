@@ -42,13 +42,14 @@ void CAlarm::GetRegistryValue(CString& value) const
 void CAlarm::Parse(LPCSTR value)
 {
     char op[128];
-    LPCSTR cursor = value;
+    LPCSTR cursor = (value != NULL) ? value : "";
     m_enabled = ReadReplyInt(&cursor) != 0;
     m_chemical = ReadReplyInt(&cursor);
     m_creature = ReadReplyInt(&cursor);
     ReadReplyField(&cursor, op, sizeof op);
     m_operator = op;
     m_threshold = ReadReplyInt(&cursor);
+    m_textValid = FALSE;
 }
 
 // Returns the alarm's CAOS test, building it first if a field has changed.
@@ -73,7 +74,7 @@ void CAlarm::SetCreature(long creature)
 // 0x00401160
 void CAlarm::SetOperator(LPCSTR op)
 {
-    m_operator = op;
+    m_operator = (op != NULL) ? op : "gt";
     m_textValid = FALSE;
 }
 

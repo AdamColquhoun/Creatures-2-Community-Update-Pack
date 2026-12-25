@@ -42,7 +42,7 @@ void Neuron::Weaken(char amount)
     UINT factor = (BYTE)(-amount - 1);  // 255 - amount, as a byte
 
     int i = 0;
-    if (m_dendriteCounts[0] != 0) {
+    if (m_dendriteCounts[0] != 0 && m_dendrites[0] != NULL) {
         Dendrite* d = m_dendrites[0];
         do {
             d->m_strength = (BYTE)(d->m_strength * factor / 0xff);
@@ -54,7 +54,7 @@ void Neuron::Weaken(char amount)
     }
 
     i = 0;
-    if (m_dendriteCounts[1] != 0) {
+    if (m_dendriteCounts[1] != 0 && m_dendrites[1] != NULL) {
         Dendrite* d = m_dendrites[1];
         do {
             d->m_strength = (BYTE)(d->m_strength * factor / 0xff);
@@ -76,8 +76,15 @@ void Neuron::Weaken(char amount)
 // 0x0040be50
 void Neuron::ReplaceDeadDendrite(CBrain* brain, Lobe* lobe, int type)
 {
-    Lobe* source = &brain->m_lobes[lobe->m_dendriteRules[type].m_sourceLobe];
-    if (m_state != 0 && source->m_orderCount != 0) {
+    if (brain == NULL || lobe == NULL || (type != 0 && type != 1)) {
+        return;
+    }
+    int srcLobe = lobe->m_dendriteRules[type].m_sourceLobe;
+    if (srcLobe < 0 || srcLobe >= brain->m_lobeCount) {
+        return;
+    }
+    Lobe* source = &brain->m_lobes[srcLobe];
+    if (m_state != 0 && source->m_orderCount > 0 && source->m_cellOrder != NULL && m_dendrites[type] != NULL) {
         Dendrite* dead = m_dendrites[type];
         UINT count = m_dendriteCounts[type];
         int i = 0;
@@ -94,7 +101,13 @@ void Neuron::ReplaceDeadDendrite(CBrain* brain, Lobe* lobe, int type)
             // RandomRange(m_orderCount) written out by the original
             g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;
             Dendrite* scan = m_dendrites[type];
-            Neuron* cell = source->m_cellOrder[(int)((g_randomSeed >> 17) * source->m_orderCount) >> 15];
+            int pick = (int)(((UINT)(g_randomSeed >> 17) * (UINT)source->m_orderCount) >> 15);
+            if (pick < 0) {
+                pick = 0;
+            } else if (pick >= source->m_orderCount) {
+                pick = source->m_orderCount - 1;
+            }
+            Neuron* cell = source->m_cellOrder[pick];
             i = 0;
             if (m_dendriteCounts[type] != 0) {
                 do {
@@ -118,6 +131,9 @@ static const int kMaxDendrites = 256;  // a cell's dendrite count of one type is
 // the candidates of the source lobe shuffled in place (each swapped with a random one)
 static void ShuffleCellOrder(Lobe* source)
 {
+    if (source == NULL || source->m_cellOrder == NULL || source->m_orderCount <= 1) {
+        return;
+    }
     for (int i = 0; i < source->m_orderCount; i++) {
         int j = RandomRange(source->m_orderCount);
         Neuron* swap = source->m_cellOrder[i];
@@ -158,16 +174,22 @@ static void RestoreSources(Dendrite* dendrites, Neuron* const* saved, int count)
 // Migration 2 for one type: moves all of the cell's dendrites of `type` to a run of firing source cells taken from a
 // shuffled list, skipping runs with two cells of one group and runs that would give the cell exactly the same wiring
 // as another firing cell of this lobe. If no run qualifies, the dendrites go back to their old sources, dead.
-// ORIGINAL BUG: the "same wiring as another cell" scan does not skip this cell itself. If the cell is firing it is in
-// lobe->m_cellOrder (the cells that fired this tick), matches its own new wiring, and every run is rejected; so a cell
-// that fired this tick can never be rewired.
+// FIXED (was ORIGINAL BUG): skip `other == this` in the uniqueness scan so a cell that fired this tick does not reject
+// its own candidate wiring.
 // 0x0040bf40
 void Neuron::Rewire(CBrain* brain, Lobe* lobe, int type)
 {
-    Lobe* source = &brain->m_lobes[lobe->m_dendriteRules[type].m_sourceLobe];
+    if (brain == NULL || lobe == NULL || (type != 0 && type != 1)) {
+        return;
+    }
+    int srcLobe = lobe->m_dendriteRules[type].m_sourceLobe;
+    if (srcLobe < 0 || srcLobe >= brain->m_lobeCount) {
+        return;
+    }
+    Lobe* source = &brain->m_lobes[srcLobe];
     BYTE& rewiresLeft = type == 0 ? lobe->m_value135 : lobe->m_value136;
     int count = m_dendriteCounts[type];
-    if (count > source->m_orderCount) {
+    if (count == 0 || m_dendrites[type] == NULL || source->m_cellOrder == NULL || count > source->m_orderCount) {
         return;
     }
     Neuron* saved[kMaxDendrites];
@@ -188,7 +210,7 @@ void Neuron::Rewire(CBrain* brain, Lobe* lobe, int type)
         int n;
         for (n = 0; n < lobe->m_orderCount; n++) {
             Neuron* other = lobe->m_cellOrder[n];
-            if (other->m_dendriteCounts[type] == count && other->DendriteHash(type) == hash) {
+            if (other != this && other->m_dendriteCounts[type] == count && other->DendriteHash(type) == hash) {
                 break;
             }
         }
@@ -204,16 +226,27 @@ void Neuron::Rewire(CBrain* brain, Lobe* lobe, int type)
 
 // Migration 2 when both types use it: as Rewire, but both types are rewired together and the uniqueness check covers
 // both. Tries every type-0 run against every type-1 run.
-// ORIGINAL BUG: as in Rewire, the uniqueness scan does not skip this cell, so a cell that fired this tick always fails
-// the check and keeps its old (dead) sources.
+// FIXED (was ORIGINAL BUG): skip `other == this` in the uniqueness scan so a cell that fired this tick does not reject
+// its own candidate wiring.
 // LOGIC NOTE: the counter it counts down is m_value137, which is also receptor locus 13 and SV register 5 (a
 // chemical input to the lobe), so a successful rewire nudges that input down by one until the receptor writes it again.
 // 0x0040c1a0
 void Neuron::RewireBoth(CBrain* brain, Lobe* lobe)
 {
+    if (brain == NULL || lobe == NULL) {
+        return;
+    }
     int t;
     for (t = 0; t < 2; t++) {
-        if (brain->m_lobes[lobe->m_dendriteRules[t].m_sourceLobe].m_orderCount < m_dendriteCounts[t]) {
+        int srcLobe = lobe->m_dendriteRules[t].m_sourceLobe;
+        if (srcLobe < 0 || srcLobe >= brain->m_lobeCount) {
+            return;
+        }
+        Lobe* source = &brain->m_lobes[srcLobe];
+        if (source->m_orderCount < m_dendriteCounts[t]) {
+            return;
+        }
+        if (m_dendriteCounts[t] != 0 && (m_dendrites[t] == NULL || source->m_cellOrder == NULL)) {
             return;
         }
     }
@@ -252,7 +285,8 @@ void Neuron::RewireBoth(CBrain* brain, Lobe* lobe)
             int n;
             for (n = 0; n < lobe->m_orderCount; n++) {
                 Neuron* other = lobe->m_cellOrder[n];
-                if (other->m_dendriteCounts[0] == m_dendriteCounts[0] &&
+                if (other != this &&
+                    other->m_dendriteCounts[0] == m_dendriteCounts[0] &&
                     other->m_dendriteCounts[1] == m_dendriteCounts[1] &&
                     other->DendriteHashBoth() == hash) {
                     break;
@@ -278,9 +312,15 @@ void Neuron::RewireBoth(CBrain* brain, Lobe* lobe)
 // 0x0040c5e0
 UINT Neuron::DendriteHash(int type)
 {
+    if (type != 0 && type != 1) {
+        return 0;
+    }
     UINT sum = 0;
     UINT product = 1;
     Dendrite* d = m_dendrites[type];
+    if (d == NULL) {
+        return 0;
+    }
     for (int k = m_dendriteCounts[type]; k != 0; k--, d++) {
         UINT source = (UINT)(DWORD_PTR)d->m_source;
         sum += source;
@@ -297,6 +337,9 @@ UINT Neuron::DendriteHashBoth()
     UINT product = 1;
     for (int t = 0; t < 2; t++) {
         Dendrite* d = m_dendrites[t];
+        if (d == NULL) {
+            continue;
+        }
         for (int k = m_dendriteCounts[t]; k != 0; k--, d++) {
             UINT source = (UINT)(DWORD_PTR)d->m_source;
             sum += source;

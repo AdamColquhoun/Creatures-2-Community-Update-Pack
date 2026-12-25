@@ -90,9 +90,7 @@ CEventStatusBar::CEventStatusBar()
 // 0x0041df70
 CEventStatusBar::~CEventStatusBar()
 {
-    // RECONSTRUCTION NOTE: m_events came from new[]. For an array of pointers MSVC 5 compiles delete[] to a bare call of
-    // operator delete, as in the binary.
-    operator delete(m_events); // MSVC 5: unguarded operator delete (POD)
+    delete[] m_events;
 }
 
 // MFC message map lookup: this class's map (WM_LBUTTONDBLCLK).
@@ -119,12 +117,11 @@ void CEventStatusBar::SetEventPanes(int paneCount, int first, int last)
     m_lastPane = last;
     m_firstPane = first;
     m_capacity = last - first + 1;
-    // ORIGINAL QUIRK: an earlier event list would be leaked here and its contents lost; the game only calls this once.
+    // FIXED (was ORIGINAL QUIRK): free any previous event list and reset m_count before allocating a new one.
+    delete[] m_events;
+    m_count = 0;
     m_events = new Object*[m_capacity];
-    // RECONSTRUCTION NOTE: `ids` came from new[]; MSVC 5 compiles delete[] of a UINT array to this bare call of operator
-    // delete, so the reconstruction does the same. MinGW's -Wmismatched-new-delete warning here is expected and harmless
-    // with the original runtime.
-    operator delete(ids); // MSVC 5: unguarded operator delete (POD)
+    delete[] ids;
 }
 
 // Adds an event for `object` (a creature just born or died, or an egg just laid) as the newest pane. Grendels and
@@ -134,6 +131,9 @@ void CEventStatusBar::SetEventPanes(int paneCount, int first, int last)
 void CEventStatusBar::AddEvent(Object* object)
 {
     if (HIBYTE(object->m_classifier.m_ids) == 4 && !reinterpret_cast<Creature*>(object)->IsNorn()) {  // a creature, but not a Norn
+        return;
+    }
+    if (m_capacity <= 0 || m_events == NULL) {
         return;
     }
     int i = 0;
@@ -164,6 +164,9 @@ update:
 void CEventStatusBar::RemoveEvent(Object* object, BOOL notify)
 {
     int found = -1;
+    if (m_capacity <= 0 || m_events == NULL) {
+        return;
+    }
     int i = 0;
     if (0 < m_count) {
         do {
@@ -198,7 +201,7 @@ void CEventStatusBar::RemoveEvent(Object* object, BOOL notify)
 // 0x0041e2b0
 void CEventStatusBar::UpdatePanes()
 {
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString.
     for (int i = 0; i < m_count; i++) {
         Object* object = m_events[i];
         UINT text;
@@ -305,11 +308,20 @@ void CEventStatusBar::Serialize(CArchive& ar)
             ar << (CObject*)m_events[k];
         }
     } else {
-        // ORIGINAL BUG: the count is not checked against m_capacity (4 in the game). A damaged or hand-made world file with
-        // more events overruns m_events. Files written by the game never hold more than 4.
-        ar >> m_count;
-        for (int k = 0; k < m_count; ++k) {
-            ar >> m_events[k];
+        // FIXED (was ORIGINAL BUG): bounds-check loaded count against m_capacity while still reading any excess
+        // entries from the archive to keep the stream synchronised.
+        int count = 0;
+        ar >> count;
+        if (count < 0) {
+            count = 0;
+        }
+        m_count = 0;
+        for (int k = 0; k < count; ++k) {
+            Object* obj = NULL;
+            ar >> obj;
+            if (m_count < m_capacity && m_events != NULL) {
+                m_events[m_count++] = obj;
+            }
         }
         if (!IsVersion2File()) {
             DWORD skipped;

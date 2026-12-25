@@ -87,7 +87,8 @@ const AFX_MSGMAP COrganList::messageMap = {&COrganList::_GetBaseMessageMap, &COr
 // 0x0040ba10
 COrganList::COrganList()
 {
-    // ORIGINAL QUIRK: m_scrollPos is left unset (OnCreate scrolls to the top before anything reads it)
+    // FIXED (was ORIGINAL QUIRK): initialise m_scrollPos to 0
+    m_scrollPos = 0;
     m_rowHeight = kRowHeight;
     m_paused = FALSE;
     m_timerId = 0;
@@ -150,7 +151,7 @@ void COrganList::OnPaint()
     CPaintDC dc(this);
     CRect client;
     GetClientRect(&client);
-    if (m_organs == NULL)
+    if (m_organs == NULL || m_rowHeight <= 0)
     {
         dc.FillSolidRect(&client, GetSysColor(COLOR_WINDOW));
         return;
@@ -180,7 +181,8 @@ void COrganList::OnPaint()
     dc.BitBlt(client.left, client.top, client.Width(), client.Height(), &memDC, 0, 0, SRCCOPY);
     if (oldFont != NULL)
         memDC.SelectObject(oldFont);
-    memDC.SelectObject(oldBitmap);
+    if (oldBitmap != NULL)
+        memDC.SelectObject(oldBitmap);
 }
 
 // Adds a thin sunken border.
@@ -213,11 +215,7 @@ void COrganList::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
         break;
     case SB_THUMBPOSITION:
     case SB_THUMBTRACK:
-        m_scrollPos = nPos;
-        if ((int)nPos < 0)
-            m_scrollPos = 0;
-        SetScrollPos(SB_VERT, nPos, TRUE);
-        RedrawWindow(NULL, NULL, kRedraw);
+        ScrollTo((int)nPos);
         break;
     case SB_TOP:
         ScrollTo(0);
@@ -292,9 +290,9 @@ void COrganList::UpdateScrollBar()
     GetClientRect(&client);
     SCROLLINFO info;
     info.cbSize = sizeof(info);
-    info.fMask = SIF_ALL;
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     info.nMin = 0;
-    info.nMax = m_rowHeight * m_organs->m_count;
+    info.nMax = m_organs->m_count > 0 ? m_rowHeight * m_organs->m_count - 1 : 0;
     info.nPage = client.Height();
     info.nPos = m_scrollPos;
     SetScrollInfo(SB_VERT, &info, TRUE);
@@ -344,7 +342,7 @@ void COrganList::DrawRow(CDC* pDC, int row)
 
     COLORREF background = GetSysColor(row == m_selected ? COLOR_HIGHLIGHT : COLOR_WINDOW);
     if (state == ORGAN_INJURED)
-        background = s_injuredColours[m_tick % kInjuredColours];
+        background = s_injuredColours[(UINT)m_tick % kInjuredColours];
     else if (state == ORGAN_DEAD)
         background = kDeadColour;
     pDC->FillSolidRect(0, y, client.Width(), m_rowHeight, background);
@@ -358,7 +356,8 @@ void COrganList::DrawRow(CDC* pDC, int row)
 
     int x = m_columnX[COLUMN_CLOCK];
     int led;
-    if (organ->m_ledFrame != kNotFlashing)
+    int maxLedFrame = (int)(sizeof(kLedFrames) / sizeof(kLedFrames[0]));
+    if (organ->m_ledFrame >= 0 && organ->m_ledFrame < maxLedFrame && kLedFrames[organ->m_ledFrame] != kEndOfFlash)
         led = kLedFrames[organ->m_ledFrame];
     else if (state == ORGAN_DEAD)
         led = LED_DEAD;
@@ -400,6 +399,14 @@ void COrganList::DrawRow(CDC* pDC, int row)
         if (longTerm < 1)
             longTerm = 1;
     }
+    if (shortTerm < 0)
+        shortTerm = 0;
+    else if (shortTerm > width)
+        shortTerm = width;
+    if (longTerm < shortTerm)
+        longTerm = shortTerm;
+    else if (longTerm > width)
+        longTerm = width;
     y += kBarMargin;
     int height = m_rowHeight - 2 * kBarMargin;
     pDC->FillSolidRect(x, y, shortTerm, height, kShortTermColour);
@@ -428,6 +435,8 @@ void COrganList::OnLButtonDown(UINT nFlags, CPoint point)
 // slower clock) has run out, the heart's as a heartbeat to the parent
 void COrganList::Animate()
 {
+    if (m_organs == NULL)
+        return;
     m_tick++;
     for (int row = 0; row < m_organs->m_count; row++)
     {

@@ -28,7 +28,10 @@ const AFX_MSGMAP CIconLabel::messageMap = {&CIconLabel::_GetBaseMessageMap, &CIc
 // 0x00409fe0
 CIconLabel::CIconLabel()
 {
+    m_iconAlign = 0;
     m_hIcon = NULL;
+    m_iconWidth = 0;
+    m_iconHeight = 0;
 }
 
 // Nothing to free (the icon is a shared resource).
@@ -60,7 +63,7 @@ void CIconLabel::OnPaint()
     CPaintDC dc(this);
     CString text;
     RECT rect;
-    CFont* oldFont;
+    CFont* oldFont = NULL;
     HDC hdc;
 
     ::GetClientRect(m_hWnd, &rect);
@@ -68,21 +71,14 @@ void CIconLabel::OnPaint()
     // ORIGINAL QUIRK: never true in GraveyardKit.exe (nothing sets m_hIcon), so the icon code is dead here.
     if (m_hIcon != NULL)
     {
+        hdc = dc.m_hDC;
         if (m_iconAlign == 1)
         {
-            hdc = NULL;
-            // RECONSTRUCTION NOTE: `&dc != NULL` is MFC's inline GetSafeHdc() (`this == NULL ? NULL : m_hDC`)
-            // written out; the test is always true. Same at the second DrawIconEx.
-            if (&dc != NULL)
-                hdc = dc.m_hDC;
             ::DrawIconEx(hdc, rect.left, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
             rect.left = rect.left + 2 + m_iconWidth;
         }
         else
         {
-            hdc = NULL;
-            if (&dc != NULL)
-                hdc = dc.m_hDC;
             ::DrawIconEx(hdc, rect.right - m_iconWidth, rect.top, m_hIcon, 0, 0, 0, NULL, DI_NORMAL);
             rect.right = rect.right - m_iconWidth;
         }

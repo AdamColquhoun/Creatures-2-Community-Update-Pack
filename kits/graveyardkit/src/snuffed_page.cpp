@@ -143,6 +143,8 @@ BOOL CSnuffedItPage::OnInitDialog()
 {
     try {
         CBasePage::OnInitDialog();
+        if (m_sheet == NULL)
+            return TRUE;
         SetBackground(m_sheet->m_background.hBitmap);
         CRect frame;
         m_noDeaths.GetWindowRect(&frame);
@@ -182,27 +184,30 @@ void CSnuffedItPage::OnPreview()
 // loaded so far stay listed, the list box is not filled).
 void CSnuffedItPage::LoadDeaths()
 {
-    CCreatureRegister record;
-    CString text;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString and read each file only once instead of twice.
+    // FIXED (was ORIGINAL BUG): track the pending CCreatureRegister* so an exception from Load deletes it instead of leaking.
+    CCreatureRegister* death = NULL;
     try {
         m_log.Scan();
         for (int i = 0; i < m_log.GetCount(); i++) {
             DWORD moniker = m_log.GetMoniker(i);
-            m_log.Load(moniker, &record);
-            if (record.m_state == kDead && record.m_genus == kNorn && record.m_value54 == 0) {
-                // ORIGINAL QUIRK: each matching file is read twice (once to test, once to keep).
-                CCreatureRegister* death = new CCreatureRegister;
-                // ORIGINAL BUG: a Load that throws here leaks the new register (it is not in m_deaths yet)
-                m_log.Load(moniker, death);
+            if (death == NULL)
+                death = new CCreatureRegister;
+            m_log.Load(moniker, death);
+            if (death->m_state == kDead && death->m_genus == kNorn && death->m_value54 == 0) {
                 m_deaths.AddTail(death);
+                death = NULL;
             }
         }
-        FillDeathList();
+        delete death;
+        death = NULL;
     }
     catch (CException* e) {
+        delete death;
         e->ReportError();
         e->Delete();
     }
+    FillDeathList();
     m_log.Clear();
 }
 
@@ -225,10 +230,14 @@ void CSnuffedItPage::FillDeathList()
 // A CException is reported, a CKitException shown.
 void CSnuffedItPage::OnRegisterDeath()
 {
+    if (m_sheet == NULL)
+        return;
     CString text;
     try {
         if (m_selection != kNoSelection) {
             POSITION pos = m_deaths.FindIndex(m_selection);
+            if (pos == NULL)
+                return;
             CCreatureRegister* record = m_deaths.GetAt(pos);
             text = (LPCSTR)record->m_text40;
             if (_stricmp(text, kGroovyEpitaph) == 0) {
@@ -243,8 +252,7 @@ void CSnuffedItPage::OnRegisterDeath()
                 if (selection >= m_deaths.GetCount())
                     selection--;
                 FillDeathList();
-                // ORIGINAL QUIRK: SelectDeath sets the stone's record again
-                m_grave.SetRecord(selection != kNoSelection ? m_deaths.GetAt(m_deaths.FindIndex(selection)) : NULL);
+                // FIXED (was ORIGINAL QUIRK): removed redundant m_grave.SetRecord call; SelectDeath sets it once.
                 SelectDeath(selection);
                 delete record;
                 m_sheet->PostMessage(kDeathRegistered);
@@ -289,10 +297,12 @@ void CSnuffedItPage::UpdateDeathCount()
 void CSnuffedItPage::SelectDeath(int index)
 {
     m_selection = index;
-    if (m_deaths.GetCount() != 0 && index != kNoSelection) {
-        CString text;  // ORIGINAL QUIRK: constructed and destroyed, never used
-        m_grave.SetRecord(m_deaths.GetAt(m_deaths.FindIndex(m_selection)));
+    POSITION pos = (m_deaths.GetCount() != 0 && index != kNoSelection) ? m_deaths.FindIndex(m_selection) : NULL;
+    if (pos != NULL) {
+        // FIXED (was ORIGINAL QUIRK): removed unused local CString.
+        m_grave.SetRecord(m_deaths.GetAt(pos));
     } else {
+        m_selection = kNoSelection;
         m_grave.SetRecord(NULL);
     }
     if (m_selection != kNoSelection) {
@@ -314,8 +324,8 @@ void CSnuffedItPage::SelectDeath(int index)
 void CSnuffedItPage::OnDeathListSelChange()
 {
     int selection = m_deathList.GetCurSel();
-    // ORIGINAL QUIRK: the LB_ERR (-1) test is redundant with the range test after it
-    if (selection != LB_ERR && selection >= 0 && selection < m_deaths.GetCount())
+    // FIXED (was ORIGINAL QUIRK): removed redundant `selection != LB_ERR` test (covered by `selection >= 0`).
+    if (selection >= 0 && selection < m_deaths.GetCount())
         SelectDeath(selection);
     else
         SelectDeath(kNoSelection);

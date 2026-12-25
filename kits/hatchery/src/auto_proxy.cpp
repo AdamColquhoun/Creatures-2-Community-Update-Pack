@@ -147,9 +147,17 @@ const AFX_INTERFACEMAP* CHatcheryAutoProxy::GetInterfaceMap() const
 // 0x00401210
 BOOL CHatcheryAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
+    if (message == NULL) {
+        return TRUE;
+    }
     long value = message->lVal;
     char* p = (char*)&value + 1;
-    CHatcheryWnd* wnd = ((CHatcheryApp*)AfxGetApp())->m_pHatcheryWnd;
+    char* end = (char*)&value + sizeof(value);
+    CHatcheryApp* app = (CHatcheryApp*)AfxGetApp();
+    CHatcheryWnd* wnd = (app != NULL) ? app->m_pHatcheryWnd : NULL;
+    if (wnd == NULL) {
+        return TRUE;
+    }
 
     if ((value & 0xff) == 1) {
         if (*p++ == 3) {
@@ -159,9 +167,9 @@ BOOL CHatcheryAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
         return TRUE;
     }
 
-    if (*p == '\n') {
-        // ORIGINAL BUG: after command 1 / sub-command 3, p points at the last byte of value, so p[1] reads one byte
-        // past the local (stack garbage).
+    // FIXED (was ORIGINAL BUG): ensure p and p[1] both lie within `value` before reading (after command 1 /
+    // sub-command 3, p points at the last byte of value).
+    if (p + 1 < end && *p == '\n') {
         if (p[1] != 0) {
             wnd->m_gamePaused = TRUE;
             return TRUE;

@@ -55,6 +55,7 @@ Dib::Dib()
     format = DIB_FORMAT_UNKNOWN;
     pitch = 0;
     bytesPerPixel = 0;
+    origin = NULL;
 }
 
 // Frees the surface. The destructor is a single jump to Destroy().
@@ -72,6 +73,10 @@ void Dib::LoadBmp(LPCSTR path)
     char buffer[512];
     BITMAPFILEHEADER header;
 
+    Destroy();
+    if (path == NULL)
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, ""));
+
     try {
         CFile file(path, CFile::modeRead);
         DWORD length = file.GetLength();
@@ -82,7 +87,12 @@ void Dib::LoadBmp(LPCSTR path)
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
 
         // Everything between the file header and the pixel data: BITMAPINFOHEADER + masks / palette.
-        infoSize = header.bfOffBits - sizeof(BITMAPFILEHEADER);
+        // FIXED (was ORIGINAL BUG): verify bfOffBits leaves room for BITMAPINFOHEADER and lies within the file
+        // before allocating and reading info.
+        if (header.bfOffBits < sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) || header.bfOffBits > length)
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
+
+        infoSize = (int)(header.bfOffBits - sizeof(BITMAPFILEHEADER));
         info = (BITMAPINFO*)GlobalAlloc(GMEM_FIXED, infoSize);
         if (info == NULL)
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY));
@@ -91,25 +101,39 @@ void Dib::LoadBmp(LPCSTR path)
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
 
         // Palettized bitmaps are not supported.
-        // ORIGINAL BUG: infoSize is never checked against sizeof(BITMAPINFOHEADER); a malformed file with a small
-        // bfOffBits makes this and the following reads run past the end of the info block.
-        if (info->bmiHeader.biBitCount <= 8)
+        if (info->bmiHeader.biBitCount <= 8 || info->bmiHeader.biWidth <= 0 || info->bmiHeader.biHeight == 0 ||
+            info->bmiHeader.biHeight == (LONG)0x80000000L)
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
 
         DWORD compression = info->bmiHeader.biCompression;
         if (compression != BI_RGB && compression != BI_BITFIELDS)
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
+        if (compression == BI_BITFIELDS && infoSize < (int)(sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD)))
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
+
+        DWORD absHeight = (DWORD)(info->bmiHeader.biHeight > 0 ? info->bmiHeader.biHeight : -info->bmiHeader.biHeight);
+        DWORD width = (DWORD)info->bmiHeader.biWidth;
+        DWORD bpp = (DWORD)info->bmiHeader.biBitCount;
+        if (bpp == 0 || width > (0xffffffffUL - 31UL) / bpp)
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
+        DWORD stride = ((width * bpp + 31UL) / 32UL) * 4UL;
+        if (stride == 0 || absHeight > 0x7fffffffu / stride)
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
+        UINT dibSize = stride * absHeight;
 
         hBitmap = CreateDIBSection(NULL, info, DIB_RGB_COLORS, &bits, NULL, 0);
-        if (hBitmap == NULL)
+        if (hBitmap == NULL || bits == NULL)
             throw CKitException(*(CKitException*)FormatString(buffer, "Internal error: CreateDibSection() failed"));
 
-        // ORIGINAL BUG: the pixel read size is the rest of the file, not the DIB section's size; a .bmp with trailing
-        // bytes after the pixels writes past the end of the section's memory.
+        // FIXED (was ORIGINAL BUG): clamp the pixel read size to the DIB section's byte size so trailing bytes in
+        // a .bmp file cannot overflow the DIB buffer.
         UINT dataSize = length - header.bfOffBits;
+        if (dataSize > dibSize)
+            dataSize = dibSize;
         if (file.Read(bits, dataSize) != dataSize) {
             DeleteObject(hBitmap);
             hBitmap = NULL;
+            bits = NULL;
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
         }
 
@@ -132,7 +156,15 @@ void Dib::Create(int width, int height, int format)
 {
     char buffer[512];
 
+    Destroy();
+    if (width <= 0 || height == 0 || height == (int)0x80000000)
+        throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - CreateDIBSection() failed"));
+    DWORD absHeight = (DWORD)(height > 0 ? height : -height);
+
     if (format == DIB_FORMAT_RGB565 || format == DIB_FORMAT_RGB555) {
+        DWORD stride = (((DWORD)width * 2UL) + 3UL) & ~3UL;
+        if (stride == 0 || absHeight > 0x7fffffffUL / stride)
+            throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - CreateDIBSection() failed"));
         // BI_BITFIELDS: the header is followed by the red, green and blue masks.
         infoSize = sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD);
         info = (BITMAPINFO*)GlobalAlloc(GMEM_FIXED, sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD));
@@ -145,7 +177,7 @@ void Dib::Create(int width, int height, int format)
         info->bmiHeader.biPlanes = 1;
         info->bmiHeader.biBitCount = 16;
         info->bmiHeader.biCompression = BI_BITFIELDS;
-        info->bmiHeader.biSizeImage = width * height * 2;
+        info->bmiHeader.biSizeImage = stride * absHeight;
         info->bmiHeader.biXPelsPerMeter = 0;
         info->bmiHeader.biYPelsPerMeter = 0;
         info->bmiHeader.biClrUsed = 0;
@@ -161,6 +193,9 @@ void Dib::Create(int width, int height, int format)
         }
         masks[2] = RGB16_BLUE_MASK;
     } else if (format == DIB_FORMAT_RGB24) {
+        DWORD stride = (((DWORD)width * 3UL) + 3UL) & ~3UL;
+        if (stride == 0 || absHeight > 0x7fffffffUL / stride)
+            throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - CreateDIBSection() failed"));
         infoSize = sizeof(BITMAPINFOHEADER);
         info = (BITMAPINFO*)GlobalAlloc(GMEM_FIXED, sizeof(BITMAPINFOHEADER));
         if (info == NULL)
@@ -172,7 +207,7 @@ void Dib::Create(int width, int height, int format)
         info->bmiHeader.biPlanes = 1;
         info->bmiHeader.biBitCount = 24;
         info->bmiHeader.biCompression = BI_RGB;
-        info->bmiHeader.biSizeImage = width * height * 3;
+        info->bmiHeader.biSizeImage = stride * absHeight;
         info->bmiHeader.biXPelsPerMeter = 0;
         info->bmiHeader.biYPelsPerMeter = 0;
         info->bmiHeader.biClrUsed = 0;
@@ -180,9 +215,13 @@ void Dib::Create(int width, int height, int format)
     }
 
     // LOGIC NOTE: any other format leaves info unset, so CreateDIBSection fails and the throw below reports it.
-    hBitmap = CreateDIBSection(NULL, info, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (hBitmap == NULL || bits == NULL)
+    if (info == NULL)
         throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - CreateDIBSection() failed"));
+    hBitmap = CreateDIBSection(NULL, info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (hBitmap == NULL || bits == NULL) {
+        Destroy();
+        throw CKitException(*(CKitException*)FormatString(buffer, "Internal error - CreateDIBSection() failed"));
+    }
 
     UpdateLayout();
 
@@ -194,6 +233,8 @@ void Dib::Create(int width, int height, int format)
 // 0x00401870
 void Dib::UpdateLayout()
 {
+    if (info == NULL || bits == NULL)
+        return;
     BITMAPINFOHEADER& header = info->bmiHeader;
 
     switch (header.biBitCount) {
@@ -210,13 +251,19 @@ void Dib::UpdateLayout()
         bytesPerPixel = 1;
         break;
     case 16: {
-        const DWORD* masks = (const DWORD*)info->bmiColors;
-        if (masks[0] == RGB555_RED_MASK && masks[1] == RGB555_GREEN_MASK && masks[2] == RGB16_BLUE_MASK)
+        if (header.biCompression == BI_BITFIELDS && infoSize >= (int)(sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD))) {
+            const DWORD* masks = (const DWORD*)info->bmiColors;
+            if (masks[0] == RGB555_RED_MASK && masks[1] == RGB555_GREEN_MASK && masks[2] == RGB16_BLUE_MASK)
+                format = DIB_FORMAT_RGB555;
+            else if (masks[0] == RGB565_RED_MASK && masks[1] == RGB565_GREEN_MASK && masks[2] == RGB16_BLUE_MASK)
+                format = DIB_FORMAT_RGB565;
+            else
+                format = DIB_FORMAT_UNKNOWN;
+        } else if (header.biCompression == BI_RGB) {
             format = DIB_FORMAT_RGB555;
-        else if (masks[0] == RGB565_RED_MASK && masks[1] == RGB565_GREEN_MASK && masks[2] == RGB16_BLUE_MASK)
-            format = DIB_FORMAT_RGB565;
-        else
+        } else {
             format = DIB_FORMAT_UNKNOWN;
+        }
         bytesPerPixel = 2;
         break;
     }
@@ -236,9 +283,9 @@ void Dib::UpdateLayout()
 
     int rowBytes;
     if (format == DIB_FORMAT_1BIT)
-        rowBytes = header.biWidth / 8;
+        rowBytes = (header.biWidth + 7) / 8;
     else if (format == DIB_FORMAT_4BIT)
-        rowBytes = header.biWidth / 2;
+        rowBytes = (header.biWidth + 1) / 2;
     else
         rowBytes = header.biWidth * bytesPerPixel;
 
@@ -272,12 +319,15 @@ void Dib::Destroy()
     format = DIB_FORMAT_UNKNOWN;
     pitch = 0;
     bytesPerPixel = 0;
+    origin = NULL;
 }
 
 // Copies part of the surface to a device context (the window, in OnPaint). W / h of -1 mean the whole bitmap.
 // 0x00401a10
 void Dib::Paint(CDC* pDC, int x, int y, int srcX, int srcY, int w, int h)
 {
+    if (pDC == NULL || hBitmap == NULL || info == NULL)
+        return;
     CBitmap bitmap;
     {
         CDC dc;
@@ -291,7 +341,8 @@ void Dib::Paint(CDC* pDC, int x, int y, int srcX, int srcY, int w, int h)
 
             CBitmap* oldBitmap = dc.SelectObject(&bitmap);
             pDC->BitBlt(x, y, w, abs(h), &dc, srcX, srcY, SRCCOPY);
-            dc.SelectObject(oldBitmap);
+            if (oldBitmap != NULL)
+                dc.SelectObject(oldBitmap);
 
             bitmap.Detach();
         }
@@ -303,25 +354,31 @@ void Dib::Paint(CDC* pDC, int x, int y, int srcX, int srcY, int w, int h)
 // 0x00401b70
 void Dib::FillRect(int x, int y, int w, int h, COLORREF colour)
 {
+    if (info == NULL || origin == NULL || w <= 0 || h <= 0)
+        return;
+    int width = info->bmiHeader.biWidth;
     if (x < 0) {
+        if (w <= -x)
+            return;
         w += x;
         x = 0;
     }
-    int width = info->bmiHeader.biWidth;
-    if (x + w > width)
-        w = width - x;
-    if (w <= 0)
+    if (x >= width)
         return;
+    if (w > width - x)
+        w = width - x;
 
+    int height = abs(info->bmiHeader.biHeight);
     if (y < 0) {
+        if (h <= -y)
+            return;
         h += y;
         y = 0;
     }
-    int height = abs(info->bmiHeader.biHeight);
-    if (y + h > height)
-        h = height - y;
-    if (h <= 0)
+    if (y >= height)
         return;
+    if (h > height - y)
+        h = height - y;
 
     BYTE red = GetRValue(colour);
     BYTE green = GetGValue(colour);
@@ -337,8 +394,15 @@ void Dib::FillRect(int x, int y, int w, int h, COLORREF colour)
                 p[2] = red;
             }
         }
-    } else {
-        // ORIGINAL QUIRK: 32-bit surfaces also get 16-bit words (never happens: Hatchery's surfaces are 24-bit)
+    } else if (format == DIB_FORMAT_RGB32) {
+        // FIXED (was ORIGINAL QUIRK): write 32-bit BGRX pixels for 32-bit surfaces instead of 16-bit words.
+        DWORD pixel = ((DWORD)red << 16) | ((DWORD)green << 8) | (DWORD)blue;
+        for (int i = 0; i < h; i++, row += pitch) {
+            DWORD* p = (DWORD*)row;
+            for (int col = 0; col < w; col++)
+                p[col] = pixel;
+        }
+    } else if (format == DIB_FORMAT_RGB565 || format == DIB_FORMAT_RGB555) {
         WORD pixel;
         if (format == DIB_FORMAT_RGB565)
             pixel = (WORD)(((red & 0xf8) << 8) | ((green & 0xfc) << 3) | (blue >> 3));
@@ -358,20 +422,65 @@ void Dib::FillRect(int x, int y, int w, int h, COLORREF colour)
 // 0x00401d10
 void Dib::BlitTo(Dib* dest, int destX, int destY, int srcX, int srcY, int w, int h)
 {
+    if (dest == NULL || info == NULL || origin == NULL || dest->info == NULL || dest->origin == NULL)
+        return;
+    if (bytesPerPixel <= 0 || bytesPerPixel != dest->bytesPerPixel)
+        return;
+
+    int srcW = info->bmiHeader.biWidth;
+    int srcH = abs(info->bmiHeader.biHeight);
+    int dstW = dest->info->bmiHeader.biWidth;
+    int dstH = abs(dest->info->bmiHeader.biHeight);
+
     if (w == -1) {
-        w = info->bmiHeader.biWidth - srcX;
-        int destAvail = dest->info->bmiHeader.biWidth - destX;
+        w = srcW - srcX;
+        int destAvail = dstW - destX;
         if (destAvail < w)
             w = destAvail;
     }
     if (h == -1) {
-        h = abs(info->bmiHeader.biHeight) - srcY;
-        int destAvail = abs(dest->info->bmiHeader.biHeight) - destY;
+        h = srcH - srcY;
+        int destAvail = dstH - destY;
         if (destAvail < h)
             h = destAvail;
     }
 
-    UINT rowBytes = bytesPerPixel * w;
+    if (srcX < 0) {
+        destX -= srcX;
+        w += srcX;
+        srcX = 0;
+    }
+    if (destX < 0) {
+        srcX -= destX;
+        w += destX;
+        destX = 0;
+    }
+    if (srcY < 0) {
+        destY -= srcY;
+        h += srcY;
+        srcY = 0;
+    }
+    if (destY < 0) {
+        srcY -= destY;
+        h += destY;
+        destY = 0;
+    }
+
+    if (srcX >= srcW || destX >= dstW || srcY >= srcH || destY >= dstH)
+        return;
+    if (w > srcW - srcX)
+        w = srcW - srcX;
+    if (w > dstW - destX)
+        w = dstW - destX;
+    if (h > srcH - srcY)
+        h = srcH - srcY;
+    if (h > dstH - destY)
+        h = dstH - destY;
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    UINT rowBytes = (UINT)bytesPerPixel * (UINT)w;
     BYTE* srcRow = origin + srcY * pitch + srcX * bytesPerPixel;
     BYTE* dstRow = dest->origin + destY * dest->pitch + destX * dest->bytesPerPixel;
 

@@ -296,9 +296,8 @@ void Vehicle::Slot6c(int dx, int dy)
         DWORD handle;
         Object* object;
         g_objects.GetNextAssoc(pos, handle, object);
-        // ORIGINAL QUIRK: a NULL entry in the object map ends the whole walk, so passengers after it in the
-        // map would be left behind. The map is not expected to hold NULL values, so this should never happen.
-        if (object == NULL) break;
+        // FIXED (was ORIGINAL QUIRK): skip NULL map entries instead of aborting the walk.
+        if (object == NULL) continue;
         if (object->m_killed) continue;
         if (object->m_value2c == this) {  // m_value2c: the vehicle this object rides on
             object->Slot6c(dx, dy);
@@ -320,14 +319,7 @@ void Vehicle::Slot70(int x, int y)
         DWORD handle;
         Object* object;
         g_objects.GetNextAssoc(pos, handle, object);
-        if (object == NULL) break;
-        // RECONSTRUCTION NOTE: this inner loop skipping dead objects is the shape the original compiled to;
-        // it has the same effect as a plain 'continue' except at the very end of the map.
-        while (object->m_killed && pos != NULL) {
-            g_objects.GetNextAssoc(pos, handle, object);
-            if (object == NULL) goto done;
-        }
-        if (object->m_killed) break;
+        if (object == NULL || object->m_killed) continue;
         if (object->m_value2c == this) {
             if (HIBYTE(object->m_classifier.m_ids) == 4) {
                 // A creature is moved from its stored m_x / m_y rather than through Slota0 / Slota4.
@@ -340,7 +332,6 @@ void Vehicle::Slot70(int x, int y)
             }
         }
     }
-done:
     CompoundObject::Slot70(x, y);
 }
 
@@ -359,24 +350,25 @@ void Vehicle::UpdateSound()
         SendEvent(9, this, FALSE, 0, 0);
         m_value1dc = m_value1d8;
     }
+    int count = m_partCount > 10 ? 10 : m_partCount;
     if (m_speedX == 0 && m_speedY == 0) {
         int i = 0;
-        if (0 < m_partCount) {
+        if (0 < count) {
             do {
                 if (m_parts[i].entity != NULL)
                     m_parts[i].entity->StepAnimationAndDirty();
                 i++;
-            } while (i < m_partCount);
+            } while (i < count);
             return;
         }
     } else {
         int i = 0;
-        if (0 < m_partCount) {
+        if (0 < count) {
             do {
                 if (m_parts[i].entity != NULL)
                     m_parts[i].entity->StepAnimation();
                 i++;
-            } while (i < m_partCount);
+            } while (i < count);
         }
         // New whole-pixel position (>> 8 drops the 1/256 fraction).
         int y = (m_posY + m_speedY) >> 8;
@@ -403,11 +395,11 @@ void Vehicle::UpdateSound()
                     m_bumps |= 8;
                 }
             }
-            // ORIGINAL QUIRK: the vehicle only stops when it touches a side it was not already touching.
-            // If a script restarts it while it still touches the same wall it last hit, and drives it on
-            // into that wall, the bump set equals oldBumps and nothing stops it, so it can travel past
-            // the limit.
-            if (m_bumps != 0 && m_bumps != oldBumps) {
+            // FIXED (was ORIGINAL QUIRK): stop when touching a new side OR when still driving into an
+            // already-touched side, while still allowing the vehicle to slide along or move away from a wall.
+            bool pushingWall = ((m_bumps & 1) && m_speedX < 0) || ((m_bumps & 2) && m_speedX > 0) ||
+                               ((m_bumps & 4) && m_speedY < 0) || ((m_bumps & 8) && m_speedY > 0);
+            if (m_bumps != 0 && ((m_bumps & ~oldBumps) != 0 || pushingWall)) {
                 m_speedY = 0;
                 m_speedX = 0;
                 SyncPosition();
@@ -456,10 +448,12 @@ void Vehicle::PickUpCreatures()
     if (0 < g_creatures.GetSize()) {
         do {
             Object* creature = static_cast<Object*>(g_creatures.GetAt(i));
-            RECT bound;
-            creature->GetBound(&bound);
-            if (creature->m_value2c != this && WorldRectsOverlap(&area, &bound)) {
-                PostObjectMessage(this, creature, 4, 0, 0, 0);
+            if (creature != NULL && !creature->m_killed) {
+                RECT bound;
+                creature->GetBound(&bound);
+                if (creature->m_value2c != this && WorldRectsOverlap(&area, &bound)) {
+                    PostObjectMessage(this, creature, 4, 0, 0, 0);
+                }
             }
             i = i + 1;
         } while (i < g_creatures.GetSize());
@@ -475,7 +469,7 @@ void Vehicle::DropCreatures(int param)
     if (0 < g_creatures.GetSize()) {
         do {
             Object* creature = static_cast<Object*>(g_creatures.GetAt(i));
-            if (creature->m_value2c == this)
+            if (creature != NULL && creature->m_value2c == this)
                 PostObjectMessage(this, creature, 5, param, 0, 0);
             i++;
         } while (i < g_creatures.GetSize());
@@ -486,16 +480,18 @@ void Vehicle::DropCreatures(int param)
 // is shifted by part 0's position. Used to decide which creatures are inside the vehicle.
 // LOGIC NOTE: this is declared on Object but only makes sense for a Vehicle; it casts 'this' without a
 // check, so callers must only use it on vehicles.
-// ORIGINAL BUG: m_parts[0].entity is used without a NULL test (UpdateSound does test it). Parts can be
-// added at any index, so a vehicle whose part 0 slot was never filled crashes here.
+// FIXED (was ORIGINAL BUG): check m_parts[0].entity != NULL before dereferencing it.
 // 0x0043f7c0 (a Vehicle member in this source; the callers reach it through an Object*, so it is declared on Object): the
 // carrying area moved to part 0's position (no move without parts)
 void Object::GetCompoundBound(RECT* rect)
 {
+    if (rect == NULL) {
+        return;
+    }
     Vehicle* vehicle = static_cast<Vehicle*>(this);
     *rect = vehicle->m_area;
     int dx, dy;
-    if (vehicle->m_partCount == 0) {
+    if (vehicle->m_partCount == 0 || vehicle->m_parts[0].entity == NULL) {
         dx = 0;
         dy = 0;
     } else {
@@ -510,20 +506,21 @@ void Object::GetCompoundBound(RECT* rect)
 
 // Returns the drawing plane (depth) for a passenger, so it is drawn between the vehicle's first two parts:
 // if part 1's plane is higher than part 0's the passenger gets part 0's plane + 5, otherwise part 0's - 5.
-// ORIGINAL BUG: only m_partCount == 0 is checked. A vehicle with exactly one part (or one whose part 0
-// slot is empty) still reads m_parts[1].entity / m_parts[0].entity, and a NULL entity crashes the game.
-// ORIGINAL QUIRK: plane - 5 is not clamped, so a part 0 plane below 5 gives a negative result.
+// FIXED (was ORIGINAL BUG): check m_parts[0].entity != NULL and m_partCount > 1 && m_parts[1].entity != NULL.
+// FIXED (was ORIGINAL QUIRK): clamp plane - 5 at 0 so it never returns a negative plane.
 // 0x0043f830 (as GetCompoundBound): the plane for an object on this one, 5 in front of part 0 when part 1 is behind it
 // (the planes' low words), else 5 behind; 0 without parts
 int Object::GetCompoundPlane()
 {
     CompoundObject* compound = static_cast<CompoundObject*>(this);
-    if (compound->m_partCount == 0) {
+    if (compound->m_partCount == 0 || compound->m_parts[0].entity == NULL) {
         return 0;
     }
-    UINT plane = compound->m_parts[0].entity->m_field0c & 0xffff;  // low word of m_field0c is the plane
-    if (plane < (compound->m_parts[1].entity->m_field0c & 0xffff)) {
+    int plane = (int)(compound->m_parts[0].entity->m_field0c & 0xffff);  // low word of m_field0c is the plane
+    if (compound->m_partCount > 1 && compound->m_parts[1].entity != NULL &&
+        plane < (int)(compound->m_parts[1].entity->m_field0c & 0xffff)) {
         return plane + 5;
     }
-    return plane - 5;
+    int result = plane - 5;
+    return result < 0 ? 0 : result;
 }

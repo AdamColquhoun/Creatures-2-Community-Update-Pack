@@ -77,6 +77,9 @@ CDetailsPage::CDetailsPage()
     m_game = NULL;
     m_timer = 0;
     m_sheet = NULL;
+    m_count = 0;
+    m_width = 0;
+    m_height = 0;
 }
 
 // Remembers the owning sheet and its connection to the game.
@@ -84,7 +87,7 @@ CDetailsPage::CDetailsPage()
 void CDetailsPage::SetSheet(CBaseSheet* sheet)
 {
     m_sheet = sheet;
-    m_game = &sheet->m_game;
+    m_game = (sheet != NULL) ? &sheet->m_game : NULL;
 }
 
 // Nothing to do: the members clean themselves up.
@@ -114,6 +117,10 @@ BOOL CDetailsPage::OnInitDialog()
 {
     CString heading;
     CPropertyPage::OnInitDialog();
+    if (m_sheet == NULL)
+    {
+        return TRUE;
+    }
     SetBackground(m_sheet->m_background.hBitmap);
 
     CBitmap bitmap;
@@ -157,7 +164,7 @@ void CDetailsPage::OnShowWindow(BOOL bShow, UINT nStatus)
 // 0x00406950
 void CDetailsPage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timer && !m_sheet->m_paused)
+    if (nIDEvent == m_timer && m_sheet != NULL && !m_sheet->m_paused)
     {
         try
         {
@@ -230,7 +237,10 @@ BOOL CDetailsPage::OnSetActive()
 {
     try
     {
-        m_sheet->SetWindowPos(NULL, 0, 0, m_width, m_height, SWP_NOMOVE | SWP_NOZORDER);
+        if (m_sheet != NULL)
+        {
+            m_sheet->SetWindowPos(NULL, 0, 0, m_width, m_height, SWP_NOMOVE | SWP_NOZORDER);
+        }
         ResizeList();
         ReadOverview();
         FillList();
@@ -250,10 +260,13 @@ BOOL CDetailsPage::OnKillActive()
     RECT rect;
 
     StartTimer(FALSE);
-    ::GetWindowRect(m_sheet->m_hWnd, &rect);
-    m_width = rect.right - rect.left;
-    m_height = rect.bottom - rect.top;
-    ((CObservationSheet*)m_sheet)->RestoreSize();
+    if (m_sheet != NULL)
+    {
+        ::GetWindowRect(m_sheet->m_hWnd, &rect);
+        m_width = rect.right - rect.left;
+        m_height = rect.bottom - rect.top;
+        ((CObservationSheet*)m_sheet)->RestoreSize();
+    }
     return CPropertyPage::OnKillActive();
 }
 
@@ -261,21 +274,28 @@ BOOL CDetailsPage::OnKillActive()
 // 0x00406c10
 void CDetailsPage::OnDblclkList(NMHDR* pNMHDR, LRESULT* pResult)
 {
+    if (pResult != NULL)
+    {
+        *pResult = 0;
+    }
     CString macro;
     try
     {
         // select the double-clicked creature in the game
         const MSG* message = GetCurrentMessage();
-        POINT point = message->pt;
-        ::ScreenToClient(m_list.m_hWnd, &point);
-        int item = m_list.HitTest(point);
-        if (item != -1)
+        if (message != NULL && m_sheet != NULL)
         {
-            DWORD moniker = m_list.GetItemData(item);
-            if (moniker != 0)
+            POINT point = message->pt;
+            ::ScreenToClient(m_list.m_hWnd, &point);
+            int item = m_list.HitTest(point);
+            if (item != -1)
             {
-                macro.Format("setv norn crea %ld", moniker);
-                m_sheet->m_game.SendMacro(macro);
+                DWORD moniker = m_list.GetItemData(item);
+                if (moniker != 0)
+                {
+                    macro.Format("setv norn crea %ld", (long)moniker);
+                    m_sheet->m_game.SendMacro(macro);
+                }
             }
         }
     }
@@ -283,7 +303,6 @@ void CDetailsPage::OnDblclkList(NMHDR* pNMHDR, LRESULT* pResult)
     {
         e.Show();
     }
-    *pResult = 0;
 }
 
 // Asks the game for the overview of all creatures and parses up to 128 records; none if no creature is selected.
@@ -292,11 +311,15 @@ void CDetailsPage::OnDblclkList(NMHDR* pNMHDR, LRESULT* pResult)
 void CDetailsPage::ReadOverview()
 {
     m_count = 0;
-    if (!m_sheet->m_hasOwner)
+    if (m_sheet == NULL || !m_sheet->m_hasOwner)
     {
         return;
     }
     LPCSTR reply = m_sheet->m_game.SendMacro("inst,dde: getb ovvd,endm");
+    if (reply == NULL)
+    {
+        return;
+    }
     while (*reply != '\0' && m_count < 128)  // records beyond 128 are silently ignored
     {
         reply = m_creatures[m_count++].Parse(reply);

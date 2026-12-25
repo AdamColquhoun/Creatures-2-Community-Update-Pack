@@ -71,7 +71,7 @@ void CVersionDlg::DoDataExchange(CDataExchange* pDX)
 BOOL CVersionDlg::OnInitDialog()
 {
     CBitmapDialog::OnInitDialog();
-    m_version.Format("%s.%s   (%s)", "1.0", "37", "Release");
+    m_version.Format("%s.%s   (%s)", "1.0", "38", "Release");
     m_copyright.LoadString(IDS_COPYRIGHT);
     m_appValue = *(UINT*)(g_app + 0xb48);
     UpdateData(FALSE);

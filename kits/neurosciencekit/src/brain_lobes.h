@@ -36,6 +36,13 @@ struct Lobe {  // 0x30 bytes
         m_width = 0;
         m_height = 0;
         m_flags = 0;
+        m_dendriteCount = 0;
+        m_source0 = 0;
+        m_min0 = 0;
+        m_max0 = 0;
+        m_source1 = 0;
+        m_min1 = 0;
+        m_max1 = 0;
     }
     void Read(LPCSTR* cursor);  // the twelve numbers of one lobe from a reply cursor
 };
@@ -58,6 +65,7 @@ struct BrainLobes {  // 0xc04 bytes
     Lobe m_lobes[kMaxLobes];  // +0x000
     int m_count;              // +0xc00 lobes read
 
+    BrainLobes() : m_count(0) {}
     void Read(LPCSTR* cursor);                      // the count, then each lobe
     CString GetLobeName(int lobe) const;            // string 0xc8 + lobe for lobes 0..9, else "Mutant lobe"
     int HitTest(int x, int y, int* neuron) const;   // the lobe holding grid cell (x, y) and its neuron, -1: none

@@ -10,6 +10,7 @@ class GameLink : public COleDispatchDriver {
 public:
     BSTR buffer;  // +0x08 0x2000-byte BSTR allocated by Connect, freed by Disconnect
 
+    GameLink() : buffer(NULL) {}
     BOOL Macro(short type, LPCSTR macro, BSTR* reply);  // automation method, DISPID 10
     BOOL Connect();
     void Disconnect();

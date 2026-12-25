@@ -9,6 +9,7 @@
 // Compiler-generated, not reconstructed as source: the dynamic initializer (AFX_CLASSINIT -> AfxClassInit),
 // 0x00459b40 scalar deleting destructor, the exception frames.
 #include <windows.h>
+#include <string.h>
 #include "gallery.h"
 #include "file_path.h"
 
@@ -37,7 +38,6 @@ static const AFX_CLASSINIT _init_CGallery(RUNTIME_CLASS(CGallery));
 
 static const LONG S16_HEADER_SIZE = 6;       // the format DWORD and the WORD image count
 static const LONG S16_ENTRY_SIZE = 8;        // per image: the pixel offset, the width and the height
-static const UINT IDS_TOO_FEW_IMAGES = 0x86;  // "%4.4s" has fewer images than asked for
 static const int CACHED_FILE_COUNT = 256;    // g_galleryFiles
 static const int BACKGROUND_TAG = 0x6b636142;  // 'Back' (the room backdrop gallery)
 static const int SCHEMA_CURRENT = 2;
@@ -79,34 +79,42 @@ CGallery::CGallery(int tag, int arg, UINT size, int flag, BYTE* ok)
     m_arg = arg;
     m_refs = 1;
     DWORD format = 0;
-    int count = 0;
+    WORD fileCount = 0;
     char path[260];
-    strcpy(path, MakeFilePath(tag, "S16", 2));
+    lstrcpynA(path, MakeFilePath(tag, "S16", 2), sizeof(path));
     CFile file;
     if (!file.Open(path, CFile::modeRead | CFile::shareDenyNone, NULL)) {
         *ok = FALSE;
-        // ORIGINAL QUIRK: m_size is left uninitialised and the gallery is not registered. Harmless, because the only
-        // caller deletes it at once and the destructor does not look at m_size.
-        m_images = NULL;  // (m_size stays unset)
+        // FIXED (was ORIGINAL QUIRK): initialise m_size to 0 on open failure.
+        m_size = 0;
+        m_images = NULL;
         return;
     }
     file.Read(&format, sizeof format);
-    file.Read(&count, 2);
-    // ORIGINAL BUG: the check compares the frame count with size alone, not with arg + size. A request that starts
-    // at arg > 0 and runs past the end of the file is not cut, and the loop below reads pixel data as frame headers
-    // (giving nonsense frame sizes). When the check does fire with arg > count, size becomes negative and, as a UINT,
-    // a huge array size for new[].
-    if ((int)size > (short)count) {
-        // fewer frames in the file than asked for: the message is formatted and not used
-        // ORIGINAL QUIRK: the warning text is built and then thrown away; nothing is shown or logged.
-        CString message;
-        message.Format(IDS_TOO_FEW_IMAGES, &m_tag);
-        size = (short)count - m_arg;
-        m_arg = (short)count - size;  // (gives back m_arg itself) ORIGINAL QUIRK: a no-op assignment
+    file.Read(&fileCount, 2);
+    int total = (int)fileCount;
+    // FIXED (was ORIGINAL BUG): clamp the requested range against arg + size vs the file's total frame count,
+    // avoiding negative/wrapped sizes when arg >= total.
+    // FIXED (was ORIGINAL QUIRK): removed discarded warning CString and no-op m_arg reassignment.
+    if (m_arg < 0) {
+        m_arg = 0;
+        arg = 0;
+    }
+    if (m_arg >= total) {
+        if (size > 0) {
+            *ok = FALSE;
+            m_size = 0;
+            m_images = NULL;
+            file.Close();
+            return;
+        }
+        size = 0;
+    } else if ((int)size > total - m_arg) {
+        size = (UINT)(total - m_arg);
     }
     file.Seek(arg * S16_ENTRY_SIZE + S16_HEADER_SIZE, CFile::begin);  // to frame arg's 8-byte header
-    m_size = size;
-    m_images = new CImage[size];
+    m_size = (int)size;
+    m_images = (size > 0) ? new CImage[size] : NULL;
     for (int i = 0; i < (int)size; i++) {
         CImage* image = &m_images[i];
         file.Read(&image->m_field14, 4);  // the offset of the frame's pixels in the file
@@ -170,8 +178,8 @@ CGallery* __cdecl AcquireBacking(int tag, int arg, UINT size, int flag)
 // 0x00459f80
 void __fastcall ReleaseBacking(CGallery* gallery)
 {
-    // ORIGINAL QUIRK: the NULL test comes after gallery has already been used, so it can never prevent a crash.
-    if (--gallery->m_refs == 0 && gallery != NULL) {  // (the NULL check after the use, as in the binary)
+    // FIXED (was ORIGINAL QUIRK): check gallery != NULL before decrementing m_refs.
+    if (gallery != NULL && --gallery->m_refs == 0) {
         delete gallery;
     }
 }
@@ -207,7 +215,11 @@ void CGallery::Serialize(CArchive& ar)
     ar >> m_tag;
     ar >> m_arg;
     ar >> m_refs;
-    m_images = new CImage[m_size];
+    if (m_size < 0) {
+        m_size = 0;
+    }
+    delete[] m_images;
+    m_images = (m_size > 0) ? new CImage[m_size] : NULL;
     for (i = 0; i < m_size; i++) {
         m_images[i].Serialize(ar);
     }
@@ -217,26 +229,32 @@ void CGallery::Serialize(CArchive& ar)
         try {
             CFile file(MakeFilePath(m_tag, "S16", 2), CFile::modeRead | CFile::shareDenyNone);
             if (m_tag == BACKGROUND_TAG) {
-                // the backdrop: every image in the file (only m_size's low word is read)
-                DWORD format;
+                // the backdrop: every image in the file
+                DWORD format = 0;
+                WORD fileCount = 0;
                 file.Read(&format, sizeof format);
-                // LOGIC NOTE: the frame count is a WORD in the file but goes into an int; its upper half keeps the old
-                // value (zero in practice, as a gallery never has 65536 frames).
-                file.Read(&m_size, 2);
+                file.Read(&fileCount, 2);
+                m_size = (int)fileCount;
                 delete[] m_images;
-                m_images = new CImage[m_size];
+                m_images = (m_size > 0) ? new CImage[m_size] : NULL;
+                m_arg = 0;
+            }
+            if (m_arg < 0) {
                 m_arg = 0;
             }
             file.Seek(m_arg * S16_ENTRY_SIZE + S16_HEADER_SIZE, CFile::begin);
-            for (i = 0; i < m_size; i++) {
-                m_images[i].m_gallery = this;
-                file.Read(&m_images[i].m_field14, 4);
-                file.Read(&m_images[i].m_dim10, 2);
-                file.Read(&m_images[i].m_dim12, 2);
+            if (m_images != NULL) {
+                for (i = 0; i < m_size; i++) {
+                    m_images[i].m_gallery = this;
+                    file.Read(&m_images[i].m_field14, 4);
+                    file.Read(&m_images[i].m_dim10, 2);
+                    file.Read(&m_images[i].m_dim12, 2);
+                }
             }
             file.Close();
-        } catch (CException*) {
-            // ORIGINAL BUG: a missing S16 file is ignored and its exception never deleted (leaked)
+        } catch (CException* e) {
+            // FIXED (was ORIGINAL BUG): delete the caught MFC exception to prevent a memory leak.
+            e->Delete();
         }
     }
 }
@@ -256,7 +274,7 @@ CFile* __cdecl OpenGalleryFile(DWORD tag)
     }
     // not open: the least recently used entry (the last of equals) reopened for it
     DWORD oldest = 0xffffffff;
-    GalleryFile* slot = NULL;
+    GalleryFile* slot = &g_galleryFiles[0];
     for (int i = 0; i < CACHED_FILE_COUNT; i++) {
         if (g_galleryFiles[i].stamp <= oldest) {
             slot = &g_galleryFiles[i];
@@ -266,20 +284,25 @@ CFile* __cdecl OpenGalleryFile(DWORD tag)
     if (slot->file != NULL) {
         slot->file->Close();
         delete slot->file;
+        slot->file = NULL;
     }
     slot->tag = tag;
     try {
         slot->file = new CFile(MakeFilePath(tag, "S16", 2), CFile::modeRead | CFile::shareDenyNone);
     } catch (CFileException* e) {
         // recorded as render error 0x8aaa0005 at Sprites.cpp line 109, the message appended to the last path
-        // ORIGINAL BUG: the exception is never deleted (leaked)
+        // FIXED (was ORIGINAL BUG): delete the caught CFileException after extracting its message.
         slot->file = NULL;
         char message[256];
         e->GetErrorMessage(message, 256, NULL);
+        e->Delete();
         g_renderResult = 0x8aaa0005;
         g_renderErrorLine = 109;
-        strcat(g_lastFilePath, message);
-        strcpy(g_renderErrorFile, "C:\\C2Dev\\Small Furries\\Sprites.cpp");
+        size_t curLen = strlen(g_lastFilePath);
+        if (curLen < MAX_PATH - 1) {
+            lstrcpynA(g_lastFilePath + curLen, message, (int)(MAX_PATH - curLen));
+        }
+        lstrcpynA(g_renderErrorFile, "C:\\C2Dev\\Small Furries\\Sprites.cpp", 0x104);
     }
     slot->stamp = ++g_galleryFileStamp;
     return slot->file;

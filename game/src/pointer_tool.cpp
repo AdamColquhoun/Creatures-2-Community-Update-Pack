@@ -11,6 +11,7 @@
 // FireToolEvent / FindPickable, pointer tool members in the original, are reconstructed as SimpleObject members
 // (src/simple_object.cpp: SimpleObject::ActivateUnderPointer calls them on the object it runs for).
 #include <windows.h>
+#include <string.h>
 #include "pointer_tool.h"
 #include "creature.h"
 
@@ -69,6 +70,7 @@ PointerTool::PointerTool()
     m_tipY = 2;
     m_value24c = 0;
     m_bubble = NULL;
+    m_text[0] = '\0';
     g_pointer = this;
 }
 
@@ -117,7 +119,9 @@ void PointerTool::UpdateSound()
         FollowPointer();
         return;
     }
-    m_part->StepAnimationAndDirty();
+    if (m_part != NULL) {
+        m_part->StepAnimationAndDirty();
+    }
 }
 
 // Pick-up message. A creature cannot take the hand: it gets a stimulus instead (ApplyStimulus).
@@ -180,6 +184,9 @@ void PointerTool::PickUp(Object* from)
 // 0x0043d080
 void PointerTool::SetPermissions(int preset, BYTE b3)
 {
+    if (preset < 0 || preset >= 5) {
+        return;
+    }
     for (int i = 0; i < 3; i++)
         m_bytes220[i] = g_toolPermissions[preset][i];
     m_bytes220[3] = b3;
@@ -209,6 +216,7 @@ void PointerTool::Serialize(CArchive& ar)
     int count = m_value1e0 == 2 ? 0x25 : 0x19;
     for (int i = 0; i < count; i++)
         ar >> (BYTE&)m_text[i];
+    m_text[count - 1] = '\0';
     if (m_value14 == 1)
         AttachToPointer();
     SetHelpTarget(this, 0x24, 0xef);
@@ -223,25 +231,11 @@ void PointerTool::Serialize(CArchive& ar)
 // 0x0043d370
 void PointerTool::SayTyped(const char* text)
 {
-    UINT remaining = 0xffffffff;
-    const char* scan = text;
-    do {
-        if (remaining == 0) {
-            break;
-        }
-        remaining--;
-    } while (*scan++ != '\0');
-    UINT length = ~remaining;
-    const char* src = text;
-    char* dst = m_text;
-    for (UINT words = length >> 2; words != 0; words--) {
-        *reinterpret_cast<DWORD*>(dst) = *reinterpret_cast<const DWORD*>(src);
-        src += 4;
-        dst += 4;
+    if (text == NULL) {
+        text = "";
     }
-    for (UINT bytes = length & 3; bytes != 0; bytes--) {
-        *dst++ = *src++;
-    }
+    strncpy(m_text, text, sizeof(m_text) - 1);
+    m_text[sizeof(m_text) - 1] = '\0';
     if (m_bubble != NULL) {
         m_bubble->Kill();
     }
@@ -263,54 +257,34 @@ void PointerTool::SayTyped(const char* text)
 
 // A key was typed: shows the text so far in a typing bubble (no time limit), creating the bubble if needed;
 // when the text is empty the bubble is removed.
-// ORIGINAL QUIRK: HandleTypedKey calls this after every key, even one that changes nothing. With no text
-// typed and no bubble (for example Backspace pressed on an empty line), an empty typing bubble appears; the
-// next such key removes it again.
+// FIXED (was ORIGINAL QUIRK): do not create an empty typing bubble when text is empty; if a bubble exists,
+// kill it and clear m_bubble.
 // 0x0043d470
 void PointerTool::TypeText(const char* text)
 {
+    if (text == NULL || *text == '\0') {
+        if (m_bubble != NULL) {
+            m_bubble->Kill();
+            m_bubble = NULL;
+        }
+        return;
+    }
     if (m_bubble == NULL) {
         m_bubble = MakeBubble(text, 0, TRUE, 0, 9999);
         return;
     }
     m_bubble->SetText(text);
-    if (*text == '\0') {
-        m_bubble->Kill();
-        m_bubble = NULL;
-    }
 }
 
 // Says a line picked from the speech toolbar's history: like SayTyped, without updating the history.
-// LOGIC NOTE: the copy into m_text (37 bytes) is unchecked. It is safe only because the history list is a
-// drop-down list (not editable) that holds lines typed through the 36-character limit, or loaded from a save.
 // 0x0043d4d0
 void PointerTool::Say(const char* text)
 {
-    unsigned int remaining = 0xffffffff;
-    const char* scan = text;
-    char c;
-    do {
-        if (remaining == 0) {
-            break;
-        }
-        remaining = remaining - 1;
-        c = *scan;
-        scan = scan + 1;
-    } while (c != '\0');
-    unsigned int length = ~remaining;
-
-    const char* src = scan - length;
-    char* dst = m_text;
-    for (unsigned int words = length >> 2; words != 0; words = words - 1) {
-        *reinterpret_cast<DWORD*>(dst) = *reinterpret_cast<const DWORD*>(src);
-        src = src + 4;
-        dst = dst + 4;
+    if (text == NULL) {
+        text = "";
     }
-    for (unsigned int bytes = length & 3; bytes != 0; bytes = bytes - 1) {
-        *dst = *src;
-        src = src + 1;
-        dst = dst + 1;
-    }
+    strncpy(m_text, text, sizeof(m_text) - 1);
+    m_text[sizeof(m_text) - 1] = '\0';
 
     if (m_bubble != NULL) {
         m_bubble->Kill();

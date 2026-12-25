@@ -154,7 +154,14 @@ const AFX_INTERFACEMAP* CInjectorKitAutoProxy::GetInterfaceMap() const
 // 0x004079e0
 BOOL CInjectorKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
+    if (message == NULL) {
+        return FALSE;
+    }
+    CBaseSheet* pSheet = ((CInjectorKitApp*)AfxGetApp())->m_pSheet;
+    if (pSheet == NULL) {
+        return FALSE;
+    }
     long value = message->lVal;
-    ((CInjectorKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }

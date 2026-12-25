@@ -254,8 +254,7 @@ void CDrivesPage::OnCreatureChanged()
             EnableTimer(TRUE);
             Update();
         } else {
-            // ORIGINAL QUIRK: the timer is stopped a second time (it was stopped above)
-            EnableTimer(FALSE);
+            // FIXED (was ORIGINAL QUIRK): removed redundant second EnableTimer(FALSE) (already stopped above)
             m_painBar.SetValue(kMinLevel);
             m_hungerBar.SetValue(kMinLevel);
             m_exhaustionBar.SetValue(kMinLevel);

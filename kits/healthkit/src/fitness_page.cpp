@@ -108,10 +108,13 @@ CFitnessPage::CFitnessPage() : CBasePage(IDD_FITNESS, 0)
     for (int i = 0; i < kLights; i++) {
         m_lights[i].x = kLightPositions[i].x;
         m_lights[i].y = kLightPositions[i].y;
+        m_lights[i].organ = kNoOrgan;
+        m_lights[i].phase = 0;
     }
     // ORIGINAL QUIRK: m_sheet is never set afterwards (the class has no SetSheet; the sheet does not use this page)
     m_sheet = NULL;
     m_timerId = 0;
+    m_ticks = 0;
 }
 
 // Nothing to do here.
@@ -144,12 +147,15 @@ BOOL CFitnessPage::OnInitDialog()
 {
     CString directory;
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         SetBackground(m_sheet->m_background.hBitmap);
         directory = m_sheet->GetDirectory(kAppletDataDirectory);
         m_organImages.Load(directory + kOrganImagesFile);
-        m_organImages.images[kOverlayImage]->BuildMask(kTransparent);
+        if (kOverlayImage < m_organImages.images.GetSize())
+            m_organImages.images[kOverlayImage]->BuildMask(kTransparent);
         m_background.LoadBmp(directory + kBackgroundFile);
         m_buffer.CopyFrom(&m_background, TRUE);
         m_picture.SetBitmap(m_buffer.hBitmap);
@@ -213,10 +219,13 @@ BOOL CFitnessPage::OnKillActive()
 // its last flash), steps and draws the heartbeat trace, draws the overlay and copies the whole buffer to the picture control
 void CFitnessPage::Animate()
 {
+    if (!m_background.IsValid() || !m_buffer.IsValid())
+        return;
+    int imageCount = m_organImages.images.GetSize();
     m_background.BlitTo(&m_buffer, kBodyX, kBodyY, kBodyX, kBodyY, kBodyWidth, kBodyHeight);
     for (int i = 0; i < kLights; i++) {
         OrganLight& light = m_lights[i];
-        if (light.organ == kNoOrgan)
+        if (light.organ < 0 || light.organ >= m_organs.m_count)
             continue;
         light.phase++;
         const Organ& organ = m_organs.m_organs[light.organ];
@@ -226,14 +235,18 @@ void CFitnessPage::Animate()
                 m_heart.m_phase = 0;
         }
         int image = light.phase < kFlashSteps ? s_flashImages[light.phase] : s_flashImages[0];
-        m_organImages.images[image]->Draw(&m_buffer, light.x, light.y);
+        if (image >= 0 && image < imageCount)
+            m_organImages.images[image]->Draw(&m_buffer, light.x, light.y);
     }
-    // ORIGINAL BUG: no check that GetDC succeeded (CBrainMonitorPage::DrawLobes checks): a NULL DC is dereferenced below
+    // FIXED (was ORIGINAL BUG): check that GetDC succeeded before using or releasing pDC
     CDC* pDC = m_picture.GetDC();
+    if (pDC == NULL)
+        return;
     for (int step = 0; step < kTraceStepsPerTick; step++)
         m_heart.Step();
     m_heart.Draw(&m_buffer, kTraceX, kTraceY);
-    m_organImages.images[kOverlayImage]->DrawBlended(&m_buffer, kBodyX, kBodyY, kOverlayAlpha);
+    if (kOverlayImage < imageCount)
+        m_organImages.images[kOverlayImage]->DrawBlended(&m_buffer, kBodyX, kBodyY, kOverlayAlpha);
     m_buffer.Paint(pDC, 0, 0, 0, 0, -1, -1);
     m_picture.ReleaseDC(pDC);
 }
@@ -244,7 +257,7 @@ void CFitnessPage::Animate()
 void CFitnessPage::OnCreatureChanged()
 {
     CWaitDialog wait;
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
     try
     {
@@ -253,8 +266,8 @@ void CFitnessPage::OnCreatureChanged()
             m_organs.Load(&m_sheet->m_game);
             EnableTimer(TRUE);
             for (int i = 0; i < kLights; i++) {
-                // ORIGINAL BUG: checks i, not the organ index kFirstLightOrgan + i, against the organ count (Animate reads past the table)
-                m_lights[i].organ = i < m_organs.m_count ? kFirstLightOrgan + i : kNoOrgan;
+                // FIXED (was ORIGINAL BUG): check the actual organ index kFirstLightOrgan + i against m_organs.m_count
+                m_lights[i].organ = (kFirstLightOrgan + i < m_organs.m_count) ? kFirstLightOrgan + i : kNoOrgan;
                 m_lights[i].phase = 0;
             }
             wait.DestroyWindow();
@@ -265,6 +278,8 @@ void CFitnessPage::OnCreatureChanged()
     }
     catch (CKitException e)
     {
+        if (wait.m_hWnd != NULL)
+            wait.DestroyWindow();
         EnableTimer(FALSE);
         e.Show();
     }
@@ -274,6 +289,8 @@ void CFitnessPage::OnCreatureChanged()
 // 0x00409290
 void CFitnessPage::UpdateOrgans()
 {
+    if (m_sheet == NULL)
+        return;
     try
     {
         if (m_sheet->m_hasOwner)

@@ -101,22 +101,16 @@ const AFX_MSGMAP* CBasePage::GetMessageMap() const
 void CBasePage::SetBackground(HBITMAP hBitmap)
 {
     BITMAP bm;
-    // ORIGINAL BUG: width and height are swapped below, so a non-square tile is drawn cropped
-    // or with gaps. Harmless if every page background is square.
+    // FIXED (was ORIGINAL BUG): store bmWidth in m_tileWidth and bmHeight in m_tileHeight (and require positive dimensions).
 
-    if (hBitmap == NULL) {
-        m_tileWidth = 0;
-        m_tileHeight = 0;
-        m_hBackground = NULL;
-    } else {
-        if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0) {
-            m_hBackground = hBitmap;
-            m_tileWidth = bm.bmHeight;
-            m_tileHeight = bm.bmWidth;
-            return;
-        }
+    m_tileWidth = 0;
+    m_tileHeight = 0;
+    m_hBackground = NULL;
+    if (hBitmap != NULL && ::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+        m_hBackground = hBitmap;
+        m_tileWidth = bm.bmWidth;
+        m_tileHeight = bm.bmHeight;
     }
-    return;
 }
 
 // Paints the page background by tiling the bitmap; falls back to the default erase if none is set.
@@ -124,9 +118,15 @@ void CBasePage::SetBackground(HBITMAP hBitmap)
 BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground != NULL)
+    if (pDC != NULL && m_hBackground != NULL && m_tileWidth > 0 && m_tileHeight > 0)
     {
-        memDC.Attach(::CreateCompatibleDC(pDC->GetSafeHdc()));
+        HDC hMemDC = ::CreateCompatibleDC(pDC->GetSafeHdc());
+        if (hMemDC == NULL)
+            return FALSE;
+        if (!memDC.Attach(hMemDC)) {
+            ::DeleteDC(hMemDC);
+            return FALSE;
+        }
 
         CGdiObject* pOld = CDC::SelectGdiObject(
             memDC.m_hDC, CGdiObject::FromHandle(m_hBackground)->GetSafeHandle());
@@ -142,7 +142,8 @@ BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
             }
         }
 
-        CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
+        if (pOld != NULL)
+            CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
         return TRUE;
     }
     return FALSE;

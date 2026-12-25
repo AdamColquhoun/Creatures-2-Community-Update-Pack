@@ -137,6 +137,8 @@ const AFX_MSGMAP* CStatisticsPage::GetMessageMap() const
 BOOL CStatisticsPage::OnInitDialog()
 {
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     CString dir;
     try
     {
@@ -145,26 +147,28 @@ BOOL CStatisticsPage::OnInitDialog()
         m_background.LoadBmp(dir + "StatBack.bmp");
         m_sprites.Load(dir + "StatSprites.s16");
 
-        // Lays a score bar over its placeholder control, if the dialog has it.
-        // LOGIC NOTE: no check that the file has at least 5 images; a shorter file reads past the image array.
-        Sprite* overflow = m_sprites.images[kOverflowSprite];
-        auto createBar = [&](CScoreBar& bar, int frameId, int spriteIndex) {
-            CWnd* frame = GetDlgItem(frameId);
-            if (frame != NULL)
-            {
-                RECT rect;
-                ::GetWindowRect(frame->m_hWnd, &rect);
-                ScreenToClient(&rect);
-                bar.Create(&m_background, m_sprites.images[spriteIndex], overflow, rect, this);
-            }
-        };
-        // ORIGINAL QUIRK: scores 3, 4 and 5 all draw sprite image 3 (the file's images 0..3 are the units, 4 the overflow).
-        createBar(m_score5, IDC_SCORE5_FRAME, 3);
-        createBar(m_score1, IDC_SCORE1_FRAME, 1);
-        createBar(m_score0, IDC_SCORE0_FRAME, 0);
-        createBar(m_score2, IDC_SCORE2_FRAME, 2);
-        createBar(m_score3, IDC_SCORE3_FRAME, 3);
-        createBar(m_score4, IDC_SCORE4_FRAME, 3);
+        // Lays a score bar over its placeholder control, if the dialog has it and the sprites loaded.
+        if (m_sprites.images.GetSize() > kOverflowSprite)
+        {
+            Sprite* overflow = m_sprites.images[kOverflowSprite];
+            auto createBar = [&](CScoreBar& bar, int frameId, int spriteIndex) {
+                CWnd* frame = GetDlgItem(frameId);
+                if (frame != NULL)
+                {
+                    RECT rect;
+                    ::GetWindowRect(frame->m_hWnd, &rect);
+                    ScreenToClient(&rect);
+                    bar.Create(&m_background, m_sprites.images[spriteIndex], overflow, rect, this);
+                }
+            };
+            // ORIGINAL QUIRK: scores 3, 4 and 5 all draw sprite image 3 (the file's images 0..3 are the units, 4 the overflow).
+            createBar(m_score5, IDC_SCORE5_FRAME, 3);
+            createBar(m_score1, IDC_SCORE1_FRAME, 1);
+            createBar(m_score0, IDC_SCORE0_FRAME, 0);
+            createBar(m_score2, IDC_SCORE2_FRAME, 2);
+            createBar(m_score3, IDC_SCORE3_FRAME, 3);
+            createBar(m_score4, IDC_SCORE4_FRAME, 3);
+        }
         EnableTimer(TRUE);
     }
     catch (CKitException e)
@@ -178,7 +182,7 @@ BOOL CStatisticsPage::OnInitDialog()
 // 0x00408630
 void CStatisticsPage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timer && !m_sheet->m_paused)
+    if (nIDEvent == m_timer && m_sheet != NULL && !m_sheet->m_paused)
     {
         UpdateTime();
         UpdateScores();
@@ -222,10 +226,13 @@ void CStatisticsPage::EnableTimer(BOOL enable)
 
 // Asks the game for the time it has run and shows it as "n days, n hours, n mins".
 // 0x00408710
-// ORIGINAL QUIRK: unlike UpdateScores, it does not check m_hWnd before polling the game and setting the text.
+// FIXED (was ORIGINAL QUIRK): check m_hWnd and m_sheet before polling the game and updating the text control
 void CStatisticsPage::UpdateTime()
 {
-    CString unused;  // ORIGINAL QUIRK: a fourth CString local is constructed and destroyed but never used
+    if (m_hWnd == NULL || m_sheet == NULL)
+        return;
+
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     CString days;
     CString hours;
     CString mins;
@@ -233,6 +240,8 @@ void CStatisticsPage::UpdateTime()
     try
     {
         LPCSTR reply = m_sheet->m_game.SendMacro("inst,dde: putv hour,dde: putv mins,endm");
+        if (!IsReplyValid(reply))
+            return;
         int totalHours = ReadReplyInt(&reply);
         int minutes = ReadReplyInt(&reply);
         int dayCount = totalHours / kHoursPerDay;
@@ -278,12 +287,12 @@ void CStatisticsPage::UpdateTime()
 }
 
 // Asks the game for the six scores and passes them to the score bars.
-// ORIGINAL BUG: if OnInitDialog failed to load the artwork (or a placeholder control is missing), a bar was never
-// created, and SetScore then dereferences its NULL image header: the kit crashes on the next refresh.
+// FIXED (was ORIGINAL BUG): check each bar's window / image validity before calling SetScore (and read all six
+// values in order so a missing bar does not shift the remaining scores)
 // 0x00408910
 void CStatisticsPage::UpdateScores()
 {
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
 
     try
@@ -292,12 +301,24 @@ void CStatisticsPage::UpdateScores()
             "inst,dde: putv scor 0,dde: putv scor 1,dde: putv scor 2,dde: putv scor 3,dde: putv scor 4,dde: putv scor 5,endm");
         if (IsReplyValid(reply))
         {
-            m_score0.SetScore(ReadReplyInt(&reply));
-            m_score1.SetScore(ReadReplyInt(&reply));
-            m_score2.SetScore(ReadReplyInt(&reply));
-            m_score3.SetScore(ReadReplyInt(&reply));
-            m_score4.SetScore(ReadReplyInt(&reply));
-            m_score5.SetScore(ReadReplyInt(&reply));
+            int s0 = ReadReplyInt(&reply);
+            int s1 = ReadReplyInt(&reply);
+            int s2 = ReadReplyInt(&reply);
+            int s3 = ReadReplyInt(&reply);
+            int s4 = ReadReplyInt(&reply);
+            int s5 = ReadReplyInt(&reply);
+            if (m_score0.m_hWnd != NULL && m_score0.m_image.IsValid())
+                m_score0.SetScore(s0);
+            if (m_score1.m_hWnd != NULL && m_score1.m_image.IsValid())
+                m_score1.SetScore(s1);
+            if (m_score2.m_hWnd != NULL && m_score2.m_image.IsValid())
+                m_score2.SetScore(s2);
+            if (m_score3.m_hWnd != NULL && m_score3.m_image.IsValid())
+                m_score3.SetScore(s3);
+            if (m_score4.m_hWnd != NULL && m_score4.m_image.IsValid())
+                m_score4.SetScore(s4);
+            if (m_score5.m_hWnd != NULL && m_score5.m_image.IsValid())
+                m_score5.SetScore(s5);
         }
     }
     catch (CKitException e)

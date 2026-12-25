@@ -18,15 +18,15 @@
 // Queues a message from one object to another. delay 0 goes into the ring (dropped when the ring is full); any
 // other delay goes into the first free entry of the delayed list, due at g_tick + delay (dropped when all 40 are taken).
 // Objects are stored by handle, so a message to an object that has gone simply finds nothing later.
-// ORIGINAL BUG: only `to` is checked; a NULL `from` crashes on from->m_handle. The "spas" macro command can pass one
-// when its first handle names no object.
+// FIXED (was ORIGINAL BUG): check `from` as well as `to` for NULL so a missing sender (e.g. from "spas")
+// does not crash on from->m_handle; also guard against negative delay or m_due wrapping to 0.
 // 0x00430970
 void __cdecl PostObjectMessage(Object* from, Object* to, int message, int param1, int param2, int delay)
 {
-    if (to == NULL) {
+    if (from == NULL || to == NULL) {
         return;
     }
-    if (delay == 0) {
+    if (delay <= 0) {
         ObjectMessage* next = g_messageHead + 1;
         if (next >= g_messageRing + 40) {
             next = g_messageRing;
@@ -57,9 +57,11 @@ void __cdecl PostObjectMessage(Object* from, Object* to, int message, int param1
         entry.m_message = message;
         entry.m_param1 = param1;
         entry.m_param2 = param2;
-        // LOGIC NOTE: m_due 0 marks a free entry. A due tick that comes out as 0 (a negative delay, or g_tick wrapping)
-        // leaves the entry looking free while g_delayedCount still counts it.
-        entry.m_due = g_tick + delay;
+        DWORD due = (DWORD)(g_tick + delay);
+        if (due == 0) {
+            due = 1;  // 0 marks a free entry
+        }
+        entry.m_due = due;
         g_delayedCount++;
     }
 }
@@ -128,6 +130,9 @@ void __cdecl ForgetObjectMessages(Object* object)
             }
         } while (more);
         g_messageTail = dest + 1;
+        if (g_messageTail >= g_messageRing + 40) {
+            g_messageTail = g_messageRing;
+        }
     }
 
     if (g_delayedCount > 0) {

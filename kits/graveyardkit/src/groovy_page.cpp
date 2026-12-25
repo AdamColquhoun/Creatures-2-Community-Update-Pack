@@ -29,8 +29,7 @@
 
 static const UINT IDD_GROOVY = 0x87;           // dialog "Groovy" (no controls)
 static const UINT kTimerId = 0x2a;
-static const UINT kFirstInterval = 50;         // ms: the timer OnInitDialog starts
-static const UINT kInterval = 100;             // ms: the timer OnSetActive starts when none runs
+static const UINT kInterval = 50;              // ms: consistent animation timer interval
 static const int kCanvasFormat = 6;            // Dib::Create: 24-bit BGR
 static const int kSquaresPerTick = 10;
 static const int kSquareSize = 64;
@@ -42,6 +41,17 @@ static const int kRestartAt = 150;
 // Dib::Tint shifts every channel by (value - 0x80): the phase's colour channel gains 4, the other two lose 2
 static const int kChannelUp = 0x84;
 static const int kChannelDown = 0x7e;
+
+struct ScopedWindowDC {
+    CWnd* m_wnd;
+    CDC* m_dc;
+    explicit ScopedWindowDC(CWnd* wnd) : m_wnd(wnd), m_dc(wnd != NULL ? wnd->GetDC() : NULL) {}
+    ~ScopedWindowDC()
+    {
+        if (m_dc != NULL)
+            m_wnd->ReleaseDC(m_dc);
+    }
+};
 
 int CGroovyPage::s_tick = 0;
 
@@ -118,7 +128,7 @@ BOOL CGroovyPage::OnInitDialog()
         CRect client;
         GetClientRect(&client);
         m_canvas.Create(client.Width(), client.Height(), kCanvasFormat);
-        m_timer = SetTimer(kTimerId, kFirstInterval, NULL);
+        m_timer = SetTimer(kTimerId, kInterval, NULL);
     } catch (CKitException e) {
         e.Show();
     }
@@ -138,11 +148,13 @@ void CGroovyPage::OnTimer(UINT nIDEvent)
 // 0x00407a70: ten squares at random places, tinted with the phase's colour, then the canvas is painted onto the page
 void CGroovyPage::Animate()
 {
+    if (!m_canvas.IsValid())
+        return;
+
     int red, green, blue;
 
-    // ORIGINAL QUIRK: the counter is incremented before the test and reset to 0 after tick 150, so the green phase lasts
-    // 49 ticks (1..49), the red 50 and the blue 51 (100..150)
-    if (++s_tick < kRedFrom) {
+    // FIXED (was ORIGINAL QUIRK): test s_tick before incrementing and wrap modulo kRestartAt so green, red and blue each last 50 ticks (0..49, 50..99, 100..149).
+    if (s_tick < kRedFrom) {
         red = kChannelDown;
         green = kChannelUp;
         blue = kChannelDown;
@@ -154,29 +166,32 @@ void CGroovyPage::Animate()
         red = kChannelDown;
         green = kChannelDown;
         blue = kChannelUp;
-        if (s_tick >= kRestartAt)
-            s_tick = 0;
     }
+    if (++s_tick >= kRestartAt)
+        s_tick = 0;
     COLORREF colour = RGB(red, green, blue);
 
-    for (int i = 0; i < kSquaresPerTick; i++) {
-        // the canvas size is read again for every square; a bottom-up DIB has a negative height
-        int x = rand() * (m_canvas.info->bmiHeader.biWidth - (kSquareSize + 1)) / kRandMax;
-        int y = rand() * (abs(m_canvas.info->bmiHeader.biHeight) - (kSquareSize + 1)) / kRandMax;
-        m_canvas.Tint(x, y, kSquareSize, kSquareSize, colour);
+    int maxX = m_canvas.info->bmiHeader.biWidth - (kSquareSize + 1);
+    int maxY = abs(m_canvas.info->bmiHeader.biHeight) - (kSquareSize + 1);
+    if (maxX > 0 && maxY > 0) {
+        for (int i = 0; i < kSquaresPerTick; i++) {
+            int x = rand() * maxX / kRandMax;
+            int y = rand() * maxY / kRandMax;
+            m_canvas.Tint(x, y, kSquareSize, kSquareSize, colour);
+        }
     }
 
-    CDC* dc = GetDC();
-    // ORIGINAL BUG: the window DC from GetDC is never released (no ReleaseDC): every tick leaks one
-    if (dc != NULL)
-        m_canvas.Paint(dc, 0, 0, 0, 0, -1, -1);
+    // FIXED (was ORIGINAL BUG): release the window DC with ReleaseDC on every path (including exceptions) so ticks do not leak GDI DCs.
+    ScopedWindowDC dc(this);
+    if (dc.m_dc != NULL)
+        m_canvas.Paint(dc.m_dc, 0, 0, 0, 0, -1, -1);
 }
 
 // The tab is shown: (re)starts the animation timer.
-// 0x00407ba0: the 100 ms timer unless one runs (the 50 ms one OnInitDialog started keeps running at the first activation)
+// 0x00407ba0: starts the timer at the same interval if none is running
 BOOL CGroovyPage::OnSetActive()
 {
-    // ORIGINAL QUIRK: the first activation keeps OnInitDialog's 50 ms timer, every later one starts a 100 ms timer
+    // FIXED (was ORIGINAL QUIRK): use the same 50 ms interval on re-activation as on OnInitDialog.
     if (m_timer == 0)
         m_timer = SetTimer(kTimerId, kInterval, NULL);
     return CPropertyPage::OnSetActive();
@@ -198,5 +213,6 @@ BOOL CGroovyPage::OnKillActive()
 void CGroovyPage::OnPaint()
 {
     CPaintDC dc(this);
-    m_canvas.Paint(&dc, 0, 0, 0, 0, -1, -1);
+    if (m_canvas.IsValid())
+        m_canvas.Paint(&dc, 0, 0, 0, 0, -1, -1);
 }

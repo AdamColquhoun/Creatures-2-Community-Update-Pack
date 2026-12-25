@@ -84,12 +84,11 @@ CWeatherEffect::CWeatherEffect()
 // 0x0045cf10
 CWeatherEffect::CWeatherEffect(const RECT* area, int kind)
 {
-    CHAR text[256];
     m_field20 = 0;
     m_next = NULL;
-    // ORIGINAL BUG: AcquireBacking returns NULL when the 'rain' gallery (12 images) cannot be loaded, and the debug
-    // message below reads its reference count unchecked (`cmp [eax+0x14], 1` at 0x0045cf9f). Seen on real XP through a
-    // direct call in session 64, in a world where the gallery could not be loaded.
+    // FIXED (was ORIGINAL BUG): removed unchecked debug-string dereference of m_backing (which is NULL if
+    // the 'rain' gallery failed to load).
+    // FIXED (was ORIGINAL QUIRK): removed unused wsprintfA debug message that was built and never shown.
     m_backing = AcquireBacking(0x6e696172, 0, 0xc, 0);  // 'rain' (0x6e696172) as a little-endian DWORD
     m_x = area->left;
     m_y = area->top;
@@ -101,12 +100,6 @@ CWeatherEffect::CWeatherEffect(const RECT* area, int kind)
     m_field28 = 0;
     m_field2c = 0;
     m_kind = kind;
-    // ORIGINAL QUIRK: (a debug message, built and never shown) the backing's 32-bit fields: +0x14 the reference count, +0x0c the tag,
-    // +0x10 the argument, +0x08 the size
-    int* back = (int*)m_backing;
-    if (back[5] == 1) {
-        wsprintfA(text, "Created new weather effect 0x%x, created new gallery %s %d %d. ", this, (char*)(back + 3), back[4], back[2]);
-    }
     // The covered rectangle. m_slant was just set to 0, so only the second branch can run (shared inline code).
     int slant = m_slant;
     int right;
@@ -125,32 +118,28 @@ CWeatherEffect::CWeatherEffect(const RECT* area, int kind)
 }
 
 // Takes the effect off the global list and releases its share of the rain sprite file.
-// ORIGINAL QUIRK: the debug messages are built and never shown.
-// ORIGINAL BUG: like the constructor, this reads the backing's reference count without checking for NULL,
-// so an effect whose sprite file could not be loaded crashes when it is destroyed.
+// FIXED (was ORIGINAL QUIRK): removed unused wsprintfA debug messages that were built and never shown.
+// FIXED (was ORIGINAL BUG): do not dereference m_backing when NULL, and guard list unlink and ReleaseBacking.
 // 0x0045d040
 CWeatherEffect::~CWeatherEffect()
 {
-    CHAR text[256];
-    int* back = (int*)m_backing;
-    if (back[5] < 2) {
-        wsprintfA(text, "Weather effect 0x%x destroyed, destroyed gallery. ", this);
-    } else {
-        wsprintfA(text, "Weather effect 0x%x destroyed, gallery reference count reduced to %d. ", this, back[5] - 1);
-    }
     if (g_weatherEffects == this) {
         g_weatherEffects = m_next;
-    } else {
+    } else if (g_weatherEffects != NULL) {
         CWeatherEffect* prev = g_weatherEffects;
         CWeatherEffect* cur = g_weatherEffects->m_next;
-        while (cur != this) {
+        while (cur != NULL && cur != this) {
             prev = cur;
             cur = cur->m_next;
         }
-        prev->m_next = m_next;
+        if (cur == this) {
+            prev->m_next = m_next;
+        }
     }
-    ReleaseBacking(m_backing);
-    m_backing = NULL;
+    if (m_backing != NULL) {
+        ReleaseBacking(m_backing);
+        m_backing = NULL;
+    }
 }
 
 // Loads an effect pointer from a saved world (MFC's typed extraction operator).
@@ -165,12 +154,10 @@ CArchive& __stdcall operator>>(CArchive& ar, CWeatherEffect*& pOb)
 // covered rectangle and the image number.
 // LOGIC NOTE: g_value482ce4 is a single global (the screen flashes still to show), yet every effect saves and
 // loads it, so the value from the last effect loaded is the one that counts.
-// ORIGINAL QUIRK: the "Serializing" debug message is built and never shown.
+// FIXED (was ORIGINAL QUIRK): removed unused "Serializing" debug message that was built and never shown.
 // 0x0045d100
 void CWeatherEffect::Serialize(CArchive& ar)
 {
-    char text[256];
-    wsprintfA(text, "Serializing CWeatherEffect 0x%x.", this);
     if (ar.IsLoading()) {
         ar >> g_value482ce4;
         ar >> m_backing;
@@ -299,9 +286,14 @@ void CWeatherEffect::MoveBy(int dx, int dy)
 // 0x0045d3d0
 CWeatherEffect* CWeatherEffect::Draw(RenderTarget* target, RECT* view, int a, int b)
 {
-    // Lock is inlined twice (the first copy allocates through the out-of-line helper 0x00440bb0)
-    m_backing->Image(m_kind).Lock();
-    const WORD* texture = (const WORD*)m_backing->Image(m_kind).m_data;
+    if (m_backing == NULL || m_backing->m_size <= 0) {
+        return m_next;
+    }
+    CImage& img = m_backing->Image(m_kind);
+    if (!img.Lock() || img.m_data == NULL) {
+        return m_next;
+    }
+    const WORD* texture = (const WORD*)img.m_data;
     if (m_field28 != 0) {
         int x = m_bounds.left - view->left;
         if (x > g_defaultEntityField10 / 2) {
@@ -309,16 +301,20 @@ CWeatherEffect* CWeatherEffect::Draw(RenderTarget* target, RECT* view, int a, in
         } else if (x < -(g_defaultEntityField10 / 2)) {
             x += g_defaultEntityField10;
         }
-        int lastX = view->right - view->left - 1;
+        // FIXED (was ORIGINAL QUIRK): use the full view width / height (exclusive upper bounds) so rain
+        // also draws on the view's bottom row and right-hand column.
+        int maxX = view->right - view->left;
         x += a;
         int y = m_bounds.top - view->top + b;
         WORD* line = target->m_bits;
         int pitch = target->m_pitch;
-        int lastY = view->bottom - view->top - 1;
+        int maxY = view->bottom - view->top;
         int drift = m_slant < 0 ? -(m_height * m_slant) : 0;
         int rows;
         int row;
+        int clippedTop = 0;
         if (y < 0) {
+            clippedTop = -y;
             rows = m_height + y;
             row = (m_field20 - y) & 0x3f;
             drift -= m_slant * y;
@@ -328,22 +324,23 @@ CWeatherEffect* CWeatherEffect::Draw(RenderTarget* target, RECT* view, int a, in
             line += pitch * y;
             row = m_field20;
         }
-        // ORIGINAL QUIRK: m_field2c counts from the area's top, but when that top is above the view (y < 0) the
-        // clipped rows are not taken off it, so starting / stopping rain is drawn too long / too short by the
-        // hidden rows. Only visible for a moment while rain starts or stops.
-        if (m_field28 == 2 && m_field2c < rows) {
-            rows = m_field2c;
-        } else if (m_field28 == 3) {
-            rows -= m_field2c;
-            line += m_field2c * pitch;
-            row = (row + m_field2c) & 0x3f;
-            drift += m_field2c * m_slant;
-            y += m_field2c;
+        // FIXED (was ORIGINAL QUIRK): subtract rows clipped above the top of the view from m_field2c
+        // so starting / stopping rain fronts line up accurately when the area's top is above the view.
+        int front = m_field2c - clippedTop;
+        if (front < 0) {
+            front = 0;
         }
-        // ORIGINAL QUIRK: lastY / lastX are the last row / column of the view, but the limits below stop one
-        // short of them, so rain is never drawn in the view's bottom row or right-hand column.
-        if (rows + y > lastY) {
-            rows = lastY - y;
+        if (m_field28 == 2 && front < rows) {
+            rows = front;
+        } else if (m_field28 == 3) {
+            rows -= front;
+            line += front * pitch;
+            row = (row + front) & 0x3f;
+            drift += front * m_slant;
+            y += front;
+        }
+        if (rows + y > maxY) {
+            rows = maxY - y;
         }
         const WORD* source = texture + row * 64;
         for (; rows > 0; rows--) {
@@ -353,14 +350,14 @@ CWeatherEffect* CWeatherEffect::Draw(RenderTarget* target, RECT* view, int a, in
             WORD* out;
             if (left < 0) {
                 count = m_width + left;
-                if (count > lastX) {
-                    count = lastX;
+                if (count > maxX) {
+                    count = maxX;
                 }
                 column = -left & 0x3f;
                 out = line;
             } else {
                 column = 0;
-                count = lastX - left;
+                count = maxX - left;
                 if (count > m_width) {
                     count = m_width;
                 }
@@ -380,7 +377,6 @@ CWeatherEffect* CWeatherEffect::Draw(RenderTarget* target, RECT* view, int a, in
             line += pitch;
         }
     }
-    // ORIGINAL QUIRK: the texture is locked a second time where an unlock would be expected
-    m_backing->Image(m_kind).Lock();
+    // FIXED (was ORIGINAL QUIRK): removed redundant second Lock() call at end of Draw.
     return m_next;
 }

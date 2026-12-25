@@ -152,8 +152,15 @@ const AFX_INTERFACEMAP* CHealthKitAutoProxy::GetInterfaceMap() const
 // 0x00409950
 BOOL CHealthKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
+    if (message == NULL) {
+        return FALSE;
+    }
+    CBaseSheet* pSheet = ((CHealthKitApp*)AfxGetApp())->m_pSheet;
+    if (pSheet == NULL) {
+        return FALSE;
+    }
     long value = message->lVal;
-    ((CHealthKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }
 

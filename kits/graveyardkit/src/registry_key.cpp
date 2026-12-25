@@ -2,6 +2,7 @@
 // settings. Same library code as Hatchery.exe and InjectorKit.exe. Every failure throws CKitException.
 #include <windows.h>
 #include <stddef.h>
+#include <string.h>
 
 // Layout checks; ghidra-bridge `export source-types` also reads these as type evidence.
 #define VALIDATE_SIZE(T, n) static_assert(sizeof(T) == (n), #T " size")
@@ -86,9 +87,13 @@ RegistryKey::~RegistryKey()
 void RegistryKey::Create(HKEY hParent, LPCSTR lpSubKey, DWORD* lpdwDisposition)
 {
     char buffer[512];
+    char emptyClass[] = "";
     DWORD disposition;
 
-    if (RegCreateKeyExA(hParent, lpSubKey, 0, "", 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
+    if (hKey != 0) {
+        Close();
+    }
+    if (RegCreateKeyExA(hParent, lpSubKey, 0, emptyClass, 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
     }
     if (lpdwDisposition != NULL) {
@@ -104,6 +109,9 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 {
     char buffer[512];
 
+    if (hKey != 0) {
+        Close();
+    }
     if (RegOpenKeyExA(hParent, lpSubKey, 0, KEY_ALL_ACCESS, &hKey) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
     }
@@ -114,8 +122,10 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 // 0x004083e0
 void RegistryKey::Close()
 {
-    RegCloseKey(hKey);
-    hKey = 0;
+    if (hKey != 0) {
+        RegCloseKey(hKey);
+        hKey = 0;
+    }
 }
 
 // Reads a text value (REG_SZ or REG_EXPAND_SZ, up to 2 KB). FALSE if the value is absent.
@@ -134,13 +144,14 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
     BOOL result;
 
     result = 0;
-    size = 0x800;
+    size = sizeof(data) - 1;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, data, &size);
     if (status == 0) {
         if (type != 1 && type != 2) {
             goto throw_error;
         }
-        value = (char*)data;  // LOGIC NOTE: assumes the stored string is NUL-terminated within 2 KB
+        data[size < sizeof(data) ? size : sizeof(data) - 1] = '\0';
+        value = (char*)data;
         result = 1;
     } else if (status != 2) {
         goto throw_error;
@@ -168,18 +179,21 @@ BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
     CKitException exception;
     DWORD type;
     DWORD cbData;
-    DWORD data[2];
+    DWORD data[2] = { 0, 0 };
     BOOL result;
     LONG status;
     char* src;
     char* dst;
     int count;
 
+    if (lpData == NULL) {
+        return 0;
+    }
     result = 0;
     cbData = 8;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, (LPBYTE)data, &cbData);
     if (status == 0) {
-        if (type != 3) {
+        if (type != 3 || cbData != 8) {
 LAB_004052c7:  // RECONSTRUCTION NOTE: label keeps Ghidra's name; the shared error path sits inside the type check.
             src = FormatResourceString(buffer, 0x18cf);
             count = 0x80;
@@ -215,11 +229,14 @@ BOOL RegistryKey::QueryDword(LPCSTR lpValueName, DWORD* lpData)
     DWORD* dst;
     int count;
 
+    if (lpData == NULL) {
+        return FALSE;
+    }
     found = FALSE;
     size = 4;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, (LPBYTE)&value, &size);
     if (status == 0) {
-        if (type != REG_DWORD) {
+        if (type != REG_DWORD || size != 4) {
 fail:
             src = (const DWORD*)FormatResourceString(buffer, 0x18cf);
             dst = exceptionCopy;
@@ -245,8 +262,11 @@ void RegistryKey::SetString(LPCSTR lpValueName, LPCSTR lpValue)
     char buffer[512];
     CKitException exception;
 
-    // ORIGINAL QUIRK: the size passed excludes the terminating NUL, which Windows tolerates for REG_SZ.
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue)) != 0) {
+    if (lpValue == NULL) {
+        lpValue = "";
+    }
+    // FIXED (was ORIGINAL QUIRK): include the terminating NUL byte in the size passed to RegSetValueExA for REG_SZ.
+    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue) + 1) != 0) {
         exception = *(CKitException*)FormatResourceString(buffer, 0x18d0);
         throw exception;
     }
@@ -259,7 +279,7 @@ void RegistryKey::SetBinary8(LPCSTR lpValueName, BYTE* lpData)
 {
     char buffer[512];
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
+    if (lpData == NULL || RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18d0));
     }
     return;

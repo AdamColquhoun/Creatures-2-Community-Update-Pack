@@ -4,6 +4,8 @@
 // initializer of theApp and its atexit registration, 0x004090a0 the dialog's implicit destructor and 0x004091d0 C1Word's
 // (COMDAT copies placed in this unit: InitInstance inlines the first, its unwind code calls them).
 #include <windows.h>
+#include <stdlib.h>
+#include <string.h>
 #include "nornverter_app.h"
 #include "nornverter_dialog.h"
 #include "splash_wnd.h"
@@ -62,13 +64,13 @@ BOOL CNornVerterApp::InitInstance()
     }
 
     m_appName.LoadString(IDS_APP_TITLE);
-    // ORIGINAL BUG: m_pszAppName now points into m_appName's buffer. MFC's own copy of the name is leaked, and at exit
-    // ~CWinApp passes this pointer to free(), although it never came from malloc and m_appName is already destroyed.
-    theApp.m_pszAppName = m_appName.GetBuffer(APP_TITLE_LENGTH);
+    // FIXED (was ORIGINAL BUG): free MFC's previous m_pszAppName and assign a _strdup copy instead of pointing into
+    // m_appName's internal buffer so ~CWinApp's free() receives a valid heap allocation.
+    free((void*)theApp.m_pszAppName);
+    theApp.m_pszAppName = _strdup(m_appName);
 
     CNornVerterDlg dlg;
     m_pMainWnd = &dlg;
     dlg.DoModal();
-    m_appName.ReleaseBuffer();
     return FALSE;
 }

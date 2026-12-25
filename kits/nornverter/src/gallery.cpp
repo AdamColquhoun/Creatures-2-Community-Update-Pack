@@ -57,15 +57,25 @@ CGallery::CGallery()
     m_refs = 0;
 }
 
+// Frees the frames owned by this gallery.
+// FIXED (was ORIGINAL BUG): explicitly free m_images in ~CGallery so deleted galleries do not leak their frames.
+CGallery::~CGallery()
+{
+    delete[] m_images;
+    m_images = NULL;
+}
+
 // Drops one reference and deletes the gallery when none are left.
-// ORIGINAL QUIRK: the NULL test comes after gallery->m_refs has been used, so it can never help.
-// ORIGINAL BUG: the gallery's destructor does not free m_images, so each deleted gallery leaks its frames.
+// FIXED (was ORIGINAL QUIRK): check gallery == NULL before accessing gallery->m_refs.
 // 0x0040fc10
 void __fastcall ReleaseBacking(CGallery* gallery)
 {
+    if (gallery == NULL) {
+        return;
+    }
     int refs = gallery->m_refs - 1;
     gallery->m_refs = refs;
-    if (refs == 0 && gallery != NULL) {
+    if (refs <= 0) {
         delete gallery;
     }
 }
@@ -91,8 +101,14 @@ void CGallery::Serialize(CArchive& ar)
         return;
     }
     ar >> m_size >> m_tag >> m_arg >> m_refs;
-    m_images = new CImage[m_size];
-    for (int i = 0; i < m_size; i++) {
-        m_images[i].Serialize(ar);
+    delete[] m_images;
+    m_images = NULL;
+    if (m_size < 0)
+        m_size = 0;
+    if (m_size > 0) {
+        m_images = new CImage[m_size];
+        for (int i = 0; i < m_size; i++) {
+            m_images[i].Serialize(ar);
+        }
     }
 }

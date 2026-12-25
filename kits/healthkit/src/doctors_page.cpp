@@ -129,10 +129,11 @@ BOOL CDoctorsPage::OnInitDialog()
         directory = m_sheet->GetDirectory(kAppletDataDirectory);
         medicineDirectory = directory + kMedicineDirectory;
 
-        char language[4];
-        if (GetLocaleInfo(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, language, sizeof(language)) != 0)
+        char language[4] = { 0, 0, 0, 0 };
+        if (GetLocaleInfo(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, language, sizeof(language)) >= 3)
         {
-            if (tolower(language[0]) != kEnglish[0] || tolower(language[1]) != kEnglish[1])
+            if (tolower((unsigned char)language[0]) != kEnglish[0] ||
+                tolower((unsigned char)language[1]) != kEnglish[1])
             {
                 medicineDirectory += language[0];
                 medicineDirectory += language[1];
@@ -170,11 +171,13 @@ BOOL CDoctorsPage::OnInitDialog()
 // 0x00407fb0
 void CDoctorsPage::OnUseClicked()
 {
+    if (m_sheet == NULL)
+        return;
     try
     {
-        // ORIGINAL QUIRK: UseSelected clears the selection without telling the page, so the description stays and the
-        // button stays enabled; a second click does nothing.
+        // FIXED (was ORIGINAL QUIRK): refresh description and button state after UseSelected clears the selection
         m_shelf.UseSelected(&m_sheet->m_game);
+        OnMedicineSelected(0, 0);
     }
     catch (CKitException e)
     {

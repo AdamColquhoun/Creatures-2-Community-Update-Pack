@@ -990,17 +990,18 @@ inline UINT CWnd::SetTimer(UINT nIDEvent, UINT nElapse, void (CALLBACK* lpfnTime
 inline BOOL CWnd::KillTimer(int nIDEvent) { return ::KillTimer(m_hWnd, nIDEvent); }  // afxwin2.inl
 inline BOOL CWnd::RedrawWindow(LPCRECT lpRectUpdate, CRgn* prgnUpdate, UINT flags) { return ::RedrawWindow(m_hWnd, lpRectUpdate, (HRGN)((CGdiObject*)prgnUpdate)->GetSafeHandle(), flags); }  // afxwin2.inl
 inline CDC* CWnd::GetDC() { return CDC::FromHandle(::GetDC(m_hWnd)); }  // afxwin2.inl
-inline int CWnd::ReleaseDC(CDC* pDC) { return ::ReleaseDC(m_hWnd, pDC->m_hDC); }  // afxwin2.inl
+inline int CWnd::ReleaseDC(CDC* pDC) { return pDC ? ::ReleaseDC(m_hWnd, pDC->m_hDC) : 0; }  // afxwin2.inl
 inline void CWnd::InvalidateRect(LPCRECT lpRect, BOOL bErase) { ::InvalidateRect(m_hWnd, lpRect, bErase); }  // afxwin2.inl
 inline void CWnd::ScreenToClient(LPPOINT lpPoint) const { ::ScreenToClient(m_hWnd, lpPoint); }  // afxwin2.inl
 inline int CListBox::GetCurSel() const { return (int)::SendMessage(m_hWnd, LB_GETCURSEL, 0, 0); }  // afxwin2.inl
+inline int CListBox::SetCurSel(int nSelect) { return (int)::SendMessage(m_hWnd, LB_SETCURSEL, nSelect, 0); }  // afxwin2.inl
 inline DWORD CListBox::GetItemData(int nIndex) const { return ::SendMessage(m_hWnd, LB_GETITEMDATA, nIndex, 0); }  // afxwin2.inl
 inline int CListBox::SetItemData(int nIndex, DWORD dwItemData) { return (int)::SendMessage(m_hWnd, LB_SETITEMDATA, nIndex, (LPARAM)dwItemData); }  // afxwin2.inl
 inline int CListBox::InsertString(int nIndex, LPCSTR lpszItem) { return (int)::SendMessage(m_hWnd, LB_INSERTSTRING, nIndex, (LPARAM)lpszItem); }  // afxwin2.inl
 inline void CComboBox::ResetContent() { ::SendMessage(m_hWnd, CB_RESETCONTENT, 0, 0); }  // afxwin2.inl
 inline int CComboBox::InsertString(int nIndex, LPCSTR lpszString) { return (int)::SendMessage(m_hWnd, CB_INSERTSTRING, nIndex, (LPARAM)lpszString); }  // afxwin2.inl
 inline BOOL CDC::Polyline(LPPOINT lpPoints, int nCount) { return ::Polyline(m_hDC, lpPoints, nCount); }  // afxwin1.inl
-inline BOOL CBitmap::CreateCompatibleBitmap(CDC* pDC, int nWidth, int nHeight) { return Attach(::CreateCompatibleBitmap(pDC->m_hDC, nWidth, nHeight)); }  // afxwin1.inl
+inline BOOL CBitmap::CreateCompatibleBitmap(CDC* pDC, int nWidth, int nHeight) { return pDC ? Attach(::CreateCompatibleBitmap(pDC->m_hDC, nWidth, nHeight)) : FALSE; }  // afxwin1.inl
 inline BOOL CListCtrl::DeleteAllItems() { return (BOOL)::SendMessage(m_hWnd, LVM_DELETEALLITEMS, 0, 0L); }  // afxcmn.inl
 inline BOOL CListCtrl::DeleteItem(int nItem) { return (BOOL)::SendMessage(m_hWnd, LVM_DELETEITEM, nItem, 0L); }  // afxcmn.inl
 inline int CListCtrl::GetItemCount() const { return (int)::SendMessage(m_hWnd, LVM_GETITEMCOUNT, 0, 0L); }  // afxcmn.inl

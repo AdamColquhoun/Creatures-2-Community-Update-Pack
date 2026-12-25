@@ -64,6 +64,9 @@ CompoundBubble::TextField::TextField() : text("")
 static void __thiscall ClearField(CImage* image, const RECT* rect, WORD colour);
 static void ClearField(CImage* image, const RECT* rect, WORD colour)
 {
+    if (rect->right <= rect->left || rect->bottom <= rect->top) {
+        return;
+    }
     if (!image->Lock()) {
         return;
     }
@@ -161,20 +164,24 @@ void CompoundBubble::UpdateSound()
 {
     CompoundObject::UpdateSound();
     Entity* part = m_parts[0].entity;
+    if (part == NULL || part->m_owner == NULL || part->m_owner->m_size <= 0) {
+        return;
+    }
     int i = 0;
     TextField* pf = &m_fields[0];
-    WORD shade;
-    // ORIGINAL QUIRK: with a pixel format other than 555 / 565, shade is used uninitialised (the screen is
-    // always one of the two once the game is running).
+    // FIXED (was ORIGINAL QUIRK): initialise shade to 0 so it is never used uninitialised
+    // for an unknown pixel format.
+    WORD shade = 0;
     do {
         if (pf->used != 0) {
             if (pf->colour != pf->target) {
-                // The target pixel split into 8-bit red, green and blue (the low bits carry some neighbouring
-                // channel's bits, which Fade ignores when it packs the result).
+                // Split the target pixel into 8-bit channels, masking off bits from neighbouring channels.
                 if (g_pixelFormat == 1) {
-                    shade = Fade(i, (BYTE)(pf->target >> 7), (BYTE)(pf->target >> 2), (BYTE)(pf->target << 3));
+                    shade = Fade(i, (BYTE)((pf->target >> 7) & 0xf8), (BYTE)((pf->target >> 2) & 0xf8),
+                                 (BYTE)((pf->target << 3) & 0xf8));
                 } else if (g_pixelFormat == 2) {
-                    shade = Fade(i, (BYTE)(pf->target >> 8), (BYTE)(pf->target >> 3), (BYTE)(pf->target << 3));
+                    shade = Fade(i, (BYTE)((pf->target >> 8) & 0xf8), (BYTE)((pf->target >> 3) & 0xfc),
+                                 (BYTE)((pf->target << 3) & 0xf8));
                 }
                 RECT r;
                 r.left = pf->x;
@@ -185,6 +192,9 @@ void CompoundBubble::UpdateSound()
                 if (part->m_owner->m_size <= frame) {
                     frame = part->m_owner->m_size - 1;
                 }
+                if (frame < 0) {
+                    frame = 0;
+                }
                 CImage* image = &part->m_owner->m_images[frame];
                 if (image->Lock() != 0) {
                     if (FillPixels(&image->m_data, &r, (WORD)g_compoundBubblePaper, image->m_dim10) == 0) {
@@ -194,6 +204,9 @@ void CompoundBubble::UpdateSound()
                 frame = part->m_flag8;
                 if (part->m_owner->m_size <= frame) {
                     frame = part->m_owner->m_size - 1;
+                }
+                if (frame < 0) {
+                    frame = 0;
                 }
                 part->m_owner->m_images[frame].DrawText(r.left, r.top, (const BYTE*)(const char*)pf->text,
                                                         (WORD)g_compoundBubblePaper, pf->colour, shade);
@@ -223,11 +236,13 @@ void CompoundBubble::Init()
 
 // Places field i at (x, y) on part 0's image with width w, and marks it in use. Its ink is reset to the
 // paper colour, so its text fades in again from nothing.
-// ORIGINAL BUG: i is not range-checked here, in SetText, SetTextFromList or SetColour, and the CAOS commands
-// pass the script's number straight through: a field number outside 0..9 writes past the field array.
+// FIXED (was ORIGINAL BUG): range-check i against 0..9 in SetField, SetTextFromList, SetText, SetColour and Fade.
 // 0x004416d0
 void CompoundBubble::SetField(int i, int x, int y, int w)
 {
+    if (i < 0 || i >= 10) {
+        return;
+    }
     m_fields[i].x = x;
     m_fields[i].y = y;
     m_fields[i].w = w;
@@ -240,6 +255,9 @@ void CompoundBubble::SetField(int i, int x, int y, int w)
 // 0x00441730
 void CompoundBubble::SetTextFromList(int i, int index)
 {
+    if (i < 0 || i >= 10) {
+        return;
+    }
     WordList list(m_listBase + 0x80f5, FALSE);
     CString item;
     list.GetItem(index, item);
@@ -253,14 +271,19 @@ void CompoundBubble::SetTextFromList(int i, int index)
 // so a script sets the text and then the colour ("bbfd"). New text on a field whose fade has finished
 // leaves the field blank.
 // 0x004417d0
-// ORIGINAL BUG: a one-line text leaves f.w at its own pixel width, and the next SetText on the field wraps to that.
-// A word wider than the width makes the wrap back up to n == 0: '\n' goes to pos - 1 and pos does not move, so the
-// loop never ends. Seen on real XP in session 41: bbt2 0 [Hello] then bbtx 0 0 hung the game.
+// FIXED (was ORIGINAL BUG): preserve f.w on single-line text so later SetText calls keep the field's wrap width,
+// and handle over-wide words (n == 0) by splitting at the maximum fitting character count instead of looping forever.
 void CompoundBubble::SetText(int i, const char* text)
 {
+    if (i < 0 || i >= 10) {
+        return;
+    }
     TextField& f = m_fields[i];
-    f.text = text;
+    f.text = (text != NULL) ? text : "";
     Entity* part = m_parts[0].entity;
+    if (part == NULL || part->m_owner == NULL || part->m_owner->m_size <= 0) {
+        return;
+    }
     RECT area;
     area.left = f.x;
     area.top = f.y;
@@ -271,45 +294,59 @@ void CompoundBubble::SetText(int i, const char* text)
     if (gallery->m_size <= frame) {
         frame = gallery->m_size - 1;
     }
-    ClearField(&gallery->m_images[frame], &area, (WORD)g_compoundBubblePaper);
-    frame = part->m_flag8;
-    if (gallery->m_size <= frame) {
-        frame = gallery->m_size - 1;
+    if (frame < 0) {
+        frame = 0;
     }
+    ClearField(&gallery->m_images[frame], &area, (WORD)g_compoundBubblePaper);
     int width = gallery->m_images[frame].m_dim10 - f.x - g_compoundBubbleMargin;
     if (f.w < width) {
         width = f.w;
     }
+    if (width < 0) {
+        width = 0;
+    }
     int pos = 0;
     int lines = 1;
     CString rest;
-    do {
-        rest = f.text.Mid(pos);
-        int n = 1;
-        while ((TextWidth((const BYTE*)(const char*)rest.Left(n)) & 0xffff) <= width && n < rest.GetLength()) {
-            n++;
-        }
-        if (n < rest.GetLength()) {
-            n--;
-            while (n != 0 && !iswspace((short)rest[n - 1])) {
-                n--;
+    if (width > 0 && f.text.GetLength() > 0) {
+        do {
+            rest = f.text.Mid(pos);
+            int restLen = rest.GetLength();
+            if (restLen == 0) {
+                break;
             }
-            // ORIGINAL BUG: the remainder should be Mid(pos + n); Mid(n) is Mid(1), from the start of the whole
-            // text. When this branch runs on a later line (a space starts the line, e.g. after a double space)
-            // the text is garbled: everything from its second character is repeated after the break.
-            if (n == 1) {
-                f.text = f.text.Left(pos + 1) + '\n' + f.text.Mid(n);
-            } else {
+            int n = 1;
+            while (n < restLen && (int)(TextWidth((const BYTE*)(const char*)rest.Left(n)) & 0xffff) <= width) {
+                n++;
+            }
+            if (n < restLen || (restLen > 1 && (int)(TextWidth((const BYTE*)(const char*)rest) & 0xffff) > width)) {
+                int maxFit = n - 1;
+                n = maxFit;
+                while (n != 0 && !iswspace((unsigned char)rest[n - 1])) {
+                    n--;
+                }
+                if (n == 0) {
+                    // Word wider than the field: split at maxFit (at least 1 character) so pos always advances.
+                    int breakAt = (maxFit > 0) ? maxFit : 1;
+                    f.text = f.text.Left(pos + breakAt) + '\n' + f.text.Mid(pos + breakAt);
+                    lines++;
+                    pos += breakAt + 1;
+                    continue;
+                }
+                // FIXED (was ORIGINAL BUG): slice from pos + n (not n) and advance past the inserted '\n'.
+                if (n == 1) {
+                    f.text = f.text.Left(pos + 1) + '\n' + f.text.Mid(pos + 1);
+                    lines++;
+                    pos += 2;
+                    continue;
+                }
                 f.text.SetAt(pos + n - 1, '\n');
+                lines++;
             }
-            lines++;
-        }
-        pos += n;
-    } while (pos < f.text.GetLength());
-    f.w = width;
-    if (lines == 1) {
-        f.w = TextWidth((const BYTE*)(const char*)f.text) & 0xffff;
+            pos += n;
+        } while (pos < f.text.GetLength());
     }
+    f.w = width;
     f.h = lines * 12;
 }
 
@@ -318,6 +355,9 @@ void CompoundBubble::SetText(int i, const char* text)
 // 0x00441c60
 void CompoundBubble::SetColour(int i, BYTE r, BYTE g, BYTE b)
 {
+    if (i < 0 || i >= 10) {
+        return;
+    }
     WORD pixel;
     if (g_pixelFormat == 1) {
         pixel = (WORD)((((r & 0xf8) << 5) | (g & 0xf8)) << 2);
@@ -327,101 +367,88 @@ void CompoundBubble::SetColour(int i, BYTE r, BYTE g, BYTE b)
     m_fields[i].target = pixel | (b >> 3);
 }
 
-// Moves field i's ink one step towards (r, g, b): 8 per channel per tick (green 1 at 565, whose green
-// value here carries blue's top two bits in its low bits). Returns the shadow pixel for the text: half way between the
-// new ink and the paper.
-// ORIGINAL BUG: both pixel-format branches decode the current colour, and encode the new colour and the
-// shadow, in the 565 layout. At 555 the ink and shadow come out in the wrong colours, and since the 565
-// result almost never equals the 555 target (black is the exception), the field keeps "fading" and is redrawn every tick for ever.
+// Moves field i's ink one step towards (r, g, b): 8 per channel per tick (4 for 6-bit green in 565).
+// Returns the shadow pixel for the text: half way between the new ink and the paper.
+// FIXED (was ORIGINAL BUG): decode and encode 555 and 565 using their respective bit layouts, mask channel bits
+// cleanly, step 565 green by 4 (one 6-bit quantum), clamp blue by its own delta, and return 0 for unknown formats.
 // 0x00441ea0
 WORD CompoundBubble::Fade(int i, BYTE r, BYTE g, BYTE b)
 {
+    if (i < 0 || i >= 10) {
+        return 0;
+    }
     TextField& f = m_fields[i];
     int cr, cg, cb;
-    int dr, dg, db;
+    int dr = 0, dg = 0, db = 0;
     int nr, ng, nb;
-    bool blueLow;
 
     if (g_pixelFormat == 1) {
-        dr = 0;
-        dg = 0;
-        db = 0;
-        cg = (BYTE)(f.colour >> 3);
-        cr = (BYTE)(f.colour >> 8);
-        cb = (BYTE)((BYTE)f.colour << 3);
-        if (0 < (int)(r - cr)) dr = 8;
-        if ((int)(r - cr) < 0) dr = -8;
-        if (0 < (int)(g - cg)) dg = 8;
-        if ((int)(g - cg) < 0) dg = -8;
-        if (0 < (int)(b - cb)) db = 8;
-        if ((int)(b - cb) < 0) db = -8;
-        if (dr < 1) {
-            nr = ((cr + dr < 1) - 1) & (cr + dr);
-        } else if (cr + dr < 0xff) {
-            nr = (cr + dr) & 0xff;
-        } else {
-            nr = 0xff;
-        }
-        if (dg < 1) {
-            ng = ((cg + dg < 1) - 1) & (cg + dg);
-        } else {
-            ng = cg + dg;
-            if (0xfe < ng) {
-                ng = 0xff;
-            }
-        }
-        // ORIGINAL QUIRK: whether blue is clamped at 0 or at 0xff is decided by red's direction, not blue's.
-        // Harmless: the values are multiples of 8, so a step never passes either end.
-        blueLow = dr <= 0;
-    } else {
-        if (g_pixelFormat != 2) {
-            return r;  // ORIGINAL QUIRK: an unknown pixel format returns the red value as the shadow pixel
-        }
-        dr = 0;
-        db = 0;
-        cg = (BYTE)(f.colour >> 3);
-        cr = (BYTE)(f.colour >> 8);
-        cb = (BYTE)((BYTE)f.colour << 3);
-        if (0 < (int)(r - cr)) dr = 8;
-        if ((int)(r - cr) < 0) dr = -8;
-        dg = 0 < (int)(g - cg);
-        if ((int)(g - cg) < 0) dg = -1;
-        if (0 < (int)(b - cb)) db = 8;
-        if ((int)(b - cb) < 0) db = -8;
-        if (dr < 1) {
-            nr = ((cr + dr < 1) - 1) & (cr + dr);
-        } else if (cr + dr < 0xff) {
-            nr = (cr + dr) & 0xff;
-        } else {
-            nr = 0xff;
-        }
-        if (dg < 1) {
-            ng = ((cg + dg < 1) - 1) & (cg + dg);
-        } else {
-            ng = cg + dg;
-            if (0xfe < ng) {
-                ng = 0xff;
-            }
-        }
-        blueLow = dr <= 0;
+        int tr = r & 0xf8;
+        int tg = g & 0xf8;
+        int tb = b & 0xf8;
+        cr = (f.colour >> 7) & 0xf8;
+        cg = (f.colour >> 2) & 0xf8;
+        cb = (f.colour << 3) & 0xf8;
+        if (tr > cr) dr = 8;
+        else if (tr < cr) dr = -8;
+        if (tg > cg) dg = 8;
+        else if (tg < cg) dg = -8;
+        if (tb > cb) db = 8;
+        else if (tb < cb) db = -8;
+
+        nr = cr + dr;
+        ng = cg + dg;
+        nb = cb + db;
+        // FIXED (was ORIGINAL QUIRK): clamp each channel independently based on its own value.
+        if (nr < 0) nr = 0; else if (nr > 0xf8) nr = 0xf8;
+        if (ng < 0) ng = 0; else if (ng > 0xf8) ng = 0xf8;
+        if (nb < 0) nb = 0; else if (nb > 0xf8) nb = 0xf8;
+
+        f.colour = (WORD)(((((nr & 0xf8) << 5) | (ng & 0xf8)) << 2) | ((nb & 0xf8) >> 3));
+
+        DWORD paper = g_compoundBubblePaper;
+        int pr = (paper >> 7) & 0xf8;
+        int pg = (paper >> 2) & 0xf8;
+        int pb = (paper << 3) & 0xf8;
+        int sr = ((pr + nr) / 2) & 0xf8;
+        int sg = ((pg + ng) / 2) & 0xf8;
+        int sb = ((pb + nb) / 2) & 0xf8;
+        return (WORD)((((sr << 5) | sg) << 2) | (sb >> 3));
     }
 
-    if (blueLow) {
-        nb = ((db + cb < 1) - 1) & (db + cb);
-    } else {
-        nb = db + cb;
-        if (0xfe < nb) {
-            nb = 0xff;
-        }
+    if (g_pixelFormat == 2) {
+        int tr = r & 0xf8;
+        int tg = g & 0xfc;
+        int tb = b & 0xf8;
+        cr = (f.colour >> 8) & 0xf8;
+        cg = (f.colour >> 3) & 0xfc;
+        cb = (f.colour << 3) & 0xf8;
+        if (tr > cr) dr = 8;
+        else if (tr < cr) dr = -8;
+        if (tg > cg) dg = 4;
+        else if (tg < cg) dg = -4;
+        if (tb > cb) db = 8;
+        else if (tb < cb) db = -8;
+
+        nr = cr + dr;
+        ng = cg + dg;
+        nb = cb + db;
+        if (nr < 0) nr = 0; else if (nr > 0xf8) nr = 0xf8;
+        if (ng < 0) ng = 0; else if (ng > 0xfc) ng = 0xfc;
+        if (nb < 0) nb = 0; else if (nb > 0xf8) nb = 0xf8;
+
+        f.colour = (WORD)(((((nr & 0xf8) << 5) | (ng & 0xfc)) << 3) | ((nb & 0xf8) >> 3));
+
+        DWORD paper = g_compoundBubblePaper;
+        int pr = (paper >> 8) & 0xf8;
+        int pg = (paper >> 3) & 0xfc;
+        int pb = (paper << 3) & 0xf8;
+        int sr = ((pr + nr) / 2) & 0xf8;
+        int sg = ((pg + ng) / 2) & 0xfc;
+        int sb = ((pb + nb) / 2) & 0xf8;
+        return (WORD)((((sr << 5) | sg) << 3) | (sb >> 3));
     }
-    nr &= 0xff;
-    ng &= 0xff;
-    nb &= 0xff;
 
-    f.colour = (WORD)(((((BYTE)nr & 0xf8) << 5) | ((BYTE)ng & 0xfc)) << 3 | (WORD)(BYTE)((BYTE)nb >> 3));
-
-    DWORD paper = g_compoundBubblePaper;
-    return (WORD)(((((((paper >> 8 & 0xff) + nr) / 2) & 0xf8) << 5) |
-                   ((((paper >> 3 & 0xff) + ng) / 2) & 0xfc)) << 3) |
-           (WORD)((int)(((BYTE)((BYTE)paper << 3) + nb) / 2) >> 3);
+    // FIXED (was ORIGINAL QUIRK): return 0 instead of the raw red channel for an unknown pixel format.
+    return 0;
 }

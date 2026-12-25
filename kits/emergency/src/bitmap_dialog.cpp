@@ -39,11 +39,12 @@ const AFX_MSGMAP CBitmapDialog::messageMap = {&CBitmapDialog::_GetBaseMessageMap
 CBitmapDialog::CBitmapDialog(UINT nIDTemplate, LPCSTR path, CWnd* pParentWnd)
     : CDialog(nIDTemplate, pParentWnd)
 {
-    // ORIGINAL QUIRK: m_hBrush stays uninitialised until OnInitDialog (harmless: it is never read).
+    // FIXED (was ORIGINAL QUIRK): initialise m_hBrush in the constructor
     m_tileWidth = 0;
     m_tileHeight = 0;
     m_hBackground = NULL;
-    m_path = path;
+    m_hBrush = NULL;
+    m_path = (path != NULL) ? path : "";
 }
 
 // Default data exchange (no controls to bind).
@@ -68,10 +69,12 @@ BOOL CBitmapDialog::OnInitDialog()
     CDialog::OnInitDialog();
     try {
         m_dib.LoadBmp(m_path);
-        const BITMAPINFOHEADER& header = m_dib.info->bmiHeader;
-        m_dib.Tint(0, 0, header.biWidth, abs(header.biHeight), ::GetSysColor(COLOR_BTNFACE));
-        SetBackground(m_dib.hBitmap);
-    } catch (CKitException exception) {
+        if (m_dib.info != NULL) {
+            const BITMAPINFOHEADER& header = m_dib.info->bmiHeader;
+            m_dib.Tint(0, 0, header.biWidth, abs(header.biHeight), ::GetSysColor(COLOR_BTNFACE));
+            SetBackground(m_dib.hBitmap);
+        }
+    } catch (const CKitException&) {
     }
     m_hBrush = ::GetStockObject(NULL_BRUSH);
     return TRUE;
@@ -88,11 +91,10 @@ void CBitmapDialog::SetBackground(HBITMAP hBitmap)
         return;
     }
     BITMAP bm;
-    if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0) {
-        // ORIGINAL BUG: width and height are swapped, so a non-square bitmap is tiled in cells of the wrong shape
-        // (parts are cropped or the tiles leave gaps).
-        m_tileWidth = bm.bmHeight;
-        m_tileHeight = bm.bmWidth;
+    if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
+        // FIXED (was ORIGINAL BUG): store bmWidth in m_tileWidth and bmHeight in m_tileHeight
+        m_tileWidth = bm.bmWidth;
+        m_tileHeight = bm.bmHeight;
         m_hBackground = hBitmap;
     }
 }
@@ -102,10 +104,11 @@ void CBitmapDialog::SetBackground(HBITMAP hBitmap)
 BOOL CBitmapDialog::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground == NULL)
-        return FALSE;  // ORIGINAL QUIRK: without a background nothing erases the dialog (the default erase is not called)
+    if (pDC == NULL || m_hBackground == NULL || m_tileWidth <= 0 || m_tileHeight <= 0)
+        return (BOOL)Default();  // FIXED (was ORIGINAL QUIRK): fall back to default dialog background erase
 
-    memDC.CreateCompatibleDC(pDC);
+    if (!memDC.CreateCompatibleDC(pDC))
+        return (BOOL)Default();
     CBitmap* pOldBitmap = memDC.SelectObject(CBitmap::FromHandle(m_hBackground));
     CRect rect;
     GetClientRect(&rect);
@@ -113,7 +116,8 @@ BOOL CBitmapDialog::OnEraseBkgnd(CDC* pDC)
         for (int x = 0; x < rect.Width(); x += m_tileWidth)
             pDC->BitBlt(x, y, m_tileWidth, m_tileHeight, &memDC, 0, 0, SRCCOPY);
     }
-    memDC.SelectObject(pOldBitmap);
+    if (pOldBitmap != NULL)
+        memDC.SelectObject(pOldBitmap);
     return TRUE;
 }
 

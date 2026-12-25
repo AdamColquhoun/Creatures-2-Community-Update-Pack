@@ -104,6 +104,8 @@ CBrainMonitorPage::CBrainMonitorPage() : CBasePage(IDD_BRAIN_MONITOR, 0)
 {
     m_sheet = NULL;
     m_timerId = 0;
+    m_offsetX = 0;
+    m_offsetY = 0;
     for (int i = 0; i < kLobes; i++) {
         m_lobes[i].x = kLobePositions[i].x;
         m_lobes[i].y = kLobePositions[i].y;
@@ -234,20 +236,22 @@ void CBrainMonitorPage::Update()
             if (flags & kActivityIsLevel)
                 levels[i] = activity;
             else
-                // ORIGINAL BUG: no check for a lobe of no neurons: a zero neuron count divides by zero
-                levels[i] = activity / neurons;
-            if (levels[i] > kMaxLevel)
+                // FIXED (was ORIGINAL BUG): avoid division by zero when a lobe has no neurons
+                levels[i] = neurons > 0 ? activity / neurons : 0;
+            if (levels[i] < 0)
+                levels[i] = 0;
+            else if (levels[i] > kMaxLevel)
                 levels[i] = kMaxLevel;
         }
         m_lobes[0].image = m_lobes[0].firstImage + Clamp(levels[8] * kGainX64) * kLobeImages / kLevels;
         m_lobes[1].image = m_lobes[1].firstImage + levels[6] * kLobeImages / kLevels;
         m_lobes[2].image = m_lobes[2].firstImage + levels[7] * kLobeImages / kLevels;
-        // ORIGINAL BUG: only the second level is scaled by the image count (meant: the mean of both): images 4 and 5 never show
-        m_lobes[3].image = m_lobes[3].firstImage + (Clamp(levels[5] * kGainX4) + Clamp(levels[6] * kGainX4) * kLobeImages) / (2 * kLevels);
+        // FIXED (was ORIGINAL BUG): scale the sum of both clamped levels by kLobeImages so images 4 and 5 can show
+        m_lobes[3].image = m_lobes[3].firstImage + ((Clamp(levels[5] * kGainX4) + Clamp(levels[6] * kGainX4)) * kLobeImages) / (2 * kLevels);
         m_lobes[4].image = m_lobes[4].firstImage + levels[1] * kLobeImages / kLevels;
         m_lobes[5].image = m_lobes[5].firstImage + Clamp(levels[9] * kGainX2) * kLobeImages / kLevels;
-        // ORIGINAL BUG: the same slip as region 3: only the second level is scaled by the image count
-        m_lobes[6].image = m_lobes[6].firstImage + (Clamp(levels[3] * kGainX32) + Clamp(levels[4] * kGainX32) * kLobeImages) / (2 * kLevels);
+        // FIXED (was ORIGINAL BUG): scale the sum of both clamped levels by kLobeImages (same fix as region 3)
+        m_lobes[6].image = m_lobes[6].firstImage + ((Clamp(levels[3] * kGainX32) + Clamp(levels[4] * kGainX32)) * kLobeImages) / (2 * kLevels);
         DrawLobes();
     }
     catch (CKitException e)
@@ -260,11 +264,13 @@ void CBrainMonitorPage::Update()
 // 0x00404800: draws the regions whose image changed into the picture, then copies just those rectangles to the screen
 void CBrainMonitorPage::DrawLobes()
 {
+    if (!m_brain.IsValid())
+        return;
+    int imageCount = m_lobeImages.images.GetSize();
     for (int i = 0; i < kLobes; i++) {
         const Lobe& lobe = m_lobes[i];
-        if (lobe.image != lobe.shownImage)
-            // ORIGINAL BUG: the image number is not checked against the images loaded. If lobes.s16 is missing or short,
-            // OnInitDialog reports it and carries on, OnSetActive still starts the timer, and this reads past the list (crash).
+        // FIXED (was ORIGINAL BUG): bounds-check lobe.image against loaded images before indexing m_lobeImages.images
+        if (lobe.image != lobe.shownImage && lobe.image >= 0 && lobe.image < imageCount)
             m_lobeImages.images[lobe.image]->Draw(&m_brain, lobe.x, lobe.y);
     }
     CDC* pDC = GetDC();
@@ -272,7 +278,7 @@ void CBrainMonitorPage::DrawLobes()
         return;
     for (int i = 0; i < kLobes; i++) {
         Lobe& lobe = m_lobes[i];
-        if (lobe.image != lobe.shownImage) {
+        if (lobe.image != lobe.shownImage && lobe.image >= 0 && lobe.image < imageCount) {
             const Sprite* image = m_lobeImages.images[lobe.image];
             m_brain.Paint(pDC, m_offsetX + lobe.x, m_offsetY + lobe.y, lobe.x, lobe.y, image->width, image->height);
             lobe.shownImage = lobe.image;
@@ -294,5 +300,6 @@ int CBrainMonitorPage::OnCreate(LPCREATESTRUCT lpCreateStruct)
 void CBrainMonitorPage::OnPaint()
 {
     CPaintDC dc(this);
-    m_brain.Paint(&dc, m_offsetX, m_offsetY, 0, 0, -1, -1);
+    if (m_brain.IsValid())
+        m_brain.Paint(&dc, m_offsetX, m_offsetY, 0, 0, -1, -1);
 }

@@ -19,7 +19,7 @@ void C1CreatureData::Reset(bool keepFileList)
 {
     memset(m_appearance, 0, sizeof(m_appearance));
     memset(m_poses, 0, sizeof(m_poses));
-    memset(m_gaits, 0, NUM_C1_GAITS * GAIT_LENGTH);  // (the first eight gaits only)
+    memset(m_gaits, 0, sizeof(m_gaits));
     memset(m_chemicals, 0, sizeof(m_chemicals));
     m_genus = 0;
     m_mother = 0;

@@ -74,28 +74,48 @@ void RenderTarget::BeginOverlay()
 {
     // the window's DC with a cyan brush and pen selected (the old ones kept)
     m_dc = GetDC(m_window);
+    if (m_dc == NULL) {
+        m_brush = NULL;
+        m_pen = NULL;
+        m_oldBrush = NULL;
+        m_oldPen = NULL;
+        return;
+    }
     m_brush = CreateSolidBrush(0xffff00);
     m_pen = CreatePen(PS_SOLID, 0, 0xffff00);
-    m_oldBrush = SelectObject(m_dc, m_brush);
-    m_oldPen = SelectObject(m_dc, m_pen);
+    m_oldBrush = (m_brush != NULL) ? SelectObject(m_dc, m_brush) : NULL;
+    m_oldPen = (m_pen != NULL) ? SelectObject(m_dc, m_pen) : NULL;
 }
 
 // Ends the map overlay: restores the DC's old brush and pen, frees ours and releases the DC.
 // 0x004472e0
 void RenderTarget::EndOverlay()
 {
-    SelectObject(m_dc, m_oldBrush);
-    SelectObject(m_dc, m_oldPen);
-    DeleteObject(m_brush);
-    DeleteObject(m_pen);
-    ReleaseDC(m_window, m_dc);
-    m_dc = NULL;
+    if (m_dc != NULL) {
+        if (m_oldBrush != NULL) SelectObject(m_dc, m_oldBrush);
+        if (m_oldPen != NULL) SelectObject(m_dc, m_oldPen);
+        ReleaseDC(m_window, m_dc);
+        m_dc = NULL;
+    }
+    if (m_brush != NULL) {
+        DeleteObject(m_brush);
+        m_brush = NULL;
+    }
+    if (m_pen != NULL) {
+        DeleteObject(m_pen);
+        m_pen = NULL;
+    }
+    m_oldBrush = NULL;
+    m_oldPen = NULL;
 }
 
 // Outlines a world rectangle (a room, a vehicle's area) on the overlay, relative to the view; TRUE when drawn.
 // 0x00447140
 BOOL RenderTarget::OutlineRect(RECT view, RECT rect)
 {
+    if (m_dc == NULL) {
+        return FALSE;
+    }
     // Both rectangles wrapped (WrapRect) when their left edges are half a world or more apart; nothing unless they
     // overlap. The outline is drawn relative to the view's corner: top edge, right, bottom, left.
     int apart = view.left - rect.left;
@@ -124,6 +144,9 @@ BOOL RenderTarget::OutlineRect(RECT view, RECT rect)
 // 0x00447260
 void RenderTarget::MoveTo(POINT* origin, POINT* point)
 {
+    if (m_dc == NULL || origin == NULL || point == NULL) {
+        return;
+    }
     // When the two are half a world or more apart, each moves half a world towards the middle (back when at or past
     // half a world, else forward); then the pen moves to the point relative to the origin
     int half = g_defaultEntityField10 / 2;
@@ -140,6 +163,9 @@ void RenderTarget::MoveTo(POINT* origin, POINT* point)
 // 0x00447230
 void RenderTarget::LineTo(POINT origin, int x, int y)
 {
+    if (m_dc == NULL) {
+        return;
+    }
     ::LineTo(m_dc, x - origin.x, y - origin.y);
 }
 
@@ -147,6 +173,9 @@ void RenderTarget::LineTo(POINT origin, int x, int y)
 // 0x00447330
 void RenderTarget::OutlineRectOnce(RECT* rect, RECT* view)
 {
+    if (rect == NULL || view == NULL) {
+        return;
+    }
     BeginOverlay();
     OutlineRect(*view, *rect);
     EndOverlay();
@@ -156,324 +185,125 @@ void RenderTarget::OutlineRectOnce(RECT* rect, RECT* view)
 // 0x00445a20
 void __cdecl GetRenderErrorText(long result, char* text)
 {
-    switch ((DWORD)result) {
-    case 0x80004001:
-        sprintf(text, "DDERR_UNSUPPORTED");
-        return;
-    case 0x80004005:
-        sprintf(text, "DDERR_GENERIC");
-        return;
-    case 0x800401f0:
-        sprintf(text, "DDERR_NOTINITIALIZED");
-        return;
-    case 0x8007000e:
-        sprintf(text, "DDERR_OUTOFMEMORY");
-        return;
-    case 0x80070057:
-        sprintf(text, "DDERR_INVALIDPARAMS");
-        return;
-    case 0x88760005:
-        sprintf(text, "DDERR_ALREADYINITIALIZED");
-        return;
-    case 0x8876000a:
-        sprintf(text, "DDERR_CANNOTATTACHSURFACE");
-        return;
-    case 0x88760014:
-        sprintf(text, "DDERR_CANNOTDETACHSURFACE");
-        return;
-    case 0x88760028:
-        sprintf(text, "DDERR_CURRENTLYNOTAVAIL");
-        return;
-    case 0x88760037:
-        sprintf(text, "DDERR_EXCEPTION");
-        return;
-    case 0x8876005a:
-        sprintf(text, "DDERR_HEIGHTALIGN");
-        return;
-    case 0x8876005f:
-        sprintf(text, "DDERR_INCOMPATIBLEPRIMARY");
-        return;
-    case 0x88760064:
-        sprintf(text, "DDERR_INVALIDCAPS");
-        return;
-    case 0x8876006e:
-        sprintf(text, "DDERR_INVALIDCLIPLIST");
-        return;
-    case 0x88760078:
-        sprintf(text, "DDERR_INVALIDMODE");
-        return;
-    case 0x88760082:
-        sprintf(text, "DDERR_INVALIDOBJECT");
-        return;
-    case 0x88760091:
-        sprintf(text, "DDERR_INVALIDPIXELFORMAT");
-        return;
-    case 0x88760096:
-        sprintf(text, "DDERR_INVALIDRECT");
-        return;
-    case 0x887600a0:
-        sprintf(text, "DDERR_LOCKEDSURFACES");
-        return;
-    case 0x887600aa:
-        sprintf(text, "DDERR_NO3D");
-        return;
-    case 0x887600b4:
-        sprintf(text, "DDERR_NOALPHAHW");
-        return;
-    case 0x887600cd:
-        sprintf(text, "DDERR_NOCLIPLIST");
-        return;
-    case 0x887600d2:
-        sprintf(text, "DDERR_NOCOLORCONVHW");
-        return;
-    case 0x887600d4:
-        sprintf(text, "DDERR_NOCOOPERATIVELEVELSET");
-        return;
-    case 0x887600d7:
-        sprintf(text, "DDERR_NOCOLORKEY");
-        return;
-    case 0x887600dc:
-        sprintf(text, "DDERR_NOCOLORKEYHW");
-        return;
-    case 0x887600de:
-        sprintf(text, "DDERR_NODIRECTDRAWSUPPORT");
-        return;
-    case 0x887600e1:
-        sprintf(text, "DDERR_NOEXCLUSIVEMODE");
-        return;
-    case 0x887600e6:
-        sprintf(text, "DDERR_NOFLIPHW");
-        return;
-    case 0x887600f0:
-        sprintf(text, "DDERR_NOGDI");
-        return;
-    case 0x887600fa:
-        sprintf(text, "DDERR_NOMIRRORHW");
-        return;
-    case 0x887600ff:
-        sprintf(text, "DDERR_NOTFOUND");
-        return;
-    case 0x88760104:
-        sprintf(text, "DDERR_NOOVERLAYHW");
-        return;
-    case 0x88760118:
-        sprintf(text, "DDERR_NORASTEROPHW");
-        return;
-    case 0x88760122:
-        sprintf(text, "DDERR_NOROTATIONHW");
-        return;
-    case 0x88760136:
-        sprintf(text, "DDERR_NOSTRETCHHW");
-        return;
-    case 0x8876013c:
-        sprintf(text, "DDERR_NOT4BITCOLOR");
-        return;
-    case 0x8876013d:
-        sprintf(text, "DDERR_NOT4BITCOLORINDEX");
-        return;
-    case 0x88760140:
-        sprintf(text, "DDERR_NOT8BITCOLOR");
-        return;
-    case 0x8876014a:
-        sprintf(text, "DDERR_NOTEXTUREHW");
-        return;
-    case 0x8876014f:
-        sprintf(text, "DDERR_NOVSYNCHW");
-        return;
-    case 0x88760154:
-        sprintf(text, "DDERR_NOZBUFFERHW");
-        return;
-    case 0x8876015e:
-        sprintf(text, "DDERR_NOZOVERLAYHW");
-        return;
-    case 0x88760168:
-        sprintf(text, "DDERR_OUTOFCAPS");
-        return;
-    case 0x8876017c:
-        sprintf(text, "DDERR_OUTOFVIDEOMEMORY");
-        return;
-    case 0x8876017e:
-        sprintf(text, "DDERR_OVERLAYCANTCLIP");
-        return;
-    case 0x88760180:
-        sprintf(text, "DDERR_OVERLAYCOLORKEYONLYONEACTIVE");
-        return;
-    case 0x88760183:
-        sprintf(text, "DDERR_PALETTEBUSY");
-        return;
-    case 0x88760190:
-        sprintf(text, "DDERR_COLORKEYNOTSET");
-        return;
-    case 0x8876019a:
-        sprintf(text, "DDERR_SURFACEALREADYATTACHED");
-        return;
-    case 0x887601a4:
-        sprintf(text, "DDERR_SURFACEALREADYDEPENDENT");
-        return;
-    case 0x887601ae:
-        sprintf(text, "DDERR_SURFACEBUSY");
-        return;
-    case 0x887601b3:
-        sprintf(text, "DDERR_CANTLOCKSURFACE");
-        return;
-    case 0x887601b8:
-        sprintf(text, "DDERR_SURFACEISOBSCURED");
-        return;
-    case 0x887601c2:
-        sprintf(text, "DDERR_SURFACELOST");
-        return;
-    case 0x887601cc:
-        sprintf(text, "DDERR_SURFACENOTATTACHED");
-        return;
-    case 0x887601d6:
-        sprintf(text, "DDERR_TOOBIGHEIGHT");
-        return;
-    case 0x887601e0:
-        sprintf(text, "DDERR_TOOBIGSIZE");
-        return;
-    case 0x887601ea:
-        sprintf(text, "DDERR_TOOBIGWIDTH");
-        return;
-    case 0x887601fe:
-        sprintf(text, "DDERR_UNSUPPORTEDFORMAT");
-        return;
-    case 0x88760208:
-        sprintf(text, "DDERR_UNSUPPORTEDMASK");
-        return;
-    case 0x88760219:
-        sprintf(text, "DDERR_VERTICALBLANKINPROGRESS");
-        return;
-    case 0x8876021c:
-        sprintf(text, "DDERR_WASSTILLDRAWING");
-        return;
-    case 0x88760230:
-        sprintf(text, "DDERR_XALIGN");
-        return;
-    case 0x88760231:
-        sprintf(text, "DDERR_INVALIDDIRECTDRAWGUID");
-        return;
-    case 0x88760232:
-        sprintf(text, "DDERR_DIRECTDRAWALREADYCREATED");
-        return;
-    case 0x88760233:
-        sprintf(text, "DDERR_NODIRECTDRAWHW");
-        return;
-    case 0x88760234:
-        sprintf(text, "DDERR_PRIMARYSURFACEALREADYEXISTS");
-        return;
-    case 0x88760235:
-        sprintf(text, "DDERR_NOEMULATION");
-        return;
-    case 0x88760236:
-        sprintf(text, "DDERR_REGIONTOOSMALL");
-        return;
-    case 0x88760237:
-        sprintf(text, "DDERR_CLIPPERISUSINGHWND");
-        return;
-    case 0x88760238:
-        sprintf(text, "DDERR_NOCLIPPERATTACHED");
-        return;
-    case 0x88760239:
-        sprintf(text, "DDERR_NOHWND");
-        return;
-    case 0x8876023a:
-        sprintf(text, "DDERR_HWNDSUBCLASSED");
-        return;
-    case 0x8876023b:
-        sprintf(text, "DDERR_HWNDALREADYSET");
-        return;
-    case 0x8876023c:
-        sprintf(text, "DDERR_NOPALETTEATTACHED");
-        return;
-    case 0x8876023d:
-        sprintf(text, "DDERR_NOPALETTEHW");
-        return;
-    case 0x8876023e:
-        sprintf(text, "DDERR_BLTFASTCANTCLIP");
-        return;
-    case 0x8876023f:
-        sprintf(text, "DDERR_NOBLTHW");
-        return;
-    case 0x88760240:
-        sprintf(text, "DDERR_NODDROPSHW");
-        return;
-    case 0x88760241:
-        sprintf(text, "DDERR_OVERLAYNOTVISIBLE");
-        return;
-    case 0x88760242:
-        sprintf(text, "DDERR_NOOVERLAYDEST");
-        return;
-    case 0x88760243:
-        sprintf(text, "DDERR_INVALIDPOSITION");
-        return;
-    case 0x88760244:
-        sprintf(text, "DDERR_NOTAOVERLAYSURFACE");
-        return;
-    case 0x88760245:
-        sprintf(text, "DDERR_EXCLUSIVEMODEALREADYSET");
-        return;
-    case 0x88760246:
-        sprintf(text, "DDERR_NOTFLIPPABLE");
-        return;
-    case 0x88760247:
-        sprintf(text, "DDERR_CANTDUPLICATE");
-        return;
-    case 0x88760248:
-        sprintf(text, "DDERR_NOTLOCKED");
-        return;
-    case 0x88760249:
-        sprintf(text, "DDERR_CANTCREATEDC");
-        return;
-    case 0x8876024a:
-        sprintf(text, "DDERR_NODC");
-        return;
-    case 0x8876024b:
-        sprintf(text, "DDERR_WRONGMODE");
-        return;
-    case 0x8876024c:
-        sprintf(text, "DDERR_IMPLICITLYCREATED");
-        return;
-    case 0x8876024d:
-        sprintf(text, "DDERR_NOTPALETTIZED");
-        return;
-    case 0x8876024e:
-        sprintf(text, "DDERR_UNSUPPORTEDMODE");
-        return;
-    case 0x8876024f:
-        sprintf(text, "DDERR_NOMIPMAPHW");
-        return;
-    case 0x88760250:
-        sprintf(text, "DDERR_INVALIDSURFACETYPE");
-        return;
-    case 0x8876026c:
-        sprintf(text, "DDERR_DCALREADYCREATED");
-        return;
-    case 0x88760280:
-        sprintf(text, "DDERR_CANTPAGELOCK");
-        return;
-    case 0x88760294:
-        sprintf(text, "DDERR_CANTPAGEUNLOCK");
-        return;
-    case 0x887602a8:
-        sprintf(text, "DDERR_NOTPAGELOCKED");
-        return;
-    case 0x8aaa0001:
-        sprintf(text, "C2ERR_NOPIXELDESC");
-        return;
-    case 0x8aaa0002:
-        sprintf(text, "C2ERR_UNKNOWNS16FORMAT");
-        return;
-    case 0x8aaa0003:
-        sprintf(text, "C2ERR_NOGRAPHICSDIR");
-        return;
-    case 0x8aaa0004:
-        sprintf(text, "C2ERR_MUSTCONVERTSPRITES");
-        return;
-    case 0x8aaa0005:
-        sprintf(text, "C2ERR_COULDNOTLOADSPRITE");
+    if (text == NULL) {
         return;
     }
-    sprintf(text, "Unknown Error 0x%x", result);  // (long is 32 bits on Win32, so %x is fine)
+    const char* name = NULL;
+    switch ((DWORD)result) {
+    case 0x80004001: name = "DDERR_UNSUPPORTED"; break;
+    case 0x80004005: name = "DDERR_GENERIC"; break;
+    case 0x800401f0: name = "DDERR_NOTINITIALIZED"; break;
+    case 0x8007000e: name = "DDERR_OUTOFMEMORY"; break;
+    case 0x80070057: name = "DDERR_INVALIDPARAMS"; break;
+    case 0x88760005: name = "DDERR_ALREADYINITIALIZED"; break;
+    case 0x8876000a: name = "DDERR_CANNOTATTACHSURFACE"; break;
+    case 0x88760014: name = "DDERR_CANNOTDETACHSURFACE"; break;
+    case 0x88760028: name = "DDERR_CURRENTLYNOTAVAIL"; break;
+    case 0x88760037: name = "DDERR_EXCEPTION"; break;
+    case 0x8876005a: name = "DDERR_HEIGHTALIGN"; break;
+    case 0x8876005f: name = "DDERR_INCOMPATIBLEPRIMARY"; break;
+    case 0x88760064: name = "DDERR_INVALIDCAPS"; break;
+    case 0x8876006e: name = "DDERR_INVALIDCLIPLIST"; break;
+    case 0x88760078: name = "DDERR_INVALIDMODE"; break;
+    case 0x88760082: name = "DDERR_INVALIDOBJECT"; break;
+    case 0x88760091: name = "DDERR_INVALIDPIXELFORMAT"; break;
+    case 0x88760096: name = "DDERR_INVALIDRECT"; break;
+    case 0x887600a0: name = "DDERR_LOCKEDSURFACES"; break;
+    case 0x887600aa: name = "DDERR_NO3D"; break;
+    case 0x887600b4: name = "DDERR_NOALPHAHW"; break;
+    case 0x887600cd: name = "DDERR_NOCLIPLIST"; break;
+    case 0x887600d2: name = "DDERR_NOCOLORCONVHW"; break;
+    case 0x887600d4: name = "DDERR_NOCOOPERATIVELEVELSET"; break;
+    case 0x887600d7: name = "DDERR_NOCOLORKEY"; break;
+    case 0x887600dc: name = "DDERR_NOCOLORKEYHW"; break;
+    case 0x887600de: name = "DDERR_NODIRECTDRAWSUPPORT"; break;
+    case 0x887600e1: name = "DDERR_NOEXCLUSIVEMODE"; break;
+    case 0x887600e6: name = "DDERR_NOFLIPHW"; break;
+    case 0x887600f0: name = "DDERR_NOGDI"; break;
+    case 0x887600fa: name = "DDERR_NOMIRRORHW"; break;
+    case 0x887600ff: name = "DDERR_NOTFOUND"; break;
+    case 0x88760104: name = "DDERR_NOOVERLAYHW"; break;
+    case 0x88760118: name = "DDERR_NORASTEROPHW"; break;
+    case 0x88760122: name = "DDERR_NOROTATIONHW"; break;
+    case 0x88760136: name = "DDERR_NOSTRETCHHW"; break;
+    case 0x8876013c: name = "DDERR_NOT4BITCOLOR"; break;
+    case 0x8876013d: name = "DDERR_NOT4BITCOLORINDEX"; break;
+    case 0x88760140: name = "DDERR_NOT8BITCOLOR"; break;
+    case 0x8876014a: name = "DDERR_NOTEXTUREHW"; break;
+    case 0x8876014f: name = "DDERR_NOVSYNCHW"; break;
+    case 0x88760154: name = "DDERR_NOZBUFFERHW"; break;
+    case 0x8876015e: name = "DDERR_NOZOVERLAYHW"; break;
+    case 0x88760168: name = "DDERR_OUTOFCAPS"; break;
+    case 0x8876017c: name = "DDERR_OUTOFVIDEOMEMORY"; break;
+    case 0x8876017e: name = "DDERR_OVERLAYCANTCLIP"; break;
+    case 0x88760180: name = "DDERR_OVERLAYCOLORKEYONLYONEACTIVE"; break;
+    case 0x88760183: name = "DDERR_PALETTEBUSY"; break;
+    case 0x88760190: name = "DDERR_COLORKEYNOTSET"; break;
+    case 0x8876019a: name = "DDERR_SURFACEALREADYATTACHED"; break;
+    case 0x887601a4: name = "DDERR_SURFACEALREADYDEPENDENT"; break;
+    case 0x887601ae: name = "DDERR_SURFACEBUSY"; break;
+    case 0x887601b3: name = "DDERR_CANTLOCKSURFACE"; break;
+    case 0x887601b8: name = "DDERR_SURFACEISOBSCURED"; break;
+    case 0x887601c2: name = "DDERR_SURFACELOST"; break;
+    case 0x887601cc: name = "DDERR_SURFACENOTATTACHED"; break;
+    case 0x887601d6: name = "DDERR_TOOBIGHEIGHT"; break;
+    case 0x887601e0: name = "DDERR_TOOBIGSIZE"; break;
+    case 0x887601ea: name = "DDERR_TOOBIGWIDTH"; break;
+    case 0x887601fe: name = "DDERR_UNSUPPORTEDFORMAT"; break;
+    case 0x88760208: name = "DDERR_UNSUPPORTEDMASK"; break;
+    case 0x88760219: name = "DDERR_VERTICALBLANKINPROGRESS"; break;
+    case 0x8876021c: name = "DDERR_WASSTILLDRAWING"; break;
+    case 0x88760230: name = "DDERR_XALIGN"; break;
+    case 0x88760231: name = "DDERR_INVALIDDIRECTDRAWGUID"; break;
+    case 0x88760232: name = "DDERR_DIRECTDRAWALREADYCREATED"; break;
+    case 0x88760233: name = "DDERR_NODIRECTDRAWHW"; break;
+    case 0x88760234: name = "DDERR_PRIMARYSURFACEALREADYEXISTS"; break;
+    case 0x88760235: name = "DDERR_NOEMULATION"; break;
+    case 0x88760236: name = "DDERR_REGIONTOOSMALL"; break;
+    case 0x88760237: name = "DDERR_CLIPPERISUSINGHWND"; break;
+    case 0x88760238: name = "DDERR_NOCLIPPERATTACHED"; break;
+    case 0x88760239: name = "DDERR_NOHWND"; break;
+    case 0x8876023a: name = "DDERR_HWNDSUBCLASSED"; break;
+    case 0x8876023b: name = "DDERR_HWNDALREADYSET"; break;
+    case 0x8876023c: name = "DDERR_NOPALETTEATTACHED"; break;
+    case 0x8876023d: name = "DDERR_NOPALETTEHW"; break;
+    case 0x8876023e: name = "DDERR_BLTFASTCANTCLIP"; break;
+    case 0x8876023f: name = "DDERR_NOBLTHW"; break;
+    case 0x88760240: name = "DDERR_NODDROPSHW"; break;
+    case 0x88760241: name = "DDERR_OVERLAYNOTVISIBLE"; break;
+    case 0x88760242: name = "DDERR_NOOVERLAYDEST"; break;
+    case 0x88760243: name = "DDERR_INVALIDPOSITION"; break;
+    case 0x88760244: name = "DDERR_NOTAOVERLAYSURFACE"; break;
+    case 0x88760245: name = "DDERR_EXCLUSIVEMODEALREADYSET"; break;
+    case 0x88760246: name = "DDERR_NOTFLIPPABLE"; break;
+    case 0x88760247: name = "DDERR_CANTDUPLICATE"; break;
+    case 0x88760248: name = "DDERR_NOTLOCKED"; break;
+    case 0x88760249: name = "DDERR_CANTCREATEDC"; break;
+    case 0x8876024a: name = "DDERR_NODC"; break;
+    case 0x8876024b: name = "DDERR_WRONGMODE"; break;
+    case 0x8876024c: name = "DDERR_IMPLICITLYCREATED"; break;
+    case 0x8876024d: name = "DDERR_NOTPALETTIZED"; break;
+    case 0x8876024e: name = "DDERR_UNSUPPORTEDMODE"; break;
+    case 0x8876024f: name = "DDERR_NOMIPMAPHW"; break;
+    case 0x88760250: name = "DDERR_INVALIDSURFACETYPE"; break;
+    case 0x8876026c: name = "DDERR_DCALREADYCREATED"; break;
+    case 0x88760280: name = "DDERR_CANTPAGELOCK"; break;
+    case 0x88760294: name = "DDERR_CANTPAGEUNLOCK"; break;
+    case 0x887602a8: name = "DDERR_NOTPAGELOCKED"; break;
+    case 0x8aaa0001: name = "C2ERR_NOPIXELDESC"; break;
+    case 0x8aaa0002: name = "C2ERR_UNKNOWNS16FORMAT"; break;
+    case 0x8aaa0003: name = "C2ERR_NOGRAPHICSDIR"; break;
+    case 0x8aaa0004: name = "C2ERR_MUSTCONVERTSPRITES"; break;
+    case 0x8aaa0005: name = "C2ERR_COULDNOTLOADSPRITE"; break;
+    }
+    if (name != NULL) {
+        lstrcpynA(text, name, 260);
+    } else {
+        int written = _snprintf(text, 260, "Unknown Error 0x%lx", (unsigned long)result);
+        if (written < 0 || written >= 260) {
+            text[259] = '\0';
+        }
+    }
 }
 
 // Reports a fatal render failure: a message box, "Last Error" in the registry, autosave and drawing switched off,
@@ -494,21 +324,26 @@ void __cdecl ThrowLastError()
         g_autoSave = 0;
         g_renderReady = 0;
         CRenderException exception;
-        strcpy(exception.m_message, message);
+        lstrcpynA(exception.m_message, (LPCSTR)message, sizeof(exception.m_message));
         throw exception;
     } catch (CMemoryException* e) {
         e->ReportError();
+        e->Delete();
     }
 }
 
 // RenderSystem.h / RenderSystem.cpp's DirectDraw check (inlined): a failed call records where it was and returns FALSE
 static const char kRenderSystemH[] = "C:\\C2Dev\\Small Furries\\RenderSystem.h";
 static const char kRenderSystemCpp[] = "C:\\C2Dev\\Small Furries\\RenderSystem.cpp";
-#define RENDER_FAIL(line, file)            \
-    do {                                   \
-        g_renderErrorLine = (line);        \
-        strcpy(g_renderErrorFile, (file)); \
-        return FALSE;                      \
+static void RecordRenderError(int line, const char* file)
+{
+    g_renderErrorLine = line;
+    lstrcpynA(g_renderErrorFile, file, sizeof(g_renderErrorFile));
+}
+#define RENDER_FAIL(line, file)             \
+    do {                                    \
+        RecordRenderError((line), (file));  \
+        return FALSE;                       \
     } while (0)
 #define RENDER_TRY(call, line, file)                         \
     do {                                                     \
@@ -520,6 +355,9 @@ static const char kRenderSystemCpp[] = "C:\\C2Dev\\Small Furries\\RenderSystem.c
 // again; FALSE on failure
 static BOOL RestoreCursorSurfaces()
 {
+    if (g_cursorSurface == NULL || g_cursorSave == NULL) {
+        return FALSE;
+    }
     RENDER_TRY(g_cursorSurface->Restore(), 0x25e, kRenderSystemH);
     RENDER_TRY(g_cursorSave->Restore(), 0x25f, kRenderSystemH);
     g_cursorSaved = FALSE;
@@ -530,17 +368,19 @@ static BOOL RestoreCursorSurfaces()
 }
 
 // Recreates the window's surface at the new client size after the window is resized.
-// ORIGINAL QUIRK: Release returns the remaining reference count, not an HRESULT, yet it is checked like one. It is
-// 0 (success) as long as nothing else holds the surface, so this works in practice.
+// FIXED (was ORIGINAL QUIRK): do not check m_surface->Release()'s reference count as an HRESULT.
 // 0x00446e10
 BOOL RenderTarget::Resize()
 {
     if (g_directDraw != NULL) {
         RECT client;
         GetClientRect(m_window, &client);
-        RENDER_TRY((long)m_surface->Release(), 0x101, kRenderSystemCpp);
-        m_surface = NULL;
+        if (m_surface != NULL) {
+            m_surface->Release();
+            m_surface = NULL;
+        }
         DdSurfaceDesc desc;
+        memset(&desc, 0, sizeof(desc));
         desc.dwSize = 0x6c;  // sizeof (DDSURFACEDESC) on the target
         desc.dwFlags = 7;  // DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH
         desc.ddsCaps = 0x800;  // DDSCAPS_SYSTEMMEMORY
@@ -552,40 +392,60 @@ BOOL RenderTarget::Resize()
 }
 
 // Saves a rectangle of the drawn picture to a file, row by row (used for creature snapshots).
-// LOGIC NOTE: the rectangle is not checked against the surface; the caller must keep it inside.
 // 0x004484e0
 BOOL RenderTarget::WriteRect(CFile* file, RECT* rect)
 {
+    if (m_surface == NULL || file == NULL || rect == NULL) {
+        return FALSE;
+    }
     DdSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
     desc.dwSize = 0x6c;  // sizeof (DDSURFACEDESC) on the target
-    desc.ddckDestOverlay[0] = 0;
     RENDER_TRY(m_surface->Lock(NULL, &desc, 0, NULL), 0x104, kRenderSystemH);
+    if (desc.lpSurface == NULL) {
+        m_surface->Unlock(NULL);
+        return FALSE;
+    }
     m_bits = (WORD*)desc.lpSurface;
     m_pitch = desc.lPitch >> 1;  // in WORDs
-    WORD* row = m_bits + (rect->top * m_pitch + rect->left);
-    int width = rect->right - rect->left;
-    for (int rows = rect->bottom - rect->top; rows > 0; rows--) {
-        file->Write(row, width * (int)sizeof(WORD));
-        row += m_pitch;
+    RECT r = *rect;
+    if (r.left < 0) r.left = 0;
+    if (r.top < 0) r.top = 0;
+    if (desc.dwWidth > 0 && r.right > (LONG)desc.dwWidth) r.right = (LONG)desc.dwWidth;
+    if (desc.dwHeight > 0 && r.bottom > (LONG)desc.dwHeight) r.bottom = (LONG)desc.dwHeight;
+    int width = r.right - r.left;
+    int rows = r.bottom - r.top;
+    if (width > 0 && rows > 0) {
+        WORD* row = m_bits + (r.top * m_pitch + r.left);
+        for (; rows > 0; rows--) {
+            file->Write(row, (UINT)(width * (int)sizeof(WORD)));
+            row += m_pitch;
+        }
     }
+    m_bits = NULL;
     RENDER_TRY(m_surface->Unlock(NULL), 0x10c, kRenderSystemH);
     return TRUE;
 }
 
 // Fills the whole screen with one colour: the white flash shown by a screen-flash effect.
-// ORIGINAL BUG: as in PresentWindow, RestoreCursorSurfaces overwrites g_renderResult, so after one retry the loop
-// ends and the function reports success even if the screen is still lost.
+// FIXED (was ORIGINAL BUG): preserve the retried Blt result across RestoreCursorSurfaces and bound retries if
+// Restore fails or the surface stays lost.
 // 0x00446f60
 BOOL RenderTarget::Flash(DWORD colour)
 {
+    if (g_renderPrimary == NULL) {
+        return FALSE;
+    }
     DDBltFx fx;
+    memset(&fx, 0, sizeof(fx));
     fx.dwSize = sizeof fx;
     fx.dwFillColor = colour;
     g_renderResult = g_renderPrimary->Blt(NULL, NULL, NULL, 0x400, &fx);  // DDBLT_COLORFILL
-    while (g_renderResult == (long)0x887601c2) {  // DDERR_SURFACELOST
-        g_renderPrimary->Restore();
-        g_renderResult = g_renderPrimary->Blt(NULL, NULL, NULL, 0x400, &fx);
+    for (int retries = 0; g_renderResult == (long)0x887601c2 && retries < 4; retries++) {  // DDERR_SURFACELOST
+        if (g_renderPrimary->Restore() != 0) break;
+        long bltResult = g_renderPrimary->Blt(NULL, NULL, NULL, 0x400, &fx);
         if (!RestoreCursorSurfaces()) return FALSE;
+        g_renderResult = bltResult;
     }
     return g_renderResult == 0 || g_renderResult == (long)0x88760096;
 }
@@ -598,6 +458,9 @@ static const DWORD BLT_WAIT_ASYNC = 0x1000200;            // DDBLT_WAIT | DDBLT_
 // 0x00447390
 BOOL RenderTarget::PresentWindow()
 {
+    if (g_renderClipper == NULL || g_renderPrimary == NULL || m_surface == NULL) {
+        return FALSE;
+    }
     POINT origin = {0, 0};
     RENDER_TRY(g_renderClipper->SetHWnd(0, m_window), 0x180, kRenderSystemCpp);
     RECT shown;
@@ -605,12 +468,12 @@ BOOL RenderTarget::PresentWindow()
     ClientToScreen(m_window, &origin);
     OffsetRect(&shown, origin.x, origin.y);
     g_renderResult = g_renderPrimary->Blt(&shown, m_surface, NULL, BLT_WAIT, NULL);
-    while (g_renderResult == DDERR_SURFACE_LOST) {
-        g_renderPrimary->Restore();
-        // ORIGINAL BUG: the retried Blt's result is overwritten by the cursor restores: the loop and the check test theirs,
-        // so a Blt that fails again (or loses the screen again) is reported as success and the frame is not shown.
-        g_renderResult = g_renderPrimary->Blt(&shown, m_surface, NULL, BLT_WAIT, NULL);
+    for (int retries = 0; g_renderResult == DDERR_SURFACE_LOST && retries < 4; retries++) {
+        if (g_renderPrimary->Restore() != 0) break;
+        // FIXED (was ORIGINAL BUG): save the retried Blt result in a local before RestoreCursorSurfaces overwrites g_renderResult.
+        long bltResult = g_renderPrimary->Blt(&shown, m_surface, NULL, BLT_WAIT, NULL);
         if (!RestoreCursorSurfaces()) return FALSE;
+        g_renderResult = bltResult;
     }
     if (!DD_ACCEPTABLE(g_renderResult)) RENDER_FAIL(0x18d, kRenderSystemCpp);
     return TRUE;
@@ -620,17 +483,21 @@ BOOL RenderTarget::PresentWindow()
 // 0x004475f0
 BOOL RenderTarget::PresentRect(RECT* rect)
 {
+    if (rect == NULL || g_renderClipper == NULL || g_renderPrimary == NULL || m_surface == NULL) {
+        return FALSE;
+    }
     POINT origin = {0, 0};
     RECT shown = *rect;
     RENDER_TRY(g_renderClipper->SetHWnd(0, m_window), 0x197, kRenderSystemCpp);
     ClientToScreen(m_window, &origin);
     OffsetRect(&shown, origin.x, origin.y);
     g_renderResult = g_renderPrimary->Blt(&shown, m_surface, rect, BLT_WAIT_ASYNC, NULL);
-    while (g_renderResult == DDERR_SURFACE_LOST) {
-        g_renderPrimary->Restore();
-        // ORIGINAL BUG: the retried Blt's result is overwritten by the cursor restores: the loop and the check test theirs
-        g_renderResult = g_renderPrimary->Blt(&shown, m_surface, rect, BLT_WAIT_ASYNC, NULL);
+    for (int retries = 0; g_renderResult == DDERR_SURFACE_LOST && retries < 4; retries++) {
+        if (g_renderPrimary->Restore() != 0) break;
+        // FIXED (was ORIGINAL BUG): save the retried Blt result in a local before RestoreCursorSurfaces overwrites g_renderResult.
+        long bltResult = g_renderPrimary->Blt(&shown, m_surface, rect, BLT_WAIT_ASYNC, NULL);
         if (!RestoreCursorSurfaces()) return FALSE;
+        g_renderResult = bltResult;
     }
     if (!DD_ACCEPTABLE(g_renderResult)) RENDER_FAIL(0x1a2, kRenderSystemCpp);
     return TRUE;
@@ -640,22 +507,26 @@ BOOL RenderTarget::PresentRect(RECT* rect)
 // 0x00446cb0
 BOOL CursorSprite::Clear()
 {
+    if (g_cursorSurface == NULL) {
+        return FALSE;
+    }
     DdSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
     desc.dwSize = 0x6c;
-    desc.ddckDestOverlay[0] = 0;
     RENDER_TRY(g_cursorSurface->Lock(NULL, &desc, 0x20, NULL), 0x233, kRenderSystemH);  // DDLOCK_WRITEONLY
-    WORD* row = (WORD*)desc.lpSurface;
-    for (int y = 0; y < 64; y++) {
-        memset(row, 0, 64 * sizeof(WORD));
-        row += desc.lPitch >> 1;
+    if (desc.lpSurface != NULL) {
+        WORD* row = (WORD*)desc.lpSurface;
+        for (int y = 0; y < 64; y++) {
+            memset(row, 0, 64 * sizeof(WORD));
+            row += desc.lPitch >> 1;
+        }
     }
     RENDER_TRY(g_cursorSurface->Unlock(NULL), 0x23b, kRenderSystemH);
     return TRUE;
 }
 
 // Frees the cursor surfaces, the screen surface, the clipper and DirectDraw itself.
-// ORIGINAL QUIRK: the screen surface is only released while a render target still exists; after the last one is
-// destroyed it is left for DirectDraw's own Release to clean up.
+// FIXED (was ORIGINAL QUIRK): always release g_renderPrimary when non-NULL regardless of g_renderTargetCount.
 // 0x00448650
 void __cdecl ReleaseRenderSystem()
 {
@@ -667,7 +538,7 @@ void __cdecl ReleaseRenderSystem()
         g_cursorSave->Release();
         g_cursorSave = NULL;
     }
-    if (g_renderPrimary != NULL && g_renderTargetCount > 0) {
+    if (g_renderPrimary != NULL) {
         g_renderPrimary->Release();
         g_renderPrimary = NULL;
     }
@@ -689,6 +560,10 @@ BOOL __cdecl ConvertGalleryPixels(LPCSTR path, int from, int to)
     HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return FALSE;
     DWORD size = GetFileSize(file, NULL);
+    if (size == INVALID_FILE_SIZE || size < 6) {
+        CloseHandle(file);
+        return FALSE;
+    }
     HANDLE mapping = CreateFileMappingA(file, NULL, PAGE_READWRITE, 0, size, NULL);
     if (mapping == NULL) {
         CloseHandle(file);
@@ -707,25 +582,31 @@ BOOL __cdecl ConvertGalleryPixels(LPCSTR path, int from, int to)
         WORD images = *(WORD*)(data + 1);
         if (images != 0) {
             int header = images * 4 + 3;  // in WORDs
-            DWORD count = (size >> 1) - header;
-            WORD* pixel = (WORD*)data + header;
-            if (g_progressDialog != NULL) g_progressDialog->SetRange((int)count / 1023);
-            if (from == 1 && to == 2) {
-                for (int k = 1; count != 0; count--, k++) {  // RGB 555 to 565 (bit 4 doubles as green's lowest)
-                    WORD in = *pixel;
-                    // ORIGINAL QUIRK: green's new lowest bit is copied from blue's top bit (a slight tint, not visible)
-                    WORD out = (WORD)((((in >> 7) & 0xfff8) << 5 | ((in >> 2) & 0xfc)) << 3 | (in & 0x1f));
-                    if (out == 0 && in != 0) out = 0x821;  // not black (black is the transparent colour)
-                    *pixel++ = out;
-                    if (k % 1024 == 512 && g_progressDialog != NULL) g_progressDialog->StepIt();
-                }
-            } else if (from == 2 && to == 1) {
-                for (int k = 1; count != 0; count--, k++) {  // RGB 565 to 555
-                    WORD in = *pixel;
-                    WORD out = (WORD)((((in >> 8) & 0xf8) << 5 | ((in >> 3) & 0xf8)) << 2 | (in & 0x1f));
-                    if (out == 0 && in != 0) out = 0x421;
-                    *pixel++ = out;
-                    if (k % 1024 == 512 && g_progressDialog != NULL) g_progressDialog->StepIt();
+            if ((size >> 1) > (DWORD)header) {
+                DWORD count = (size >> 1) - header;
+                WORD* pixel = (WORD*)data + header;
+                if (g_progressDialog != NULL) g_progressDialog->SetRange((int)count / 1023);
+                if (from == 1 && to == 2) {
+                    for (int k = 1; count != 0; count--, k++) {  // RGB 555 to 565
+                        WORD in = *pixel;
+                        // FIXED (was ORIGINAL QUIRK): replicate green's top bit into its new lowest bit instead of
+                        // copying blue's top bit.
+                        WORD r = (in >> 10) & 0x1f;
+                        WORD g = (in >> 5) & 0x1f;
+                        WORD b = in & 0x1f;
+                        WORD out = (WORD)((r << 11) | (g << 6) | ((g >> 4) << 5) | b);
+                        if (out == 0 && in != 0) out = 0x821;  // not black (black is the transparent colour)
+                        *pixel++ = out;
+                        if (k % 1024 == 512 && g_progressDialog != NULL) g_progressDialog->StepIt();
+                    }
+                } else if (from == 2 && to == 1) {
+                    for (int k = 1; count != 0; count--, k++) {  // RGB 565 to 555
+                        WORD in = *pixel;
+                        WORD out = (WORD)((((in >> 8) & 0xf8) << 5 | ((in >> 3) & 0xf8)) << 2 | (in & 0x1f));
+                        if (out == 0 && in != 0) out = 0x421;
+                        *pixel++ = out;
+                        if (k % 1024 == 512 && g_progressDialog != NULL) g_progressDialog->StepIt();
+                    }
                 }
             }
         }
@@ -748,8 +629,8 @@ BOOL __cdecl ConvertGalleryFile(LPCSTR path, LPCSTR backup, int to)
     CFile file;
     BOOL convert = FALSE;
     if (file.Open(path, CFile::modeRead, NULL)) {
-        DWORD flags;
-        int from;
+        DWORD flags = 0;
+        int from = 0;
         if (file.Read(&flags, 4) != 0) {
             from = (int)flags;
             if ((flags & 1) && to == 1) {
@@ -784,12 +665,15 @@ void __cdecl ShowConversionProgress()
     g_progressDialog->SetWindowPos(&CWnd::wndTopMost, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER);
 }
 
-// Closes the progress dialog.
+// Closes and frees the progress dialog.
 // 0x004484c0
 void __cdecl CloseConversionProgress()
 {
-    g_progressDialog->DestroyWindow();
-    g_progressDialog = NULL;
+    if (g_progressDialog != NULL) {
+        g_progressDialog->DestroyWindow();
+        delete g_progressDialog;
+        g_progressDialog = NULL;
+    }
 }
 
 // Starts DirectDraw: the screen surface and clipper, the screen's pixel format (and the speech bubble colours to
@@ -801,6 +685,7 @@ BOOL __cdecl InitRenderSystem()
     CWnd* main = AfxGetMainWnd();
     RENDER_TRY(g_directDraw->SetCooperativeLevel(main != NULL ? main->m_hWnd : NULL, 8), 0x25d, kRenderSystemCpp);  // DDSCL_NORMAL
     DdSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
     desc.dwSize = 0x6c;
     desc.dwFlags = 1;      // DDSD_CAPS
     desc.ddsCaps = 0x200;  // DDSCAPS_PRIMARYSURFACE
@@ -811,6 +696,7 @@ BOOL __cdecl InitRenderSystem()
     // the screen's pixel format (an unknown one keeps an earlier format)
     DWORD displayType = 0;
     DdPixelFormat format;
+    memset(&format, 0, sizeof(format));
     format.dwSize = sizeof format;
     g_renderPrimary->GetPixelFormat(&format);
     if ((format.dwFlags & 0x40) && format.dwRBitMask == 0x7c00 && format.dwGBitMask == 0x3e0 && format.dwBBitMask == 0x1f) {
@@ -835,46 +721,61 @@ BOOL __cdecl InitRenderSystem()
     if (displayType == 0) displayType = 2;
     if (displayType != (DWORD)g_pixelFormat) {
         AfxMessageBox(0x82, MB_TASKMODAL | MB_ICONEXCLAMATION, (UINT)-1);
-        char pattern[0x104];  // the images directory, then its *.s16 files
+        char pattern[300];  // the images directory, then its *.s16 files
         if (!g_registry.Query(TRUE, "Images Directory", (BYTE*)pattern, 0x104)) {
             g_renderResult = 0x8aaa0003;  // C2ERR_ no images directory
             RENDER_FAIL(0x2ec, kRenderSystemCpp);
         }
+        pattern[0x103] = '\0';
         char* converting = (char*)operator new(0x104);
-        int directoryLength = strlen(pattern);
-        char backup[0x104];
-        strcpy(backup, pattern);
-        strcat(pattern, "*.s16");
-        strcat(backup, "Tmp.s16");
+        int directoryLength = (int)strlen(pattern);
+        char backup[300];
+        lstrcpynA(backup, pattern, sizeof(backup));
+        lstrcpynA(pattern + directoryLength, "*.s16", (int)(sizeof(pattern) - (size_t)directoryLength));
+        lstrcpynA(backup + directoryLength, "Tmp.s16", (int)(sizeof(backup) - (size_t)directoryLength));
         ShowConversionProgress();
         struct _finddata_t found;
         int files = 0;
         intptr_t search = _findfirst(pattern, &found);
-        // ORIGINAL BUG: the count starts after _findfirst's match: the first gallery is not counted
-        while (_findnext(search, &found) == 0) files++;
-        _findclose(search);
-        g_progressDialog->SetFileCount(files);
+        // FIXED (was ORIGINAL BUG): count the first _findfirst match as well, and guard against search == -1.
+        if (search != -1) {
+            do {
+                files++;
+            } while (_findnext(search, &found) == 0);
+            _findclose(search);
+        }
+        if (g_progressDialog != NULL) {
+            g_progressDialog->SetFileCount(files);
+        }
         // a conversion that was interrupted: its file back from the backup
-        *converting = '\0';
-        // (the original reads its own copy of the key pointer, 0x004736f0)
-        if (g_registry.Query(TRUE, g_conversionDataKey, (BYTE*)converting, 0x104) && strcmp(converting, "") != 0) {
-            CopyFileA(backup, converting, FALSE);
-        } else {
-            operator delete(converting);
-            converting = NULL;
+        if (converting != NULL) {
+            *converting = '\0';
+            // (the original reads its own copy of the key pointer, 0x004736f0)
+            if (g_registry.Query(TRUE, g_conversionDataKey, (BYTE*)converting, 0x104)) {
+                converting[0x103] = '\0';
+                if (converting[0] != '\0') {
+                    CopyFileA(backup, converting, FALSE);
+                } else {
+                    operator delete(converting);
+                    converting = NULL;
+                }
+            } else {
+                operator delete(converting);
+                converting = NULL;
+            }
         }
         search = _findfirst(pattern, &found);
         if (search != -1) {
             char* name = pattern + directoryLength;
             do {
                 *name = '\0';
-                strcat(pattern, found.name);
+                lstrcpynA(name, found.name, (int)(sizeof(pattern) - (size_t)directoryLength));
                 ConvertGalleryFile(pattern, backup, g_pixelFormat);  // (the original also passes `converting`, unused)
             } while (_findnext(search, &found) == 0);
             _findclose(search);
-            CloseConversionProgress();
         }
-        // ORIGINAL BUG: with no *.s16 files the progress dialog opened above is never closed (nor freed).
+        // FIXED (was ORIGINAL BUG): always close and free the progress dialog even when no *.s16 files exist.
+        CloseConversionProgress();
         operator delete(converting);
     }
     g_registry.SetDword(TRUE, "Display Type", g_pixelFormat);
@@ -888,11 +789,22 @@ BOOL __cdecl InitRenderSystem()
 BOOL RenderTarget::Create(HWND window)
 {
     m_window = window;
+    m_surface = NULL;
+    m_pitch = 0;
+    m_bits = NULL;
+    m_brush = NULL;
+    m_oldBrush = NULL;
+    m_pen = NULL;
+    m_oldPen = NULL;
+    m_dc = NULL;
     if (g_renderTargetCount++ != 0) {
+        if (g_directDraw == NULL) {
+            return FALSE;
+        }
         RECT client;
         GetClientRect(m_window, &client);
-        m_surface = NULL;
         DdSurfaceDesc desc;
+        memset(&desc, 0, sizeof(desc));
         desc.dwSize = 0x6c;
         desc.dwFlags = 7;      // DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH
         desc.ddsCaps = 0x800;  // DDSCAPS_SYSTEMMEMORY
@@ -906,8 +818,8 @@ BOOL RenderTarget::Create(HWND window)
     if (!InitRenderSystem()) return FALSE;
     RECT client;
     GetClientRect(m_window, &client);
-    m_surface = NULL;
     DdSurfaceDesc desc;
+    memset(&desc, 0, sizeof(desc));
     desc.dwSize = 0x6c;
     desc.dwFlags = 7;
     desc.ddsCaps = 0x800;
@@ -921,16 +833,24 @@ BOOL RenderTarget::Create(HWND window)
     g_clipper = g_renderClipper;
     DWORD colourKey[2] = {0, 0};  // DDCOLORKEY: black is transparent
     DdSurfaceDesc sprite;
+    memset(&sprite, 0, sizeof(sprite));
     sprite.dwSize = 0x6c;
     sprite.dwFlags = 7;
     sprite.dwHeight = 0x40;
     sprite.dwWidth = 0x40;
     sprite.ddsCaps = 0x4000;  // DDSCAPS_VIDEOMEMORY
-    RENDER_TRY(g_directDraw->CreateSurface(&sprite, &g_cursorSurface, NULL), 0x19c, kRenderSystemH);
-    RENDER_TRY(g_directDraw->CreateSurface(&sprite, &g_cursorSave, NULL), 0x19d, kRenderSystemH);
-    // ORIGINAL QUIRK: mostly dead: a failed CreateSurface has already returned above (leaving the first cursor
-    // surface to ReleaseRenderSystem); this only catches a NULL surface with an "acceptable" result.
-    if (g_cursorSurface == NULL || g_cursorSave == NULL) {
+    // FIXED (was ORIGINAL QUIRK): check both CreateSurface results with cleanup so g_cursorSurface is released if
+    // g_cursorSave fails to create.
+    g_renderResult = g_directDraw->CreateSurface(&sprite, &g_cursorSurface, NULL);
+    if (!DD_ACCEPTABLE(g_renderResult) || g_cursorSurface == NULL) {
+        if (g_cursorSurface != NULL) {
+            g_cursorSurface->Release();
+            g_cursorSurface = NULL;
+        }
+        RENDER_FAIL(0x19c, kRenderSystemH);
+    }
+    g_renderResult = g_directDraw->CreateSurface(&sprite, &g_cursorSave, NULL);
+    if (!DD_ACCEPTABLE(g_renderResult) || g_cursorSave == NULL) {
         if (g_cursorSurface != NULL) {
             g_cursorSurface->Release();
             g_cursorSurface = NULL;
@@ -939,7 +859,7 @@ BOOL RenderTarget::Create(HWND window)
             g_cursorSave->Release();
             g_cursorSave = NULL;
         }
-        return FALSE;
+        RENDER_FAIL(0x19d, kRenderSystemH);
     }
     g_cursorSurface->SetColorKey(8, colourKey);  // DDCKEY_SRCBLT
     if (!((CursorSprite*)&g_cursorSaved)->Clear()) ThrowLastError();

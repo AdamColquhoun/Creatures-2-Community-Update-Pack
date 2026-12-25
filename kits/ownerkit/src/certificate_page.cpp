@@ -100,7 +100,8 @@ CRuntimeClass* CCertificatePage::GetRuntimeClass() const
 CCertificatePage::CCertificatePage()
     : CBasePage(IDD_CERTIFICATE, 0)
 {
-    // ORIGINAL QUIRK: m_sheet is not initialised here (COwnerSheet calls SetSheet before the page is created)
+    // FIXED (was ORIGINAL QUIRK): initialise m_sheet to NULL.
+    m_sheet = NULL;
     m_moniker = 0;
 }
 
@@ -150,6 +151,7 @@ BOOL CCertificatePage::OnInitDialog()
         m_log.SetDirectory(m_sheet->GetDirectory(kHistoryDirectory));
 
         LOGFONT font;
+        memset(&font, 0, sizeof(font));
         font.lfHeight = kFontHeight;
         font.lfWidth = 0;
         font.lfEscapement = 0;
@@ -199,8 +201,12 @@ void CCertificatePage::OnPaint()
 
     RECT client;
     ::GetClientRect(m_hWnd, &client);
-    // ORIGINAL BUG: m_picture.info is NULL when Certificate.bmp could not be loaded (OnInitDialog only shows an error),
-    // so painting the page then dereferences a null pointer and crashes.
+    // FIXED (was ORIGINAL BUG): guard against NULL m_picture.info when Certificate.bmp failed to load.
+    if (!m_picture.IsValid()) {
+        if (oldFont != NULL)
+            dc.SelectObject(oldFont);
+        return;
+    }
     int x = (client.right - client.left) / 2 - m_picture.info->bmiHeader.biWidth / 2;
     int y = (client.bottom - client.top) / 2 - abs(m_picture.info->bmiHeader.biHeight) / 2;
     m_picture.Paint(&dc, x, y, 0, 0, -1, -1);
@@ -208,7 +214,7 @@ void CCertificatePage::OnPaint()
 
     static const UINT labels[] = {IDS_NAME, IDS_MOTHER, IDS_FATHER, IDS_DATE};
     static const int rows[] = {kNameY, kMotherY, kFatherY, kDateY};
-    for (int i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {  // signed / unsigned compare is harmless (4 labels)
+    for (int i = 0; i < (int)(sizeof(labels) / sizeof(labels[0])); i++) {
         text.LoadString(labels[i]);
         text += kLabelSuffix;
         dc.TextOut(x + kLabelX, y + rows[i], text);
@@ -236,14 +242,13 @@ void CCertificatePage::Update()
 {
     CCreatureRegister mother;
     CCreatureRegister father;
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
 
     try {
         m_moniker = m_sheet->GetSelectedMoniker();
-        if (m_moniker != 0) {
-            // ORIGINAL BUG: CGameLog::Load throws a CFileException* when the creature has no register file, which the
-            // catch below (CKitException only) does not take: it escapes to MFC's window procedure.
+        if (m_moniker != 0 && m_log.Exists(m_moniker)) {
+            // FIXED (was ORIGINAL BUG): check m_log.Exists before loading and also catch CException* (deleting it) so missing/corrupt register files never escape to MFC.
             m_log.Load(m_moniker, &m_creature);
 
             if (m_creature.m_motherMoniker == 0) {
@@ -268,6 +273,7 @@ void CCertificatePage::Update()
                     m_fatherName.LoadString(IDS_UNREGISTERED);
             }
         } else {
+            m_moniker = 0;
             m_motherName.Empty();
             m_fatherName.Empty();
         }
@@ -275,5 +281,13 @@ void CCertificatePage::Update()
     }
     catch (CKitException e) {
         e.Show();
+    }
+    catch (CException* e) {
+        m_moniker = 0;
+        m_motherName.Empty();
+        m_fatherName.Empty();
+        e->ReportError();
+        e->Delete();
+        ::RedrawWindow(m_hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
     }
 }

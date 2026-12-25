@@ -31,7 +31,8 @@ const AFX_MSGMAP CBitmapDialog::messageMap = {&CBitmapDialog_GetBaseMessageMap, 
 // 0x00406900
 CBitmapDialog::CBitmapDialog(UINT nIDTemplate, LPCSTR path, CWnd* pParentWnd) : CDialog(nIDTemplate, pParentWnd)
 {
-    // ORIGINAL QUIRK: m_hBrush stays uninitialised until OnInitDialog
+    // FIXED (was ORIGINAL QUIRK): initialise m_hBrush to NULL
+    m_hBrush = NULL;
     m_tileWidth = 0;
     m_tileHeight = 0;
     m_hBackground = NULL;
@@ -82,10 +83,9 @@ void CBitmapDialog::SetBackground(HBITMAP hBitmap)
     else {
         if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0) {
             m_hBackground = hBitmap;
-            // ORIGINAL BUG: width and height are swapped. For a bitmap that is not square, the tiles are stepped by the wrong
-            // amounts, so they overlap (cutting part of each off) or leave gaps of unpainted background.
-            m_tileWidth = bm.bmHeight;
-            m_tileHeight = bm.bmWidth;
+            // FIXED (was ORIGINAL BUG): store bmWidth in m_tileWidth and bmHeight in m_tileHeight.
+            m_tileWidth = bm.bmWidth;
+            m_tileHeight = bm.bmHeight;
             return;
         }
     }
@@ -97,8 +97,8 @@ void CBitmapDialog::SetBackground(HBITMAP hBitmap)
 BOOL CBitmapDialog::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground == NULL) {
-        return FALSE;  // ORIGINAL QUIRK: without a background nothing erases the dialog (the default erase is not called)
+    if (m_hBackground == NULL || m_tileWidth <= 0 || m_tileHeight <= 0) {
+        return (BOOL)Default();  // FIXED (was ORIGINAL QUIRK): fall back to default erase when no background is loaded
     }
 
     memDC.CreateCompatibleDC(pDC);

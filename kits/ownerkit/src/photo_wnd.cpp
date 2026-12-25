@@ -72,11 +72,15 @@ const AFX_MSGMAP* __stdcall CPhotoWnd::_GetBaseMessageMap()
 // 0x0040a180
 CPhotoWnd::CPhotoWnd()
 {
-    // ORIGINAL QUIRK: m_dragPoint, m_scrollTarget and m_scrollSpeed are left uninitialised (SetPhotos / Select set them)
+    // FIXED (was ORIGINAL QUIRK): initialise m_dragPoint, m_scrollTarget and m_scrollSpeed.
     m_photos = NULL;
     m_scroll = 0;
     m_timer = 0;
     m_dragging = FALSE;
+    m_dragPoint.x = 0;
+    m_dragPoint.y = 0;
+    m_scrollTarget = 0;
+    m_scrollSpeed = 0;
     m_selection = kNoSelection;
 }
 
@@ -108,14 +112,16 @@ void CPhotoWnd::OnPaint()
 // the whole canvas is black.
 void CPhotoWnd::Render()
 {
+    if (!m_canvas.IsValid())
+        return;
+
     CRect client;
     GetClientRect(&client);
-    if (m_photos == NULL) {
+    if (m_photos == NULL || m_frame.images.GetSize() < 4) {
         m_canvas.FillRect(0, 0, m_canvas.info->bmiHeader.biWidth, abs(m_canvas.info->bmiHeader.biHeight), kBlack);
         return;
     }
 
-    // LOGIC NOTE: film.s16 is assumed to hold at least four images; there is no check.
     Sprite* const* edges = m_frame.images.m_pData;
     Sprite* bottom = edges[kBottomEdge];
     Sprite* top = edges[kTopEdge];
@@ -181,6 +187,10 @@ int CPhotoWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         m_frame.Load(m_directory + kFrameFileName);
     }
     catch (CKitException e) {
+        if (m_timer != 0) {
+            KillTimer(m_timer);
+            m_timer = 0;
+        }
         e.Show();
         return -1;
     }
@@ -269,7 +279,7 @@ int CPhotoWnd::HitTest(const CPoint& point)
 // 0x0040a7f0
 void CPhotoWnd::SelectNext()
 {
-    if (m_selection != kNoSelection && m_selection + 1 < m_photos->images.GetSize())
+    if (m_photos != NULL && m_selection != kNoSelection && m_selection + 1 < m_photos->images.GetSize())
         Select(m_selection + 1, TRUE);
 }
 
@@ -277,7 +287,7 @@ void CPhotoWnd::SelectNext()
 // 0x0040a810
 void CPhotoWnd::SelectPrevious()
 {
-    if (m_selection != kNoSelection && m_selection - 1 >= 0)
+    if (m_photos != NULL && m_selection != kNoSelection && m_selection - 1 >= 0)
         Select(m_selection - 1, TRUE);
 }
 
@@ -285,7 +295,7 @@ void CPhotoWnd::SelectPrevious()
 // 0x0040a830: starts a drag (capture, the drag cursor) and selects the photo under the mouse, telling the parent
 void CPhotoWnd::OnLButtonDown(UINT nFlags, CPoint point)
 {
-    if (m_photos == NULL)
+    if (m_photos == NULL || m_photos->images.GetSize() == 0)
         return;
 
     if (!m_dragging) {
@@ -310,13 +320,12 @@ void CPhotoWnd::OnLButtonDown(UINT nFlags, CPoint point)
 // 0x0040a8e0
 void CPhotoWnd::OnLButtonUp(UINT nFlags, CPoint point)
 {
-    if (m_photos == NULL)
-        return;
-
     if (m_dragging) {
         ::ReleaseCapture();
         m_dragging = FALSE;
     }
+    if (m_photos == NULL)
+        return;
     CWnd::OnLButtonUp(nFlags, point);
 }
 
@@ -326,7 +335,7 @@ void CPhotoWnd::OnMouseMove(UINT nFlags, CPoint point)
 {
     CRect client;
     GetClientRect(&client);
-    if (m_photos == NULL)
+    if (m_photos == NULL || m_photos->images.GetSize() == 0)
         return;
 
     if (m_dragging) {
@@ -363,7 +372,7 @@ BOOL CPhotoWnd::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 void CPhotoWnd::OnLButtonDblClk(UINT nFlags, CPoint point)
 {
     int index = HitTest(point);
-    if (m_photos == NULL)
+    if (m_photos == NULL || m_photos->images.GetSize() == 0)
         return;
 
     if (index != kNoSelection)

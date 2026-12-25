@@ -63,11 +63,12 @@ void __cdecl CancelMessagesFor(Object* object)
             from = g_stimulusRing + 39;
         }
     } while (more);
-    // ORIGINAL BUG: not wrapped. With the head at g_stimulusRing and every queued stimulus for `object`, `to` stays
-    // at g_stimulusRing + 39 and the tail becomes g_stimulusRing + 40, past the ring: NextQueuedStimulus then hands
-    // out that slot, whose m_creature is the data after the ring (0 on XP). Observed on real hardware after hours of
-    // play (validation session 45): TickPhase44e290 faulted at 0x0044e2d7 reading 0x1f5.
+    // FIXED (was ORIGINAL BUG): wrap g_stimulusTail back to g_stimulusRing when `to + 1` reaches the end of the ring,
+    // so NextQueuedStimulus never reads past g_stimulusRing[39].
     g_stimulusTail = to + 1;
+    if (g_stimulusTail >= g_stimulusRing + 40) {
+        g_stimulusTail = g_stimulusRing;
+    }
 }
 
 // the stimuli a creature holds (Creature::m_stimuli)
@@ -80,7 +81,7 @@ static const int kStimulusCount = 46;
 // 0x004311f0
 void __cdecl ApplyStimulus(Object* source, Object* creature, int stimulus)
 {
-    if (stimulus < kStimulusCount && HIBYTE(creature->m_classifier.m_ids) == 4) {
+    if (creature != NULL && stimulus >= 0 && stimulus < kStimulusCount && HIBYTE(creature->m_classifier.m_ids) == 4) {
         ((Creature*)creature)->m_stimuli[stimulus].Send(source, creature);
     }
 }
@@ -91,7 +92,7 @@ void __cdecl ApplyStimulus(Object* source, Object* creature, int stimulus)
 // 0x00431220
 void __cdecl ApplyStimulusInSight(Object* source, int stimulus)
 {
-    if (stimulus < 46) {
+    if (stimulus >= 0 && stimulus < 46) {
         for (int i = 0; i < g_creatures.GetSize(); i++) {
             Creature* creature = reinterpret_cast<Creature*>(g_creatures.GetAt(i));
             if (creature->CanSeeObject(source)) {
@@ -105,7 +106,7 @@ void __cdecl ApplyStimulusInSight(Object* source, int stimulus)
 // 0x00431280
 void __cdecl ApplyStimulusInView(Object* source, int stimulus)
 {
-    if (stimulus < 46) {
+    if (stimulus >= 0 && stimulus < 46) {
         for (int i = 0; i < g_creatures.GetSize(); i++) {
             Creature* creature = reinterpret_cast<Creature*>(g_creatures.GetAt(i));
             if (creature->CanSee(source, -1)) {
@@ -119,7 +120,7 @@ void __cdecl ApplyStimulusInView(Object* source, int stimulus)
 // 0x004312e0
 void __cdecl ApplyStimulusTouching(Object* source, int stimulus)
 {
-    if (stimulus >= 46) {
+    if (stimulus < 0 || stimulus >= 46) {
         return;
     }
     for (int i = 0; i < g_creatures.GetSize(); i++) {

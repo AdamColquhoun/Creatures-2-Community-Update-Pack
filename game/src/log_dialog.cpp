@@ -61,7 +61,7 @@ void CLogDialog::UpdateLog(BOOL scrollToEnd)
             SendMessageA(m_logEdit.m_hWnd, EM_LINESCROLL, 0, lines);
         }
         LRESULT checked = SendMessageA(m_pauseCheck.m_hWnd, BM_GETCHECK, 0, 0);
-        if (checked != 0) {
+        if (checked != 0 && g_doc != NULL) {
             reinterpret_cast<SFCDoc*>(g_doc)->SetPaused(TRUE);
             m_continueButton.EnableWindow(TRUE);
         }
@@ -83,7 +83,9 @@ void CLogDialog::OnClear()
 void CLogDialog::OnContinue()
 {
     m_continueButton.EnableWindow(FALSE);
-    reinterpret_cast<SFCDoc*>(g_doc)->SetPaused(FALSE);
+    if (g_doc != NULL) {
+        reinterpret_cast<SFCDoc*>(g_doc)->SetPaused(FALSE);
+    }
 }
 
 // Step mode button (0x3fe): turning it off resumes the world; turning it on pauses the world at once, unless bit 0 of
@@ -94,12 +96,16 @@ void CLogDialog::OnStepMode()
     m_stepMode = !m_stepMode;
     if (!m_stepMode) {
         m_continueButton.EnableWindow(FALSE);
-        ((SFCDoc*)g_doc)->SetPaused(FALSE);
+        if (g_doc != NULL) {
+            ((SFCDoc*)g_doc)->SetPaused(FALSE);
+        }
         return;
     }
     if (!(g_value479bec & 1)) {
         m_continueButton.EnableWindow(TRUE);
-        ((SFCDoc*)g_doc)->SetPaused(TRUE);
+        if (g_doc != NULL) {
+            ((SFCDoc*)g_doc)->SetPaused(TRUE);
+        }
         return;
     }
     g_value479bec &= ~1u;
@@ -116,9 +122,13 @@ void CLogDialog::OnFilterKillFocus()
 // 0x00419a40
 void CLogDialog::OnClose()
 {
-    // ORIGINAL BUG: the check is inverted: the log is closed only when it is not open (an open Log.txt stays open)
-    if (m_logFile.rdbuf()->fd() == -1) {
+    // FIXED (was ORIGINAL BUG): close m_logFile when it IS open (fd() != -1), not when it is already closed.
+    if (m_logFile.rdbuf() != NULL && m_logFile.rdbuf()->fd() != -1) {
         m_logFile.close();
+    }
+    if (g_logFlashTimer != 0) {
+        ::KillTimer(m_hWnd, g_logFlashTimer);
+        g_logFlashTimer = 0;
     }
     DestroyWindow();
 }
@@ -180,16 +190,20 @@ void CLogDialog::OnCopyVisible()
 
 // Log to file check box (0x409): starts or stops saving the log to Log.txt (in the current directory; other programs
 // may read it while it is open). While saving, the caption says so and flashes twice a second.
-// ORIGINAL QUIRK: whether or not the file actually opens, the box is ticked and the caption changed.
+// FIXED (was ORIGINAL QUIRK): only tick the box, update the caption and start the flash timer if Log.txt actually opened;
+// also removed the unused static ofstream.
 // 0x00419bc0
 void CLogDialog::OnLogToFile()
 {
-    static ofstream s_unused;  // 0x00475d20 (constructed on the first call; never used)
     if (!m_logFile.is_open()) {
         m_logFile.open("Log.txt", ios::out | filebuf::sh_read);
-        m_logToFileCheck.SetCheck(1);
-        SetWindowText("Log information - saving to disk");
-        g_logFlashTimer = ::SetTimer(m_hWnd, 1, 500, NULL);  // timer 1: flash every 500 ms
+        if (m_logFile.is_open()) {
+            m_logToFileCheck.SetCheck(1);
+            SetWindowText("Log information - saving to disk");
+            g_logFlashTimer = ::SetTimer(m_hWnd, 1, 500, NULL);  // timer 1: flash every 500 ms
+        } else {
+            m_logToFileCheck.SetCheck(0);
+        }
     } else {
         m_logFile.close();
         m_logToFileCheck.SetCheck(0);

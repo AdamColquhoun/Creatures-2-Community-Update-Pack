@@ -57,6 +57,8 @@ public:
     // Removes the lift from the world, first unhooking its call buttons.
     // +0x4c 0x0043ffd0 every live call button (classifier 2 2) of this lift forgets it (m_lift 0), then Object::Kill
     virtual void Kill();
+    // Drops any queued call referencing a killed CallButton (overrides Object::Forget at vtable +0x58).
+    virtual void Forget(Object* object);
     // The per-tick update: detects arrival at the target floor, then does the ordinary vehicle movement.
     // +0xd8 0x004401c0 moving: arrived at the floor of m_currentFloor (the y in steps of the speed): placed on it (Slot78),
     // Stop, the call served is released (CallButton::Release) and dropped, a tick's wait; then Vehicle::UpdateSound

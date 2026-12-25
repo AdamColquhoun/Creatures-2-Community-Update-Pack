@@ -144,7 +144,8 @@ int CGraveWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         ::AdjustWindowRectEx(&rect, kButtonStyle, FALSE, 0);
         m_next.Create(">", kButtonStyle, rect, this, IDC_NEXT_PHOTO);
 
-        LOGFONT logFont;  // only the first character of the face name is set
+        LOGFONT logFont;
+        memset(&logFont, 0, sizeof(logFont));
         logFont.lfHeight = kFontHeight;
         logFont.lfWidth = 0;
         logFont.lfEscapement = 0;
@@ -186,8 +187,8 @@ void CGraveWnd::OnPaint()
 
     CFont* oldFont = dc.SelectObject(&m_font);
     int photo = m_record->m_value44;
-    // ORIGINAL QUIRK: the kNoPhoto test is redundant (the >= 0 test excludes it too)
-    if (photo != kNoPhoto && photo >= 0 && photo < m_photos.images.GetSize())
+    // FIXED (was ORIGINAL QUIRK): removed redundant `photo != kNoPhoto` test (covered by `photo >= 0`).
+    if (photo >= 0 && photo < m_photos.images.GetSize() && m_photos.images[photo] != NULL)
         m_photos.images[photo]->DrawOpaque(&m_canvas, m_photoRect.left, m_photoRect.top);
     else
         m_background.BlitTo(&m_canvas, m_photoRect.left, m_photoRect.top, m_photoRect.left, m_photoRect.top,
@@ -270,9 +271,8 @@ void CGraveWnd::SetEditable(BOOL editable)
     if (editable) {
         if (m_record != NULL)
             m_epitaph.SetWindowText(m_record->m_text40);
-    } else {
-        m_epitaph.ShowWindow(SW_HIDE);  // ORIGINAL QUIRK: redundant: UpdateControls below hides the box too
     }
+    // FIXED (was ORIGINAL QUIRK): removed redundant ShowWindow(SW_HIDE) here; UpdateControls below hides the box.
     Invalidate();
     UpdateControls();
 }
@@ -331,20 +331,16 @@ void CGraveWnd::OnEpitaphChange()
 void CGraveWnd::OnNextPhoto()
 {
     if (m_record != NULL) {
-        try {
-            int count = m_photos.images.GetSize();
-            int photo = m_record->m_value44;
-            if (count == 0)
-                photo = kNoPhoto;
-            else if (photo < count - 1)
-                photo++;
-            m_record->m_value44 = photo;
-            InvalidateRect(&m_photoRect, TRUE);
-            UpdateControls();
-        }
-        catch (CKitException e) {  // ORIGINAL QUIRK: nothing in the try throws a CKitException
-            e.Show();
-        }
+        // FIXED (was ORIGINAL QUIRK): removed dead try/catch (CKitException) since nothing here throws.
+        int count = m_photos.images.GetSize();
+        int photo = m_record->m_value44;
+        if (count == 0)
+            photo = kNoPhoto;
+        else if (photo < count - 1)
+            photo++;
+        m_record->m_value44 = photo;
+        InvalidateRect(&m_photoRect, TRUE);
+        UpdateControls();
     }
 }
 
@@ -353,20 +349,16 @@ void CGraveWnd::OnNextPhoto()
 void CGraveWnd::OnPreviousPhoto()
 {
     if (m_record != NULL) {
-        try {
-            int count = m_photos.images.GetSize();
-            int photo = m_record->m_value44;
-            if (count == 0)
-                photo = kNoPhoto;
-            else if (photo > 0)
-                photo--;
-            m_record->m_value44 = photo;
-            InvalidateRect(&m_photoRect, TRUE);
-            UpdateControls();
-        }
-        catch (CKitException e) {  // ORIGINAL QUIRK: nothing in the try throws a CKitException
-            e.Show();
-        }
+        // FIXED (was ORIGINAL QUIRK): removed dead try/catch (CKitException) since nothing here throws.
+        int count = m_photos.images.GetSize();
+        int photo = m_record->m_value44;
+        if (count == 0)
+            photo = kNoPhoto;
+        else if (photo > 0)
+            photo--;
+        m_record->m_value44 = photo;
+        InvalidateRect(&m_photoRect, TRUE);
+        UpdateControls();
     }
 }
 

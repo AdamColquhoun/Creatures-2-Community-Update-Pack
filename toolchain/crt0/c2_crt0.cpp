@@ -78,6 +78,7 @@ extern "C" __declspec(dllimport) int __cdecl _setmbcp(int);
 static void __cdecl AfxInitializeApp(void)
 {
     char* state = (char*)AfxGetModuleState();
+    if (state == NULL) return;
     state[0x14] = 0;
     *(DWORD*)(state + 0x1040) = C2_MFC_VERSION;
     _setmbcp(-3);  // _MB_CP_ANSI
@@ -105,8 +106,8 @@ extern "C" void _pei386_runtime_relocator(void)
         char* slot = base + entry[0];
         char* place = base + entry[1];
         if ((entry[2] & 0xff) != 32) ExitProcess(255);  // only 32-bit uses occur on x86
-        DWORD old;
-        VirtualProtect(place, 4, PAGE_EXECUTE_READWRITE, &old);
+        DWORD old = 0;
+        if (!VirtualProtect(place, 4, PAGE_EXECUTE_READWRITE, &old)) ExitProcess(255);
         *(INT_PTR*)place = *(INT_PTR*)place - (INT_PTR)slot + *(INT_PTR*)slot;
         VirtualProtect(place, 4, old, &old);
     }
@@ -133,8 +134,11 @@ extern "C" void WinMainCRTStartup(void)
     __getmainargs(&argc, &argv, &envp, 0, &startInfo);
     _initterm(__xc_a, __xc_z);
     // The command line after the program name (which may be in quotes) and the spaces that follow it.
+    static unsigned char emptyCmd[] = "";
     unsigned char* cmd = (unsigned char*)_acmdln;
-    if (*cmd == '"') {
+    if (cmd == NULL) {
+        cmd = emptyCmd;
+    } else if (*cmd == '"') {
         while (*++cmd != '"' && *cmd != 0) {
         }
         if (*cmd == '"') cmd++;
@@ -142,8 +146,8 @@ extern "C" void WinMainCRTStartup(void)
         while (*cmd > ' ') cmd++;
     }
     while (*cmd != 0 && *cmd <= ' ') cmd++;
-    STARTUPINFOA si;
-    si.dwFlags = 0;
+    STARTUPINFOA si = {0};
+    si.cb = sizeof(si);
     GetStartupInfoA(&si);
     int result = WinMain(GetModuleHandleA(NULL), NULL, (LPSTR)cmd,
                          (si.dwFlags & STARTF_USESHOWWINDOW) ? si.wShowWindow : SW_SHOWDEFAULT);
@@ -165,9 +169,19 @@ extern "C" HWND WINAPI HtmlHelpA(HWND caller, LPCSTR file, UINT command, DWORD_P
         HKEY key;
         if (RegOpenKeyExA(HKEY_CLASSES_ROOT, "CLSID\\{ADB880A6-D8FF-11CF-9377-00AA003B7A11}\\InprocServer32", 0,
                           KEY_READ, &key) == ERROR_SUCCESS) {
-            DWORD size = sizeof(path);
-            if (RegQueryValueExA(key, NULL, NULL, NULL, (BYTE*)path, &size) == ERROR_SUCCESS)
-                s_hhctrl = LoadLibraryA(path);
+            DWORD type = 0;
+            DWORD size = sizeof(path) - 1;
+            if (RegQueryValueExA(key, NULL, NULL, &type, (BYTE*)path, &size) == ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                path[size] = '\0';
+                if (type == REG_EXPAND_SZ) {
+                    char expanded[MAX_PATH];
+                    DWORD n = ExpandEnvironmentStringsA(path, expanded, sizeof(expanded));
+                    if (n > 0 && n <= sizeof(expanded)) s_hhctrl = LoadLibraryA(expanded);
+                } else {
+                    s_hhctrl = LoadLibraryA(path);
+                }
+            }
             RegCloseKey(key);
         }
         if (s_hhctrl == NULL) s_hhctrl = LoadLibraryA("hhctrl.ocx");
@@ -183,10 +197,13 @@ extern "C" HWND WINAPI HtmlHelpA(HWND caller, LPCSTR file, UINT command, DWORD_P
 // Sets a version 3 exception table's version to 0 (see the top of the file). The table is in read-only data.
 extern "C" void __cdecl c2_DowngradeFuncInfo(DWORD* funcInfo)
 {
-    DWORD old;
-    VirtualProtect(funcInfo, 4, PAGE_READWRITE, &old);
-    funcInfo[0] = 0x19930520;
-    VirtualProtect(funcInfo, 4, old, &old);
+    if (funcInfo != NULL && funcInfo[0] != 0x19930520) {
+        DWORD old = 0;
+        if (VirtualProtect(funcInfo, 4, PAGE_READWRITE, &old)) {
+            funcInfo[0] = 0x19930520;
+            VirtualProtect(funcInfo, 4, old, &old);
+        }
+    }
 }
 
 // ___CxxFrameHandler3 (FuncInfo in eax), __chkstk (VC5's _chkstk: eax = bytes to allocate, each page touched in

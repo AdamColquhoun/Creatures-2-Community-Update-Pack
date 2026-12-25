@@ -41,17 +41,28 @@ Sprite::~Sprite()
 // 0x00405430
 void Sprite::Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask)
 {
-    UINT count = srcWidth * srcHeight;
     char text[1024];
+    delete[] pixels;
+    pixels = NULL;
+    delete[] mask;
+    mask = NULL;
+    width = 0;
+    height = 0;
+
+    if (srcWidth < 0 || srcHeight < 0)
+        throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+    ULONGLONG count64 = (ULONGLONG)(UINT)srcWidth * (ULONGLONG)(UINT)srcHeight;
+    if (count64 > 0x10000000ULL)
+        throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
+    UINT count = (UINT)count64;
     try {
-        mask = NULL;
         pixels = new WORD[count];
         height = srcHeight;
         rgb565 = srcRgb565;
         width = srcWidth;
-        if (srcPixels != NULL)
+        if (srcPixels != NULL && count > 0)
             memcpy(pixels, srcPixels, count * sizeof(WORD));
-        if (buildMask)
+        if (buildMask && count > 0)
             BuildMask(pixels[0]);
     }
     catch (CMemoryException* e) {
@@ -74,10 +85,12 @@ bool Sprite::IsOpaque(int x, int y)
 void Sprite::BuildMask(WORD transparent)
 {
     char text[1024];
+    if (pixels == NULL || width <= 0 || height <= 0)
+        return;
     try {
         delete[] mask;
         mask = NULL;
-        UINT count = width * height;
+        UINT count = (UINT)width * (UINT)height;
         mask = new BYTE[count];
         for (UINT i = 0; i < count; i++)
             mask[i] = (pixels[i] == transparent) ? 0 : 0xff;
@@ -106,25 +119,46 @@ void Sprite::InitColourTables()
 // 0x004056a0
 void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int* srcY, int* w, int* h)
 {
+    if (dib == NULL || dib->info == NULL || *w <= 0 || *h <= 0) {
+        *w = 0;
+        *h = 0;
+        return;
+    }
     if (*x < 0) {
+        if (*w <= -(*x)) {
+            *w = 0;
+            *h = 0;
+            return;
+        }
         *srcX -= *x;
         *w += *x;
         *x = 0;
     }
     int dibWidth = dib->info->bmiHeader.biWidth;
-    if (*x + *w > dibWidth)
+    if (*x >= dibWidth) {
+        *w = 0;
+    } else if (*w > dibWidth - *x) {
         *w = dibWidth - *x;
+    }
     if (*w < 0)
         *w = 0;
 
     if (*y < 0) {
+        if (*h <= -(*y)) {
+            *w = 0;
+            *h = 0;
+            return;
+        }
         *srcY -= *y;
         *h += *y;
         *y = 0;
     }
     int dibHeight = abs(dib->info->bmiHeader.biHeight);
-    if (*y + *h > dibHeight)
+    if (*y >= dibHeight) {
+        *h = 0;
+    } else if (*h > dibHeight - *y) {
         *h = dibHeight - *y;
+    }
     if (*h < 0)
         *h = 0;
 }
@@ -135,6 +169,8 @@ void __stdcall Sprite::ClipToDib(const Dib* dib, int* x, int* y, int* srcX, int*
 // 0x00405740
 void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 {
+    if (pixels == NULL || mask == NULL || dib == NULL || dib->origin == NULL)
+        return;
     int w = width;
     int h = height;
     BYTE invAlpha = 255 - alpha;
@@ -181,6 +217,8 @@ void Sprite::DrawBlended(const Dib* dib, int x, int y, BYTE alpha)
 // 0x00405ac0
 void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || dib->origin == NULL)
+        return;
     int w = width;
     int h = height;
     int srcX = 0;
@@ -215,7 +253,7 @@ void Sprite::DrawOpaque(const Dib* dib, int x, int y)
                 }
             }
         }
-    } else {
+    } else if (dib->bytesPerPixel == (int)sizeof(WORD)) {
         for (int row = 0; row < h; row++, srcRow += width) {
             BYTE* d = dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel;
             memcpy(d, srcRow, w * sizeof(WORD));
@@ -227,6 +265,8 @@ void Sprite::DrawOpaque(const Dib* dib, int x, int y)
 // 0x00405ce0
 void Sprite::Draw(const Dib* dib, int x, int y)
 {
+    if (pixels == NULL || dib == NULL || dib->origin == NULL)
+        return;
     if (mask == NULL) {
         DrawOpaque(dib, x, y);
         return;
@@ -270,7 +310,7 @@ void Sprite::Draw(const Dib* dib, int x, int y)
                 }
             }
         }
-    } else {
+    } else if (dib->bytesPerPixel == (int)sizeof(WORD)) {
         for (int row = 0; row < h; row++, srcRow += width, maskRow += width) {
             WORD* d = (WORD*)(dib->origin + (y + row) * dib->pitch + x * dib->bytesPerPixel);
             for (int col = 0; col < w; col++) {

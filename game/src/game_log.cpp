@@ -82,7 +82,7 @@ CString __cdecl CGameLog::MonikerString(DWORD moniker)
 // 0x0040da50
 void CGameLog::Load(DWORD moniker, CObject* object)
 {
-    CString unused;  // ORIGINAL QUIRK: an unused local of the original (constructed and destroyed only)
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString.
     CFile file(m_directory + "cr_" + MonikerString(moniker), CFile::modeRead);
     CArchive ar(&file, CArchive::load, 0x1000);
     object->Serialize(ar);

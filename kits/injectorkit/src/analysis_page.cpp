@@ -119,9 +119,11 @@ CRuntimeClass* CAnalysisPage::GetRuntimeClass() const
 CAnalysisPage::CAnalysisPage()
     : CBasePage(IDD_ANALYSIS, 0)
 {
-    // m_chemicals' inline constructor builds its 256 names and 32 groups and clears m_groupCount; the tree items stay
-    // uninitialised until Analyse.
     m_sheet = NULL;
+    m_general = NULL;
+    m_scripts = NULL;
+    m_chemicalsItem = NULL;
+    m_warnings = NULL;
 }
 
 // Nothing to do by hand: the members clean themselves up.
@@ -196,6 +198,8 @@ BOOL CAnalysisPage::OnInitDialog()
 // One list entry per agent of the cabinet; the list box sorts them, so each keeps its cabinet index as item data.
 void CAnalysisPage::FillAgentList()
 {
+    if (m_sheet == NULL)
+        return;
     MedicineCabinet& cabinet = m_sheet->m_cabinet;
     m_agents.ResetContent();
     for (int i = 0; i < cabinet.m_medicines.GetSize(); i++)
@@ -211,12 +215,14 @@ void CAnalysisPage::FillAgentList()
 // No selection clears the tree (Analyse(NULL)); a selected entry without item data does nothing.
 void CAnalysisPage::OnSelchangeAgentList()
 {
+    if (m_sheet == NULL)
+        return;
     Medicine* medicine = NULL;
     int selection = m_agents.GetCurSel();
     if (selection != LB_ERR)
     {
         int index = (int)m_agents.GetItemData(selection);
-        if (index == LB_ERR)
+        if (index < 0 || index >= m_sheet->m_cabinet.m_medicines.GetSize())
             return;
         medicine = m_sheet->m_cabinet.m_medicines[index];
     }
@@ -232,7 +238,7 @@ void CAnalysisPage::OnSelchangeAgentList()
 void CAnalysisPage::Analyse(Medicine* medicine)
 {
     CString text;
-    CString unusedName;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local `unusedName`
     CString heading;
     char fileName[_MAX_FNAME];
     char extension[_MAX_EXT];
@@ -260,10 +266,13 @@ void CAnalysisPage::Analyse(Medicine* medicine)
         return;
 
     // General Information: File "<name><extension>" of the agent's COB file
-    _splitpath(medicine->m_cob->m_path, NULL, NULL, fileName, extension);
-    heading.LoadString(IDS_FILE);
-    text.Format("%s \"%s%s\"", (LPCSTR)heading, fileName, extension);
-    m_results.InsertItem(text, kGeneralImage, kGeneralImage, m_general, TVI_LAST);
+    if (medicine->m_cob != NULL)
+    {
+        _splitpath(medicine->m_cob->m_path, NULL, NULL, fileName, extension);
+        heading.LoadString(IDS_FILE);
+        text.Format("%s \"%s%s\"", (LPCSTR)heading, fileName, extension);
+        m_results.InsertItem(text, kGeneralImage, kGeneralImage, m_general, TVI_LAST);
+    }
 
     // Scripts: installation / removal script, or a warning that it is missing
     text = (LPCSTR)medicine->m_installScript;
@@ -292,16 +301,17 @@ void CAnalysisPage::Analyse(Medicine* medicine)
     // Scripts: each event script starts "scrp <family> <genus> <species> <event>"
     for (int i = 0; i < medicine->m_eventScripts.GetSize(); i++)
     {
-        LPCSTR cursor = medicine->m_eventScripts.GetAt(i);  // (the array keeps the buffer the temporary shared)
+        LPCSTR cursor = medicine->m_eventScripts.ElementAt(i);
         NextToken(&cursor);  // "scrp"
         int family = atoi(NextToken(&cursor));
         int genus = atoi(NextToken(&cursor));
         int species = atoi(NextToken(&cursor));
         int event = atoi(NextToken(&cursor));
-        if (event < kEventNameCount)
+        // FIXED (was ORIGINAL BUG): check lower bound (event >= 0) before indexing eventNames
+        if (event >= 0 && event < kEventNameCount)
         {
             CString name;
-            name.LoadString(eventNames[event]);  // ORIGINAL BUG: no lower bound: a negative event number reads the locals before the table
+            name.LoadString(eventNames[event]);
             text.Format("<%d %d %d> %s", family, genus, species, (LPCSTR)name);
         }
         else
@@ -317,7 +327,7 @@ void CAnalysisPage::Analyse(Medicine* medicine)
     FindChemicals(medicine->m_installScript, chemicals);
     for (int i = 0; i < medicine->m_eventScripts.GetSize(); i++)
     {
-        LPCSTR script = medicine->m_eventScripts.GetAt(i);
+        LPCSTR script = medicine->m_eventScripts.ElementAt(i);
         FindChemicals(script, chemicals);
     }
     FindChemicals(medicine->m_removeScript, chemicals);
@@ -334,7 +344,7 @@ void CAnalysisPage::Analyse(Medicine* medicine)
     FindWarnings(medicine->m_installScript);
     for (int i = 0; i < medicine->m_eventScripts.GetSize(); i++)
     {
-        LPCSTR script = medicine->m_eventScripts.GetAt(i);
+        LPCSTR script = medicine->m_eventScripts.ElementAt(i);
         FindWarnings(script);
     }
     FindWarnings(medicine->m_removeScript);
@@ -348,6 +358,8 @@ void CAnalysisPage::Analyse(Medicine* medicine)
 // 1..255 are ignored.
 void CAnalysisPage::FindChemicals(LPCSTR script, int* chemicals)
 {
+    if (script == NULL || chemicals == NULL)
+        return;
     LPCSTR cursor = script;
     while (*cursor != '\0')
     {
@@ -384,6 +396,8 @@ void CAnalysisPage::FindChemicals(LPCSTR script, int* chemicals)
 // species is 0 (a wildcard: every object of that kind); "next" ends the enum. After a warning the enum no longer counts.
 void CAnalysisPage::FindWarnings(LPCSTR script)
 {
+    if (script == NULL)
+        return;
     CString text;
     BOOL wildEnum = FALSE;
     LPCSTR cursor = script;
@@ -392,10 +406,11 @@ void CAnalysisPage::FindWarnings(LPCSTR script)
         LPCSTR word = NextToken(&cursor);
         if (strcmp(word, kEnumCommand) == 0)
         {
-            atoi(NextToken(&cursor));  // ORIGINAL QUIRK: the family is read and ignored (a wildcard family alone is no warning)
+            // FIXED (was ORIGINAL QUIRK): also treat a wildcard family (0) as a wildcard enum
+            int family = atoi(NextToken(&cursor));
             int genus = atoi(NextToken(&cursor));
             int species = atoi(NextToken(&cursor));
-            if (genus == 0 || species == 0)
+            if (family == 0 || genus == 0 || species == 0)
                 wildEnum = TRUE;
         }
         else if (strcmp(word, kNextCommand) == 0)
@@ -425,12 +440,17 @@ void CAnalysisPage::FindWarnings(LPCSTR script)
 LPSTR CAnalysisPage::NextToken(LPCSTR* cursor)
 {
     static char token[256];  // 0x00410558
+    if (cursor == NULL || *cursor == NULL)
+    {
+        token[0] = '\0';
+        return token;
+    }
     LPCSTR p = *cursor;
     UINT length = 0;
-    // ORIGINAL BUG: isspace gets a plain (signed) char: bytes 0x80..0xff are passed as negative values (outside the CRT's table)
-    while (*p != '\0' && (isspace(*p) || *p == ','))
+    // FIXED (was ORIGINAL BUG): cast *p to unsigned char before passing to isspace
+    while (*p != '\0' && (isspace((unsigned char)*p) || *p == ','))
         p++;
-    while (*p != '\0' && !isspace(*p) && *p != ',')
+    while (*p != '\0' && !isspace((unsigned char)*p) && *p != ',')
     {
         if (length < sizeof token - 1)
             token[length++] = *p;

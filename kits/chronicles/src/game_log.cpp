@@ -58,7 +58,7 @@ CRuntimeClass* CGameLog::GetRuntimeClass() const
 // 0x004046f0
 void CGameLog::SetDirectory(LPCSTR directory)
 {
-    m_directory = directory;
+    m_directory = (directory != NULL) ? directory : "";
     if (strcmp(m_directory.Right(1), "/") != 0 && strcmp(m_directory.Right(1), "\\") != 0)
         m_directory += '\\';
 }
@@ -79,7 +79,9 @@ CString __cdecl CGameLog::MonikerString(DWORD moniker)
 // 0x004048a0
 void CGameLog::Load(DWORD moniker, CObject* object)
 {
-    CString unused;  // ORIGINAL QUIRK: a local CString that is never used (constructed and destroyed)
+    if (object == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     CFile file(m_directory + kRegisterPrefix + MonikerString(moniker), CFile::modeRead);
     CArchive ar(&file, CArchive::load, 0x1000);
     object->Serialize(ar);
@@ -90,7 +92,7 @@ void CGameLog::Load(DWORD moniker, CObject* object)
 // 0x004049c0
 CGameLog::CGameLog()
 {
-    m_directory.Empty();  // ORIGINAL QUIRK: empties the CString that was just constructed empty
+    // FIXED (was ORIGINAL QUIRK): removed redundant m_directory.Empty() on freshly default-constructed CString
     m_scanned = FALSE;
 }
 
@@ -117,18 +119,24 @@ void CGameLog::Scan()
         return;
     }
 
-    do {
-        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            // the four characters after "cr_", the first in the lowest byte (as MonikerString writes them)
-            const char* name = found.cFileName + kRegisterPrefixLength;
-            // ORIGINAL QUIRK: the characters are sign-extended chars, so one above 0x7f sets every higher byte
-            DWORD moniker = (DWORD)name[3];
-            moniker = moniker << 8 | (DWORD)name[2];
-            moniker = moniker << 8 | (DWORD)name[1];
-            moniker = moniker << 8 | (DWORD)name[0];
-            m_monikers.Add(moniker);
-        }
-    } while (FindNextFile(search, &found));
+    try {
+        do {
+            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                strlen(found.cFileName) >= (size_t)(kRegisterPrefixLength + 4)) {
+                // the four characters after "cr_", the first in the lowest byte (as MonikerString writes them)
+                const char* name = found.cFileName + kRegisterPrefixLength;
+                // FIXED (was ORIGINAL QUIRK): cast chars to BYTE before widening so bytes >= 0x80 are not sign-extended
+                DWORD moniker = (DWORD)(BYTE)name[3];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[2];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[1];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[0];
+                m_monikers.Add(moniker);
+            }
+        } while (FindNextFile(search, &found));
+    } catch (...) {
+        FindClose(search);
+        throw;
+    }
 
     FindClose(search);
     m_scanned = TRUE;
@@ -153,5 +161,7 @@ int CGameLog::GetCount()
 // 0x00404c20
 DWORD CGameLog::GetMoniker(int index)
 {
+    if (index < 0 || index >= m_monikers.m_nSize)
+        return 0;
     return m_monikers.m_pData[index];
 }

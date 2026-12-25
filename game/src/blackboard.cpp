@@ -49,6 +49,12 @@ static const AFX_CLASSINIT _init_Blackboard(RUNTIME_CLASS(Blackboard));
 // gets the colour
 BOOL FillPixels(void** pixels, const RECT* rect, WORD colour, int pitch)
 {
+    if (pixels == NULL || *pixels == NULL || rect == NULL || pitch <= 0) {
+        return FALSE;
+    }
+    if (rect->right <= rect->left || rect->bottom <= rect->top) {
+        return TRUE;
+    }
     WORD* row = static_cast<WORD*>(*pixels) + rect->top * pitch + rect->left;
     UINT width = rect->right - rect->left;
     int rows = rect->bottom - rect->top;
@@ -251,8 +257,18 @@ void Blackboard::Init()
 // 0x00440680
 void Blackboard::SetWords(int first, int start, int count)
 {
+    if (first < 0 || first >= 48 || count <= 0 || g_doc == NULL) {
+        return;
+    }
+    if (start < 0) {
+        start = 0;
+    }
+    const char* rawWords = *reinterpret_cast<const char**>(g_doc + 0x240);
+    if (rawWords == NULL) {
+        return;
+    }
     CString words;
-    words = *reinterpret_cast<const char**>(g_doc + 0x240);
+    words = rawWords;
     const char* text = (const char*)words;
     int length = words.GetLength();
     int bars = 0;
@@ -274,28 +290,43 @@ void Blackboard::SetWords(int first, int start, int count)
     int n = 0;
     char* word = m_words[first];
     char* wordStart = word;
-    if (count != 0) {
-        char* p = word;
-        do {
-            if (n + first > 47 || length <= pos) {
-                break;
-            }
-            // ORIGINAL BUG: a word longer than 24 characters is cut at 24, but the rest of it is not skipped:
-            // the 25th character is lost and the remainder becomes the next slot's word, so every later slot gets
-            // the wrong text (its id is still counted as the next word). Harmless with the shipped word lists.
-            if (text[pos] == '|' || (int)(p - wordStart) > 23) {
-                m_wordIds[n + first] = start + n;
-                *p = '\0';
-                n++;
-                word = word + 25;
-                wordStart = word;
-                p = word;
-            } else {
-                *p = text[pos];
-                p++;
-            }
+    char* p = word;
+    do {
+        if (n + first > 47 || length <= pos) {
+            break;
+        }
+        // FIXED (was ORIGINAL BUG): when a word exceeds 24 characters, skip the remainder up to the next '|'
+        // instead of spilling it into the next slot; also NUL-terminate the last word if the list ends without '|'.
+        if (text[pos] == '|') {
+            m_wordIds[n + first] = start + n;
+            *p = '\0';
+            n++;
+            word = word + 25;
+            wordStart = word;
+            p = word;
             pos++;
-        } while (n != count);
+        } else if ((int)(p - wordStart) >= 24) {
+            while (pos < length && text[pos] != '|') {
+                pos++;
+            }
+            m_wordIds[n + first] = start + n;
+            *p = '\0';
+            n++;
+            word = word + 25;
+            wordStart = word;
+            p = word;
+            if (pos < length && text[pos] == '|') {
+                pos++;
+            }
+        } else {
+            *p = text[pos];
+            p++;
+            pos++;
+        }
+    } while (n != count);
+    if (n != count && n + first <= 47 && p != wordStart) {
+        m_wordIds[n + first] = start + n;
+        *p = '\0';
     }
 }
 
@@ -304,8 +335,15 @@ void Blackboard::SetWords(int first, int start, int count)
 // 0x004407b0
 void Blackboard::SetWord(int slot, int index)
 {
+    if (slot < 0 || slot >= 48 || g_doc == NULL) {
+        return;
+    }
+    const char* rawWords = *reinterpret_cast<const char**>(g_doc + 0x240);
+    if (rawWords == NULL) {
+        return;
+    }
     CString words;
-    words = *reinterpret_cast<const char**>(g_doc + 0x240);
+    words = rawWords;
     const char* text = (const char*)words;
     int bars = 0;
     m_wordIds[slot] = index;
@@ -313,7 +351,7 @@ void Blackboard::SetWord(int slot, int index)
     int done = 0;
     int pos = 0;
     int scan = 0;
-    if (index != 0) {
+    if (index > 0) {
         do {
             pos = scan;
             if (length <= scan) {
@@ -335,13 +373,16 @@ void Blackboard::SetWord(int slot, int index)
         if (text[pos] == '|' || 0x17 < (int)(dest - start)) {
             done = done + 1;
             *dest = '\0';
-            start = dest;  // ORIGINAL QUIRK: never used again, the loop ends here
+            // FIXED (was ORIGINAL QUIRK): removed dead `start = dest;` assignment at loop exit.
         } else {
             *dest = text[pos];
             dest = dest + 1;
         }
         pos = pos + 1;
     } while (done == 0);
+    if (done == 0 && dest != start) {
+        *dest = '\0';
+    }
 }
 
 // Paints the blackboard's screen: wipes the 60 x 12 pixel text field to the paper colour and, if `text`
@@ -351,9 +392,12 @@ void Blackboard::SetWord(int slot, int index)
 void Blackboard::Draw(BOOL text)
 {
     Entity* part = m_parts[0].entity;
-    // ORIGINAL QUIRK: with a pixel format other than 555 / 565 the three colours are used uninitialised
-    // (the screen is always one of the two once the game is running, so this cannot happen in practice)
-    WORD paper, ink, shade;
+    if (part == NULL || part->m_owner == NULL || part->m_owner->m_size <= 0) {
+        return;
+    }
+    // FIXED (was ORIGINAL QUIRK): initialise the three colours to 0 so they are never used uninitialised
+    // if g_pixelFormat is neither 555 nor 565.
+    WORD paper = 0, ink = 0, shade = 0;
     if (g_pixelFormat == 1) {
         paper = ToPixel555(m_paper);
         ink = ToPixel555(m_ink);
@@ -373,30 +417,55 @@ void Blackboard::Draw(BOOL text)
     if (gallery->m_size <= frame) {
         frame = gallery->m_size - 1;
     }
+    if (frame < 0) {
+        frame = 0;
+    }
     CImage* image = &gallery->m_images[frame];
     if (image->Lock()) {
-        if (!FillPixels(&image->m_data, &field, paper, image->m_dim10)) {
+        RECT clipped = field;
+        if (clipped.left < 0) {
+            clipped.left = 0;
+        }
+        if (clipped.top < 0) {
+            clipped.top = 0;
+        }
+        if (clipped.right > (LONG)image->m_dim10) {
+            clipped.right = (LONG)image->m_dim10;
+        }
+        if (clipped.bottom > (LONG)image->m_dim12) {
+            clipped.bottom = (LONG)image->m_dim12;
+        }
+        if (!FillPixels(&image->m_data, &clipped, paper, image->m_dim10)) {
             ThrowLastError();
         }
     }
     if (text) {
         char word[32];
-        // ORIGINAL BUG: m_vars[0] is not range-checked; a script that sets object variable 0 outside 0..47
-        // makes this read (and the strcpy copy up to 32 bytes from) memory past the word table.
-        strcpy(word, m_words[m_vars[0]]);
+        // FIXED (was ORIGINAL BUG): range-check m_vars[0] against 0..47 and bound the copy to 24 characters.
+        int slot = m_vars[0];
+        if (slot >= 0 && slot < 48) {
+            lstrcpynA(word, m_words[slot], 25);
+        } else {
+            word[0] = '\0';
+        }
         if (!m_editing) {
             if (strlen(word) > 10) {
                 word[10] = '\0';
             }
         } else {
-            if (strlen(word) > 9) {
-                word[9] = '\0';
+            size_t len = strlen(word);
+            if (len > 9) {
+                len = 9;
             }
-            strcat(word, "_");
+            word[len] = '_';
+            word[len + 1] = '\0';
         }
         frame = part->m_flag8;
         if (gallery->m_size <= frame) {
             frame = gallery->m_size - 1;
+        }
+        if (frame < 0) {
+            frame = 0;
         }
         gallery->m_images[frame].DrawText(m_textX, m_textY, (const BYTE*)word, paper, ink, shade);
     }
@@ -408,10 +477,14 @@ void Blackboard::Draw(BOOL text)
 // 0x00440c60
 void Blackboard::Speak(BOOL aloud)
 {
-    if (m_words[m_vars[0]][0] != '\0') {
+    int slot = m_vars[0];
+    if (slot < 0 || slot >= 48) {
+        return;
+    }
+    if (m_words[slot][0] != '\0') {
         if (aloud) {
             PostToCreaturesInSight(this, 7, 0, 0, 0);  // 7: a word to learn (see Creature's handler)
-            MakeBubble(m_words[m_vars[0]], 0x14, FALSE, 0, 9999);
+            MakeBubble(m_words[slot], 0x14, FALSE, 0, 9999);
             return;
         }
         PostToCreaturesInView(this, 7, 0, 0, 0);
@@ -424,9 +497,12 @@ int Blackboard::GetWordId()
 {
     // this+0x44  -> Object::m_vars[0] (int, the current word index)
     // this+0x7dc -> Blackboard::m_wordIds (int[48], 4-byte stride)
-    // Unchecked indexed read, as in the binary.
-    // ORIGINAL BUG: as in Draw, an object variable 0 outside 0..47 reads past the id table.
-    return m_wordIds[m_vars[0]];
+    // FIXED (was ORIGINAL BUG): range-check m_vars[0] against 0..47 before indexing m_wordIds.
+    int slot = m_vars[0];
+    if (slot < 0 || slot >= 48) {
+        return 0;
+    }
+    return m_wordIds[slot];
 }
 
 // Starts or stops typing. Starting makes the blackboard the keyboard target and empties the current
@@ -442,7 +518,9 @@ void Blackboard::SetEditing(BOOL editing)
     }
     SetHelpTarget(this, 0x18, 0xc1);  // at most 24 characters; letters, '-' and accented letters
     m_editing = 1;
-    m_words[m_vars[0]][0] = '\0';
+    if (m_vars[0] >= 0 && m_vars[0] < 48) {
+        m_words[m_vars[0]][0] = '\0';
+    }
     Draw(TRUE);
 }
 
@@ -463,41 +541,21 @@ void Blackboard::SayTyped(const char* text)
 {
     this->TypeText(text);
     SetEditing(FALSE);
-    Draw(TRUE);  // ORIGINAL QUIRK: SetEditing has just redrawn, so this draws the same thing again
+    // FIXED (was ORIGINAL QUIRK): removed redundant Draw(TRUE) since SetEditing(FALSE) already redraws.
 }
 
 // A key was typed: the current word becomes the text typed so far, and the screen is redrawn.
-// RECONSTRUCTION NOTE: this is the compiler's inline strcpy (a strlen scan, then 4-byte and 1-byte copies)
-// written out. The text fits: SetEditing limits typing to 24 characters.
 // 0x00440d70
 void Blackboard::TypeText(const char* text)
 {
-    unsigned int remaining = 0xffffffff;
-    const char* scan = text;
-    char c;
-    do {
-        if (remaining == 0) {
-            break;
+    int slot = m_vars[0];
+    if (slot >= 0 && slot < 48) {
+        if (text != NULL) {
+            strncpy(m_words[slot], text, 24);
+            m_words[slot][24] = '\0';
+        } else {
+            m_words[slot][0] = '\0';
         }
-        remaining = remaining - 1;
-        c = *scan;
-        scan = scan + 1;
-    } while (c != '\0');
-    unsigned int length = ~remaining;
-
-    const char* src = scan - length;
-    char* dst = m_words[m_vars[0]];
-
-    for (unsigned int words = length >> 2; words != 0; words = words - 1) {
-        *(DWORD*)dst = *(const DWORD*)src;
-        src = src + 4;
-        dst = dst + 4;
     }
-    for (unsigned int bytes = length & 3; bytes != 0; bytes = bytes - 1) {
-        *dst = *src;
-        src = src + 1;
-        dst = dst + 1;
-    }
-
     Draw(TRUE);
 }

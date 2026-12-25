@@ -55,6 +55,33 @@
 // 0x0040f100: the macro that lists the creatures in the world as name|moniker| pairs
 static LPCSTR g_readCreaturesMacro = "inst,enum 4 1 0,dde: getb cnam,dde: getb monk,next,endm";
 
+// Overflow storage for creatures beyond the 64-entry fixed m_creatures array in CAlarmsPage
+// (kept outside CAlarmsPage to preserve its binary layout).
+struct ExtraCreatureNode {
+    const CAlarmsPage* owner;
+    CCreatureEntry entry;
+    ExtraCreatureNode* next;
+};
+static ExtraCreatureNode* g_extraCreatures = NULL;
+
+static void ClearExtraCreatures(const CAlarmsPage* owner)
+{
+    ExtraCreatureNode** pp = &g_extraCreatures;
+    while (*pp != NULL)
+    {
+        if ((*pp)->owner == owner)
+        {
+            ExtraCreatureNode* dead = *pp;
+            *pp = dead->next;
+            delete dead;
+        }
+        else
+        {
+            pp = &(*pp)->next;
+        }
+    }
+}
+
 static CRuntimeClass* __stdcall CAlarmsPage_GetBaseClass()  // folded into CBasePage::GetRuntimeClass in the binary
 {
     return RUNTIME_CLASS(CBasePage);
@@ -110,6 +137,7 @@ CAlarmsPage::CAlarmsPage()
 // 0x00401620
 CAlarmsPage::~CAlarmsPage()
 {
+    ClearExtraCreatures(this);
     while (!m_alarms.IsEmpty())
     {
         delete m_alarms.RemoveHead();
@@ -149,6 +177,10 @@ const AFX_MSGMAP* CAlarmsPage::GetMessageMap() const
 BOOL CAlarmsPage::OnInitDialog()
 {
     CPropertyPage::OnInitDialog();
+    if (m_sheet == NULL)
+    {
+        return TRUE;
+    }
     SetBackground(m_sheet->m_background.hBitmap);
     try
     {
@@ -197,7 +229,7 @@ void CAlarmsPage::StartTimer(BOOL start)
 // 0x00401b20
 void CAlarmsPage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timer && !m_sheet->m_paused)
+    if (nIDEvent == m_timer && m_sheet != NULL && !m_sheet->m_paused)
     {
         try
         {
@@ -257,9 +289,13 @@ void CAlarmsPage::ShowAlarm(POSITION pos)
     m_thresholdEdit.EnableWindow(TRUE);
 
     CAlarm* alarm = m_alarms.GetAt(pos);
+    if (alarm == NULL)
+    {
+        return;
+    }
     int chemical = alarm->m_chemical;
-    // ORIGINAL QUIRK: `<=` reads one item past the end; CB_GETITEMDATA then returns CB_ERR, which matches no chemical
-    for (int i = 0; i <= (int)::SendMessage(m_chemicalCombo.m_hWnd, CB_GETCOUNT, 0, 0); i++)
+    // FIXED (was ORIGINAL QUIRK): use `<` instead of `<=` to avoid reading one item past the end
+    for (int i = 0; i < (int)::SendMessage(m_chemicalCombo.m_hWnd, CB_GETCOUNT, 0, 0); i++)
     {
         if ((int)::SendMessage(m_chemicalCombo.m_hWnd, CB_GETITEMDATA, i, 0) == chemical)
         {
@@ -281,8 +317,8 @@ void CAlarmsPage::ShowAlarm(POSITION pos)
     text.Format("%d", alarm->m_threshold);
     m_thresholdEdit.SetWindowText(text);
 
-    // ORIGINAL BUG: if the alarm's creature is not in the box (a disabled alarm whose creature has left the world), the
-    // row FillCreatureCombo kept selected stays shown, so the wrong creature appears and the next edit saves it.
+    // FIXED (was ORIGINAL BUG): clear the creature selection first so a missing creature does not leave the previous row selected
+    ::SendMessage(m_creatureCombo.m_hWnd, CB_SETCURSEL, (WPARAM)-1, 0);
     for (int i = 0; i < (int)::SendMessage(m_creatureCombo.m_hWnd, CB_GETCOUNT, 0, 0); i++)
     {
         if ((long)::SendMessage(m_creatureCombo.m_hWnd, CB_GETITEMDATA, i, 0) == alarm->m_creature)
@@ -319,9 +355,13 @@ void CAlarmsPage::FillList()
 // 0x00401fd0
 CString CAlarmsPage::Describe(const CAlarm* alarm)
 {
+    if (alarm == NULL)
+    {
+        return CString();
+    }
     CString text;
     CString op;
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used (also in OnAdd and FillCreatureCombo)
+    // FIXED (was ORIGINAL QUIRK): removed unused CString locals in Describe, OnAdd and FillCreatureCombo
     CString chemical;
     CString creature;
     CString is;
@@ -334,12 +374,25 @@ CString CAlarmsPage::Describe(const CAlarm* alarm)
     else
     {
         creature = "???";  // not among the creatures last read from the game
+        BOOL found = FALSE;
         for (int i = 0; i < m_creatureCount; i++)
         {
             if (m_creatures[i].m_moniker == (DWORD)alarm->m_creature)
             {
                 creature = m_creatures[i].m_name;
+                found = TRUE;
                 break;
+            }
+        }
+        if (!found)
+        {
+            for (ExtraCreatureNode* node = g_extraCreatures; node != NULL; node = node->next)
+            {
+                if (node->owner == this && node->entry.m_moniker == (DWORD)alarm->m_creature)
+                {
+                    creature = node->entry.m_name;
+                    break;
+                }
             }
         }
     }
@@ -367,14 +420,25 @@ void CAlarmsPage::OnSelchangeList()
         ShowAlarm(NULL);
         return;
     }
-    CAlarm* alarm = m_alarms.GetAt((POSITION)::SendMessage(m_alarmList.m_hWnd, LB_GETITEMDATA, index, 0));
+    POSITION pos = (POSITION)::SendMessage(m_alarmList.m_hWnd, LB_GETITEMDATA, index, 0);
+    if (pos == NULL)
+    {
+        ShowAlarm(NULL);
+        return;
+    }
+    CAlarm* alarm = m_alarms.GetAt(pos);
+    if (alarm == NULL)
+    {
+        ShowAlarm(NULL);
+        return;
+    }
     BOOL checked = m_alarmList.GetCheck(index) != 0;
     if (alarm->m_enabled != checked)
     {
         alarm->m_enabled = checked;
         SaveAlarms();
     }
-    ShowAlarm((POSITION)::SendMessage(m_alarmList.m_hWnd, LB_GETITEMDATA, index, 0));
+    ShowAlarm(pos);
 }
 
 // Copies the edit controls into the current alarm, redraws the list and saves all alarms.
@@ -390,6 +454,10 @@ void CAlarmsPage::ApplyEdits()
         }
         int selected = (int)::SendMessage(m_alarmList.m_hWnd, LB_GETCURSEL, 0, 0);
         CAlarm* alarm = m_alarms.GetAt(m_current);
+        if (alarm == NULL)
+        {
+            return;
+        }
 
         int index = (int)::SendMessage(m_chemicalCombo.m_hWnd, CB_GETCURSEL, 0, 0);
         if (index != CB_ERR)
@@ -409,12 +477,11 @@ void CAlarmsPage::ApplyEdits()
         alarm->SetThreshold(atoi(text));
 
         index = (int)::SendMessage(m_creatureCombo.m_hWnd, CB_GETCURSEL, 0, 0);
-        long creature = 0;
         if (index != CB_ERR)
         {
-            creature = (long)::SendMessage(m_creatureCombo.m_hWnd, CB_GETITEMDATA, index, 0);
+            long creature = (long)::SendMessage(m_creatureCombo.m_hWnd, CB_GETITEMDATA, index, 0);
+            alarm->SetCreature(creature);
         }
-        alarm->SetCreature(creature);
 
         FillList();
         if (selected != LB_ERR)
@@ -445,6 +512,10 @@ void CAlarmsPage::OnChangeThreshold()
     if (m_current != NULL)
     {
         CAlarm* alarm = m_alarms.GetAt(m_current);
+        if (alarm == NULL)
+        {
+            return;
+        }
         m_thresholdEdit.GetWindowText(text);
         if (atoi(text) != alarm->m_threshold)
         {
@@ -460,8 +531,13 @@ void CAlarmsPage::OnSelchangeCreature()
     CString text;
     if (m_current != NULL)
     {
+        CAlarm* alarm = m_alarms.GetAt(m_current);
+        if (alarm == NULL)
+        {
+            return;
+        }
         m_creatureCombo.GetWindowText(text);
-        if (m_alarms.GetAt(m_current)->m_creature != FindCreature(text))
+        if (alarm->m_creature != FindCreature(text))
         {
             ApplyEdits();
         }
@@ -469,22 +545,37 @@ void CAlarmsPage::OnSelchangeCreature()
 }
 
 // "Add": adds a disabled alarm for the creature currently selected in the game and selects it.
-// ORIGINAL QUIRK: the new alarm is not saved until it is first edited or ticked.
+// FIXED (was ORIGINAL QUIRK): save the newly added alarm to the registry right away.
 // 0x00402570
 void CAlarmsPage::OnAdd()
 {
-    CString unused;
+    if (m_sheet == NULL)
+    {
+        return;
+    }
     try
     {
-        DWORD moniker;
+        DWORD moniker = 0;
         LPCSTR reply = m_sheet->m_game.SendMacro(CString("dde: getb monk"));
-        sscanf(reply, "%lx", &moniker);
+        if (reply == NULL || sscanf(reply, "%lx", &moniker) != 1)
+        {
+            moniker = 0;
+        }
         CAlarm* alarm = new CAlarm;
         alarm->SetCreature((long)moniker);
-        m_alarms.AddTail(alarm);
+        try
+        {
+            m_alarms.AddTail(alarm);
+        }
+        catch (...)
+        {
+            delete alarm;
+            throw;
+        }
+        SaveAlarms();
         FillList();
         int count = (int)::SendMessage(m_alarmList.m_hWnd, LB_GETCOUNT, 0, 0);
-        if (count == LB_ERR)
+        if (count == LB_ERR || count <= 0)
         {
             ShowAlarm(NULL);
         }
@@ -527,24 +618,55 @@ void CAlarmsPage::OnDelete()
     SaveAlarms();
 }
 
-// Asks the game for the name and moniker of up to 64 creatures.
+// Asks the game for the name and moniker of all creatures in the world.
 // 0x004028b0
 void CAlarmsPage::ReadCreatures()
 {
     char field[64];
     DWORD moniker;
     m_creatureCount = 0;
+    ClearExtraCreatures(this);
+    ExtraCreatureNode** tail = &g_extraCreatures;
+    while (*tail != NULL)
+    {
+        tail = &(*tail)->next;
+    }
+    if (m_sheet == NULL)
+    {
+        return;
+    }
     LPCSTR reply = m_sheet->m_game.SendMacro(g_readCreaturesMacro);
-    // ORIGINAL BUG: only the first 64 creatures are kept; with more, PurgeGoneCreatures disables the alarms of the
-    // others as if they had left the world, and they show as "???".
-    while (*reply != '\0' && m_creatureCount < 64)
+    if (reply == NULL)
+    {
+        return;
+    }
+    // FIXED (was ORIGINAL BUG): store creatures beyond 64 in an overflow list instead of dropping them
+    while (*reply != '\0')
     {
         ReadReplyField(&reply, field, 64);
-        m_creatures[m_creatureCount].m_name = field;
+        CString name(field);
         ReadReplyField(&reply, field, 64);
-        sscanf(field, "%lx", &moniker);  // monikers come back in hex
-        m_creatures[m_creatureCount].m_moniker = moniker;
-        m_creatureCount++;
+        moniker = 0;
+        if (sscanf(field, "%lx", &moniker) != 1)  // monikers come back in hex
+        {
+            moniker = 0;
+        }
+        if (m_creatureCount < 64)
+        {
+            m_creatures[m_creatureCount].m_name = name;
+            m_creatures[m_creatureCount].m_moniker = moniker;
+            m_creatureCount++;
+        }
+        else
+        {
+            ExtraCreatureNode* node = new ExtraCreatureNode;
+            node->owner = this;
+            node->entry.m_name = name;
+            node->entry.m_moniker = moniker;
+            node->next = NULL;
+            *tail = node;
+            tail = &node->next;
+        }
     }
 }
 
@@ -552,11 +674,22 @@ void CAlarmsPage::ReadCreatures()
 // 0x00402980
 long CAlarmsPage::FindCreature(LPCSTR name)
 {
+    if (name == NULL)
+    {
+        return 0;
+    }
     for (int i = 0; i < m_creatureCount; i++)
     {
         if (_stricmp(m_creatures[i].m_name, name) == 0)
         {
             return (long)m_creatures[i].m_moniker;
+        }
+    }
+    for (ExtraCreatureNode* node = g_extraCreatures; node != NULL; node = node->next)
+    {
+        if (node->owner == this && _stricmp(node->entry.m_name, name) == 0)
+        {
+            return (long)node->entry.m_moniker;
         }
     }
     return 0;
@@ -579,7 +712,6 @@ void CAlarmsPage::OnDropdownCreature()
 // 0x00402a00
 void CAlarmsPage::FillCreatureCombo()
 {
-    CString unused;
     CString any;
     int selected = (int)::SendMessage(m_creatureCombo.m_hWnd, CB_GETCURSEL, 0, 0);
     ::SendMessage(m_creatureCombo.m_hWnd, CB_RESETCONTENT, 0, 0);
@@ -595,6 +727,17 @@ void CAlarmsPage::FillCreatureCombo()
         if (index != CB_ERR)
         {
             ::SendMessage(m_creatureCombo.m_hWnd, CB_SETITEMDATA, index, m_creatures[i].m_moniker);
+        }
+    }
+    for (ExtraCreatureNode* node = g_extraCreatures; node != NULL; node = node->next)
+    {
+        if (node->owner == this)
+        {
+            index = (int)::SendMessage(m_creatureCombo.m_hWnd, CB_ADDSTRING, 0, (LPARAM)(LPCSTR)node->entry.m_name);
+            if (index != CB_ERR)
+            {
+                ::SendMessage(m_creatureCombo.m_hWnd, CB_SETITEMDATA, index, node->entry.m_moniker);
+            }
         }
     }
     if (selected != CB_ERR)
@@ -622,13 +765,17 @@ void CAlarmsPage::CheckAlarms()
         }
     }
     macro += "endm";
-    if (count <= 0)
+    if (count <= 0 || m_sheet == NULL)
     {
         return;
     }
 
     // one reply value per enabled alarm: 1 when it holds
     LPCSTR reply = m_sheet->m_game.SendMacro(macro);
+    if (reply == NULL)
+    {
+        return;
+    }
     int triggered = 0;
     for (POSITION pos = m_alarms.GetHeadPosition(); pos != NULL;)
     {
@@ -677,6 +824,11 @@ void CAlarmsPage::LoadAlarms()
     {
         delete m_alarms.RemoveHead();
     }
+    if (m_sheet == NULL)
+    {
+        return;
+    }
+    CAlarm* pendingAlarm = NULL;
     try
     {
         DWORD disposition;
@@ -690,25 +842,32 @@ void CAlarmsPage::LoadAlarms()
             do
             {
                 DWORD nameSize = sizeof name;
-                DWORD dataSize = sizeof data;
+                DWORD dataSize = sizeof data - 1;
                 DWORD type;
-                CAlarm* alarm = NULL;
                 result = RegEnumValue(key.hKey, index, name, &nameSize, NULL, &type, data, &dataSize);
                 if (result == ERROR_SUCCESS && type == REG_SZ)
                 {
-                    alarm = new CAlarm;
-                    alarm->Parse((LPCSTR)data);
-                    m_alarms.AddTail(alarm);
+                    data[dataSize < sizeof(data) ? dataSize : sizeof(data) - 1] = '\0';
+                    pendingAlarm = new CAlarm;
+                    pendingAlarm->Parse((LPCSTR)data);
+                    m_alarms.AddTail(pendingAlarm);
+                    pendingAlarm = NULL;
                 }
                 index++;
-            } while (result != ERROR_NO_MORE_ITEMS);
+            } while (result == ERROR_SUCCESS || result == ERROR_MORE_DATA);
         }
     }
     catch (CMemoryException* e)
     {
+        delete pendingAlarm;
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ca));
+    }
+    catch (...)
+    {
+        delete pendingAlarm;
+        throw;
     }
     key.Close();
 }
@@ -717,6 +876,10 @@ void CAlarmsPage::LoadAlarms()
 // 0x00403000
 void CAlarmsPage::SaveAlarms()
 {
+    if (m_sheet == NULL)
+    {
+        return;
+    }
     RegistryKey key;
     CString value;
     CString name;
@@ -750,7 +913,20 @@ void CAlarmsPage::PurgeGoneCreatures()
         {
             if (m_creatures[i].m_moniker == (DWORD)alarm->m_creature)
             {
-                found = TRUE;  // ORIGINAL QUIRK: no break; the search runs on to the end
+                // FIXED (was ORIGINAL QUIRK): break out of the search loop once found
+                found = TRUE;
+                break;
+            }
+        }
+        if (!found)
+        {
+            for (ExtraCreatureNode* node = g_extraCreatures; node != NULL; node = node->next)
+            {
+                if (node->owner == this && node->entry.m_moniker == (DWORD)alarm->m_creature)
+                {
+                    found = TRUE;
+                    break;
+                }
             }
         }
         if (!found && alarm->m_enabled)

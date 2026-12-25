@@ -11,6 +11,7 @@
 #include "splash_wnd.h"
 #include "sfc_file_dialog.h"
 #include "dib.h"
+#include "kit.h"
 
 // RE_CLASS(CNornVerterDlg)
 // RE_HOOK(CNornVerterDlg, 0x004092a0)
@@ -46,10 +47,11 @@ const AFX_MSGMAP CNornVerterDlg::messageMap = {&CNornVerterDlg::_GetBaseMessageM
 // Builds the dialog: the converter is tied to the dialog's record (m_data), and the icon is loaded.
 // LOGIC NOTE: m_batch is left uninitialised; OnBrowse sets it before any use.
 // 0x004092a0
-CNornVerterDlg::CNornVerterDlg(CWnd* pParent) : CDialog(CNornVerterDlg::IDD, pParent), m_converter(&m_data)
+CNornVerterDlg::CNornVerterDlg(CWnd* pParent) : CDialog(CNornVerterDlg::IDD, pParent), m_converter(&m_data), m_batch(false)
 {
     m_instructions = "";
-    m_hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
+    CWinApp* app = AfxGetApp();
+    m_hIcon = (app != NULL) ? app->LoadIcon(IDR_MAINFRAME) : NULL;
 }
 
 // Ties the Close and Browse buttons and the instructions text to their controls.
@@ -157,12 +159,11 @@ void CNornVerterDlg::OnOK()
 
 // Browse: lets the player pick one or more Creatures 1 exports and converts each, showing progress and the result.
 // Failures show the converter's messages in a message box.
-// ORIGINAL QUIRK: the filter and title buffers taken with GetBuffer are only released on Cancel; harmless, as the
-// CStrings free them anyway.
+// FIXED (was ORIGINAL QUIRK): release the filter and title buffers unconditionally after DoModal (both OK and Cancel).
 // 0x004098a0
 // the files chosen in the file dialog converted one by one (each a batch conversion: the converter keeps the list of
 // converted files); after the last, the completion message (or, when nothing was converted, the messages with the
-// instructions again) in the results box. The filter and title buffers are only released when the dialog is cancelled.
+// instructions again) in the results box.
 void CNornVerterDlg::OnBrowse()
 {
     CString title;
@@ -179,7 +180,11 @@ void CNornVerterDlg::OnBrowse()
     dlg.m_ofnMaxFile = sizeof(fileNames);
     m_data.Reset(false);
 
-    if (dlg.DoModal() == IDOK) {
+    int result = dlg.DoModal();
+    filter.ReleaseBuffer();
+    title.ReleaseBuffer();
+
+    if (result == IDOK) {
         CString path = dlg.GetPathName();
         m_data.m_sourcePath = path;
         POSITION pos = dlg.GetStartPosition();
@@ -189,7 +194,8 @@ void CNornVerterDlg::OnBrowse()
             m_batch = true;
             CString status;
             AfxFormatString1(status, IDS_CONVERTING, path);
-            GetDlgItem(IDC_RESULTS)->SetWindowText(status);
+            if (CWnd* results = GetDlgItem(IDC_RESULTS))
+                results->SetWindowText(status);
 
             if (!ConvertFile(path) && m_data.m_messages.GetLength() > 0)
                 AfxMessageBox(m_data.m_messages, MB_OK, 0);
@@ -203,18 +209,18 @@ void CNornVerterDlg::OnBrowse()
                     CString instructions;
                     instructions.LoadString(IDS_INSTRUCTIONS);
                     m_data.m_messages += "\r\n\r\n" + instructions;
-                    GetDlgItem(IDC_RESULTS)->SetWindowText(m_data.m_messages);
+                    if (CWnd* results = GetDlgItem(IDC_RESULTS))
+                        results->SetWindowText(m_data.m_messages);
                 } else {
                     CString complete;
                     AfxFormatString2(complete, IDS_COMPLETE, m_data.m_sourcePath, m_data.m_converted);
-                    GetDlgItem(IDC_RESULTS)->SetWindowText(complete);
+                    if (CWnd* results = GetDlgItem(IDC_RESULTS))
+                        results->SetWindowText(complete);
                 }
             }
         }
     } else {
         m_batch = false;
-        filter.ReleaseBuffer();
-        title.ReleaseBuffer();
     }
 }
 
@@ -230,14 +236,16 @@ bool CNornVerterDlg::ConvertFile(CString path)
         if (!m_batch) {
             CString text;
             AfxFormatString2(text, IDS_COMPLETE, m_data.m_sourcePath, m_data.m_converted);
-            GetDlgItem(IDC_RESULTS)->SetWindowText(text);
+            if (CWnd* results = GetDlgItem(IDC_RESULTS))
+                results->SetWindowText(text);
         }
         return false;
     }
 
     CString text;
     AfxFormatString2(text, IDS_COMPLETE, m_data.m_sourcePath, m_data.m_converted);
-    GetDlgItem(IDC_RESULTS)->SetWindowText(text);
+    if (CWnd* results = GetDlgItem(IDC_RESULTS))
+        results->SetWindowText(text);
     return true;
 }
 
@@ -254,24 +262,38 @@ void CNornVerterDlg::OnDestroy()
 // the background bitmap, tinted with the button face colour, tiled over the client area
 BOOL CNornVerterDlg::OnEraseBkgnd(CDC* pDC)
 {
+    if (pDC == NULL)
+        return FALSE;
     CDC memDC;
     Dib background;
-    background.LoadBmp(IDB_BACKGROUND);
-    background.Tint(0, 0, background.info->bmiHeader.biWidth, abs(background.info->bmiHeader.biHeight),
-                    GetSysColor(COLOR_BTNFACE));
-    memDC.Attach(::CreateCompatibleDC(pDC->GetSafeHdc()));
+    try {
+        background.LoadBmp(IDB_BACKGROUND);
+    } catch (const CKitException&) {
+        return FALSE;
+    }
+    if (background.info == NULL || background.hBitmap == NULL)
+        return FALSE;
+    const int tileWidth = background.info->bmiHeader.biWidth;
+    const int tileHeight = abs(background.info->bmiHeader.biHeight);
+    if (tileWidth <= 0 || tileHeight <= 0)
+        return FALSE;
+    background.Tint(0, 0, tileWidth, tileHeight, GetSysColor(COLOR_BTNFACE));
+    HDC hMemDC = ::CreateCompatibleDC(pDC->GetSafeHdc());
+    if (hMemDC == NULL)
+        return FALSE;
+    memDC.Attach(hMemDC);
     CBitmap* pOldBitmap = memDC.SelectObject(CBitmap::FromHandle(background.hBitmap));
 
     RECT rect;
     GetClientRect(&rect);
-    for (int y = 0; y < rect.bottom - rect.top; y += abs(background.info->bmiHeader.biHeight)) {
-        for (int x = 0; x < rect.right - rect.left; x += background.info->bmiHeader.biWidth) {
-            pDC->BitBlt(x, y, background.info->bmiHeader.biWidth, abs(background.info->bmiHeader.biHeight), &memDC, 0, 0,
-                        SRCCOPY);
+    for (int y = 0; y < rect.bottom - rect.top; y += tileHeight) {
+        for (int x = 0; x < rect.right - rect.left; x += tileWidth) {
+            pDC->BitBlt(x, y, tileWidth, tileHeight, &memDC, 0, 0, SRCCOPY);
         }
     }
 
-    memDC.SelectObject(pOldBitmap);
+    if (pOldBitmap != NULL)
+        memDC.SelectObject(pOldBitmap);
     return TRUE;
 }
 

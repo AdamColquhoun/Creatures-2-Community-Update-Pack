@@ -64,13 +64,18 @@ BOOL CChemicalTable::LoadGroups(LPCSTR path)
     static const UINT IDS_ALL_CHEMICALS = 0x1910;
     static const int kMaxGroups = 32;
     CStdioFile file;
-    CString unusedLine;  // ORIGINAL QUIRK: two CStrings the function never uses
-    CString unusedName;
+    // FIXED (was ORIGINAL QUIRK): removed two unused CString locals
     if (!file.Open(path, CFile::modeRead | CFile::typeText))
         return FALSE;
 
-    // ORIGINAL QUIRK: the groups are not cleared first; a second call would append to group 0 again (only one call is
-    // made, from CScienceSheet::OnGameConnected)
+    // FIXED (was ORIGINAL QUIRK): clear existing groups before loading so a second call does not append duplicates
+    for (int i = 0; i < kMaxGroups; i++)
+    {
+        m_groups[i].m_name.Empty();
+        m_groups[i].m_members.RemoveAll();
+    }
+    m_groupCount = 0;
+
     CString allChemicals;
     allChemicals.LoadString(IDS_ALL_CHEMICALS);
     m_groups[0].m_name = (LPCSTR)allChemicals;
@@ -92,7 +97,10 @@ BOOL CChemicalTable::LoadGroups(LPCSTR path)
         CChemicalGroup& group = m_groups[m_groupCount];
         group.m_name = name;
         for (int chemical = ReadReplyInt(&cursor); chemical > 0; chemical = ReadReplyInt(&cursor))
-            group.m_members.Add(chemical);
+        {
+            if (chemical < 256)
+                group.m_members.Add(chemical);
+        }
         m_groupCount++;
     }
     file.Close();

@@ -101,8 +101,10 @@ int CCoverPage::OnCreate(LPCREATESTRUCT lpCreateStruct)
         return -1;
     }
     try {
-        SetBackground(m_sheet->m_background.hBitmap);
-        m_image.LoadBmp(m_sheet->GetDirectory(3) + m_imageFile);
+        if (m_sheet != NULL) {
+            SetBackground(m_sheet->m_background.hBitmap);
+            m_image.LoadBmp(m_sheet->GetDirectory(3) + m_imageFile);
+        }
     }
     catch (CKitException e) {
         e.Show();

@@ -51,6 +51,8 @@ void CAdvancedDialog::FillList()
     CString name;
 
     m_list.DeleteAllItems();
+    if (m_schema == NULL)
+        return;
     POSITION pos = m_schema->m_entries.GetHeadPosition();
     for (int item = 0; pos != NULL; ++item) {
         name = m_schema->m_entries.GetNext(pos)->GetName();
@@ -74,8 +76,12 @@ void CAdvancedDialog::FillList()
 // 0x004011f0
 void CAdvancedDialog::OnClickList(NMHDR* pNMHDR, LRESULT* pResult)
 {
+    if (pResult != NULL)
+        *pResult = 0;
+    if (m_schema == NULL)
+        return;
     DWORD messagePos = ::GetMessagePos();
-    POINT point = {LOWORD(messagePos), HIWORD(messagePos)};
+    POINT point = {(short)LOWORD(messagePos), (short)HIWORD(messagePos)};
 
     m_list.ScreenToClient(&point);
     int item = m_list.HitTest(point);
@@ -92,18 +98,18 @@ void CAdvancedDialog::OnClickList(NMHDR* pNMHDR, LRESULT* pResult)
         }
     }
     UpdateData(FALSE);
-    *pResult = 0;
 }
 
 // Replaces the classifier of every entry with the edited name, or adds a new entry (and list row) for it.
 // 0x00401360
 void CAdvancedDialog::OnAddReplace()
 {
+    if (m_schema == NULL)
+        return;
     UpdateData(TRUE);
     CString name = m_name;
-    // ORIGINAL BUG: a name longer than 24 characters is compared with a null string, which reads address 0 and crashes;
-    // the "too short/long" message is never shown and an empty name is accepted
-    if (name.GetLength() > MAX_SCHEME_NAME_LENGTH && name != (LPCSTR)NULL) {
+    // FIXED (was ORIGINAL BUG): check for empty or overly long name instead of comparing against NULL (which crashed and accepted empty names)
+    if (name.IsEmpty() || name.GetLength() > MAX_SCHEME_NAME_LENGTH) {
         AfxMessageBox("The scheme name entered is too short/long, please re-enter name.", MB_OK, 0);
     } else {
         int family = atoi(m_family);
@@ -144,17 +150,20 @@ void CAdvancedDialog::OnAddReplace()
 // 0x004015b0
 void CAdvancedDialog::OnDelete()
 {
+    if (m_schema == NULL)
+        return;
     LVFINDINFO find;
 
     find.flags = LVFI_STRING;
-    // ORIGINAL QUIRK: CString::GetBuffer never returns NULL, so the message is never shown
-    if (m_name.GetBuffer(1) == NULL) {
+    // FIXED (was ORIGINAL QUIRK): check IsEmpty() instead of GetBuffer(1) == NULL (which was never true)
+    if (m_name.IsEmpty()) {
         AfxMessageBox("Please select an item.", MB_OK, 0);
         return;
     }
-    find.psz = m_name.GetBuffer(1);
-    m_list.DeleteItem(m_list.FindItem(&find, -1));
-    m_name.ReleaseBuffer(-1);
+    find.psz = (LPCSTR)m_name;
+    int item = m_list.FindItem(&find, -1);
+    if (item != -1)
+        m_list.DeleteItem(item);
     m_schema->Remove(m_name);
     FillList();
 }
@@ -163,6 +172,8 @@ void CAdvancedDialog::OnDelete()
 // 0x00401650
 void CAdvancedDialog::OnReset()
 {
+    if (m_schema == NULL)
+        return;
     m_schema->Reset();
     FillList();
 }

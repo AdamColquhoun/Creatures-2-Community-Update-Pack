@@ -95,8 +95,8 @@ const AFX_MSGMAP* CScienceSheet::GetMessageMap() const
 BOOL CScienceSheet::OnInitDialog()
 {
     CMenu menu;
-    CString text;  // never used (but see the catch block)
-    BOOL result;
+    // FIXED (was ORIGINAL BUG): initialise result to FALSE instead of leaving it uninitialised on exception
+    BOOL result = FALSE;
 
     try {
         if (AppletMenusEnabled()) {
@@ -108,9 +108,7 @@ BOOL CScienceSheet::OnInitDialog()
         result = CBaseSheet::OnInitDialog();
     } catch (CKitException e) {
         e.Show();
-        // ORIGINAL BUG: `result` is returned uninitialised after an error. MSVC 6 reloads it from the stack slot of
-        // `text`, so the value returned is the address of the empty string's data (never FALSE); harmless in practice.
-        result = (BOOL)(DWORD_PTR)(LPCSTR)text;
+        result = FALSE;
     }
     return result;
 }
@@ -154,18 +152,20 @@ BOOL CScienceSheet::OnGameConnected(GameLink* game)
             if (ImageList_AddMasked(m_images.m_hImageList, (HBITMAP)bitmap.GetSafeHandle(), TAB_ICON_MASK) != -1) {
                 item.mask = TCIF_IMAGE;
                 CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-                CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
-                                                                 (LPARAM)m_images.GetSafeHandle()));
-                item.iImage = 0;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
-                item.iImage = 1;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
-                item.iImage = 2;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
-                item.iImage = 3;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 3, (LPARAM)&item);
-                item.iImage = 4;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 4, (LPARAM)&item);
+                if (tab != NULL) {
+                    CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
+                                                                     (LPARAM)m_images.GetSafeHandle()));
+                    item.iImage = 0;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
+                    item.iImage = 1;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
+                    item.iImage = 2;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                    item.iImage = 3;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 3, (LPARAM)&item);
+                    item.iImage = 4;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 4, (LPARAM)&item);
+                }
                 // create the biochemistry page's window, then show the cover page again
                 SetActivePage(&m_biochem);
                 SetActivePage(0);
@@ -231,7 +231,9 @@ void CScienceSheet::OnMessage8()
 void CScienceSheet::OnInitMenu(CMenu* pMenu)
 {
     Default();
-    ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    if (pMenu != NULL) {
+        ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    }
 }
 
 // Applet menu "Keep on top": toggles the window's topmost state.

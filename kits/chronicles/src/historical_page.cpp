@@ -128,6 +128,8 @@ BOOL CHistoricalPage::OnInitDialog()
     CString heading;
     try {
         CBasePage::OnInitDialog();
+        if (m_sheet == NULL)
+            return TRUE;
         m_log.SetDirectory(m_sheet->GetDirectory(kHistoryDirectory));
 
         // ListView_SetExtendedListViewStyle (commctrl.h macro) on the list control's safe HWND
@@ -158,19 +160,25 @@ void CHistoricalPage::FillList()
 
     m_log.Scan();
     for (int i = 0; i < m_log.GetCount(); i++) {
-        m_log.Load(m_log.GetMoniker(i), &reg);
+        try {
+            m_log.Load(m_log.GetMoniker(i), &reg);
+        } catch (CException* e) {
+            e->Delete();
+            continue;
+        }
 
         text = reg.m_name;
-        if (m_list.InsertItem(LVIF_TEXT, i, text, 0, 0, 0, 0) == -1)
+        // FIXED (was ORIGINAL BUG): capture the row index returned by InsertItem and pass it to every SetItemText call
+        int row = m_list.InsertItem(LVIF_TEXT, i, text, 0, 0, 0, 0);
+        if (row == -1)
             continue;
-        // ORIGINAL BUG: the columns below are set on row i, not on the index InsertItem returned, so after a failed insert they go to the wrong row.
 
         switch (reg.m_sex) {
         case 1: text.LoadString(IDS_SEX_MALE); break;
         case 2: text.LoadString(IDS_SEX_FEMALE); break;
         default: text = "?"; break;
         }
-        m_list.SetItemText(i, COLUMN_SEX, text);
+        m_list.SetItemText(row, COLUMN_SEX, text);
 
         switch (reg.m_genus) {
         case 1: text.LoadString(IDS_GENUS_NORN); break;
@@ -178,7 +186,7 @@ void CHistoricalPage::FillList()
         case 3: text.LoadString(IDS_GENUS_ETTIN); break;
         default: text = "?"; break;
         }
-        m_list.SetItemText(i, COLUMN_GENUS, text);
+        m_list.SetItemText(row, COLUMN_GENUS, text);
 
         switch (reg.m_state) {
         case 0: text.LoadString(IDS_STATE_ALIVE); break;
@@ -186,7 +194,7 @@ void CHistoricalPage::FillList()
         case 2: text.LoadString(IDS_STATE_EXPORTED); break;
         default: text = "?"; break;
         }
-        m_list.SetItemText(i, COLUMN_STATE, text);
+        m_list.SetItemText(row, COLUMN_STATE, text);
 
         // only a living creature has a life stage
         if (reg.m_state != 0)
@@ -195,21 +203,21 @@ void CHistoricalPage::FillList()
             text = "?";
         else
             text.LoadString(IDS_LIFE_STAGE_BABY + reg.m_lifeStage);
-        m_list.SetItemText(i, COLUMN_LIFE_STAGE, text);
+        m_list.SetItemText(row, COLUMN_LIFE_STAGE, text);
 
         CTime born = reg.m_birthTime;
         text = born.Format("%a %d %b %y, %I:%M%p");
-        m_list.SetItemText(i, COLUMN_BORN, text);
+        m_list.SetItemText(row, COLUMN_BORN, text);
 
         text = (LPCSTR)reg.m_mother;  // assigned as a C string (CString::operator=(LPCSTR)), not copied
         if (text.IsEmpty())
             text = "-";
-        m_list.SetItemText(i, COLUMN_MOTHER, text);
+        m_list.SetItemText(row, COLUMN_MOTHER, text);
 
         text = (LPCSTR)reg.m_father;
         if (text.IsEmpty())
             text = "-";
-        m_list.SetItemText(i, COLUMN_FATHER, text);
+        m_list.SetItemText(row, COLUMN_FATHER, text);
     }
     m_log.Clear();
 }

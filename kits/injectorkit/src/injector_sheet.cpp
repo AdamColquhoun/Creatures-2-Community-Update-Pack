@@ -43,6 +43,7 @@ enum {
 };
 enum {  // the kit framework's string table (English texts)
     IDS_FILE_READ_ERROR = 0x18c8,      // "Error reading from file \"%s\""
+    IDS_FILE_WRITE_ERROR = 0x18c9,     // "Error writing to file \"%s\""
     IDS_NOT_A_COB_FILE = 0x18fd        // "Error: \"%s\" is not a Creatures 2 Cob file"
 };
 static const char kCoverImage[] = "Injector.bmp";
@@ -84,7 +85,7 @@ CRuntimeClass* CInjectorSheet::GetRuntimeClass() const
 }
 
 // Builds the kit window with its settings key "InjectorKit\1.0" and the cover page.
-// Like CBaseSheet's, this constructor leaves m_onTop unset (see the ORIGINAL BUG in CBaseSheet::RestoreSettings).
+// (CBaseSheet's constructor initialises m_onTop to FALSE.)
 // 0x00408770: only the cover page is added here; the Agents and Analysis pages follow once the game is connected
 CInjectorSheet::CInjectorSheet(LPCSTR pszCaption, CWnd* pParentWnd)
     : CBaseSheet(pszCaption, pParentWnd, kSettingsKey, kSettingsVersion)
@@ -113,7 +114,7 @@ const AFX_MSGMAP* CInjectorSheet::GetMessageMap() const
 // 0x00408a20: the applet menu; a failure is reported and the dialog is initialised anyway
 BOOL CInjectorSheet::OnInitDialog()
 {
-    CString text;  // ORIGINAL QUIRK: constructed and never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local `text`
     CMenu menu;
 
     try {
@@ -147,20 +148,22 @@ BOOL CInjectorSheet::OnGameConnected(GameLink* game)
         if (bitmap.LoadBitmap(IDB_TAB_ICONS)) {
             if (ImageList_AddMasked(m_images.m_hImageList, (HBITMAP)bitmap.GetSafeHandle(), TAB_ICON_MASK) != -1) {
                 CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-                CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
-                                                                 (LPARAM)m_images.GetSafeHandle()));
-                item.iImage = 0;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
-                item.iImage = 1;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
-                item.iImage = 2;
-                ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
-                // ORIGINAL BUG: the cabinet is loaded and drops are accepted only when the tab icons could be set up
-                LoadAgents(GetDirectory(OBJECTS_DIRECTORY));
-                DragAcceptFiles(TRUE);
+                if (tab != NULL) {
+                    CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0,
+                                                                     (LPARAM)m_images.GetSafeHandle()));
+                    item.iImage = 0;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 0, (LPARAM)&item);
+                    item.iImage = 1;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 1, (LPARAM)&item);
+                    item.iImage = 2;
+                    ::SendMessage(tab->m_hWnd, TCM_SETITEM, 2, (LPARAM)&item);
+                }
             }
         }
     }
+    // FIXED (was ORIGINAL BUG): always load agents and accept dropped files even if tab icon setup fails
+    LoadAgents(GetDirectory(OBJECTS_DIRECTORY));
+    DragAcceptFiles(TRUE);
     return TRUE;
 }
 
@@ -181,7 +184,8 @@ void CInjectorSheet::LoadAgents(LPCSTR directory)
 void CInjectorSheet::OnInitMenu(CMenu* pMenu)
 {
     Default();
-    ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
+    if (pMenu != NULL)
+        ::CheckMenuItem(pMenu->m_hMenu, ID_KEEP_ON_TOP, m_onTop != 0 ? MF_CHECKED : MF_UNCHECKED);
 }
 
 // Applet menu "Keep on top": toggles the state.
@@ -207,9 +211,13 @@ void CInjectorSheet::OnDropFiles(HDROP hDropInfo)
             char path[MAX_PATH];
             char name[_MAX_FNAME];
             char extension[_MAX_EXT];
-            ::DragQueryFile(hDropInfo, i, path, MAX_PATH);
+            path[0] = '\0';
+            name[0] = '\0';
+            extension[0] = '\0';
+            if (::DragQueryFile(hDropInfo, i, path, MAX_PATH) == 0)
+                continue;
             _splitpath(path, NULL, NULL, name, extension);
-            // ORIGINAL BUG: a CKitException from GetDirectory is not caught here (only CException* is): it leaves the handler
+            // FIXED (was ORIGINAL BUG): CKitException from GetDirectory is now caught below
             target.Format("%s%s%s", (LPCSTR)GetDirectory(OBJECTS_DIRECTORY), name, extension);
 
             if (!IsCobFile(path)) {
@@ -218,8 +226,8 @@ void CInjectorSheet::OnDropFiles(HDROP hDropInfo)
                 break;
             }
             if (!::CopyFile(path, target, TRUE)) {
-                // ORIGINAL QUIRK: a failed copy is reported with the framework's "Error reading from file" text
-                message.Format(IDS_FILE_READ_ERROR, path);
+                // FIXED (was ORIGINAL QUIRK): report copy failure with IDS_FILE_WRITE_ERROR and the destination path
+                message.Format(IDS_FILE_WRITE_ERROR, (LPCSTR)target);
                 AfxMessageBox(message, MB_OK, 0);
                 break;
             }
@@ -232,25 +240,31 @@ void CInjectorSheet::OnDropFiles(HDROP hDropInfo)
                 break;
             }
         }
-        // ORIGINAL QUIRK: only the Agents page's list is refreshed; the Analysis page keeps the list it was created with
+        // FIXED (was ORIGINAL QUIRK): refresh both the Agents page and the Analysis page if created
         if (m_injector.m_hWnd != NULL)
             m_injector.RefreshAgentList();
+        if (m_analysis.m_hWnd != NULL) {
+            m_analysis.FillAgentList();
+            m_analysis.Analyse(NULL);
+        }
         SetActivePage(AGENTS_PAGE_INDEX);
+    } catch (CKitException e) {
+        e.Show();
     } catch (CException* e) {
         e->ReportError();
         e->Delete();
     }
-    // ORIGINAL BUG: DragFinish is never called: the drop's memory is not released
-    CBaseSheet::OnDropFiles(hDropInfo);
+    // FIXED (was ORIGINAL BUG): release the drop handle's memory with DragFinish
+    ::DragFinish(hDropInfo);
 }
 
-// TRUE when the file name ends in ".cob".
+// TRUE when the file name ends in ".cob" (case-insensitively).
 // 0x00408fd0
 BOOL CInjectorSheet::IsCobFile(LPCSTR path)
 {
     CString file(path);
-    // ORIGINAL QUIRK: the extension test is case sensitive (".COB" is not a COB file)
-    if (file.Right(kCobExtensionLength) != kCobExtension)
+    // FIXED (was ORIGINAL QUIRK): compare the ".cob" extension case-insensitively
+    if (_stricmp(file.Right(kCobExtensionLength), kCobExtension) != 0)
         return FALSE;
     return TRUE;
 }

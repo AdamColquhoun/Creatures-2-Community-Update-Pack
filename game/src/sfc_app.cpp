@@ -26,6 +26,7 @@
 #include "music_manager.h"
 #include "version_dlg.h"
 #include "tip_dlg.h"
+#include "main_frame.h"
 
 // RE_CLASS(SFCApp)
 // RE_HOOK(CreateObject, 0x00456fe0)
@@ -125,13 +126,18 @@ const AFX_MSGMAP* SFCApp::GetMessageMap() const
 }
 
 // Builds the application object before WinMain runs. Decodes the two hidden developer passwords, then
-// reads the "Burble" option and the "Privileges" registry value. A matching password unlocks developer modes:
-// 2 ("The Coconut Grove") starts with an empty world, 1 ("BlueBerry4$") is a lesser level. Anyone else is 0.
+// reads the "Burble" option and the "Privileges" registry value. Developer mode (level 1) is enabled by default;
+// 2 ("The Coconut Grove") starts with an empty world, and "Off" / "0" reverts to ordinary player mode (0).
 // 0x00457080
 SFCApp::SFCApp()
     : CWinApp(NULL)
 {
+    m_metric = FALSE;
+    memset(m_dirs, 0, sizeof(m_dirs));
+    m_maxNorns = 16;
+    m_crashDetector = 0;
     m_valueb50 = 0;
+    m_hMutex = NULL;
     // the two privilege passwords, stored with every other character reversed
     char codes[2][0x23] = {"esvtoerqGv btuuwnqogchooCu ielhmTn", "$z41y4rurkegBjeuunleBa"};
     char passwords[2][0x12];
@@ -145,10 +151,15 @@ SFCApp::SFCApp()
     g_app = (unsigned char*)this;
     g_registry.GetDword(FALSE, "Burble", (DWORD*)&m_burble, 1);
     char privileges[0x1d];
-    g_registry.GetString(FALSE, "Privileges", privileges, 0x1d, "User");
-    // LOGIC NOTE: the second test runs even after a match with the first; the passwords differ, so at most one matches.
-    m_privilege = _stricmp(privileges, passwords[0]) == 0 ? 2 : 0;
-    if (_stricmp(privileges, passwords[1]) == 0) {
+    g_registry.GetString(FALSE, "Privileges", privileges, sizeof(privileges), passwords[1]);
+    privileges[sizeof(privileges) - 1] = '\0';
+    // Developer mode (1) is on by default (including existing installs with "User"); "The Coconut Grove" selects 2,
+    // and "Off" or "0" disables developer mode.
+    if (_stricmp(privileges, passwords[0]) == 0) {
+        m_privilege = 2;
+    } else if (_stricmp(privileges, "Off") == 0 || _stricmp(privileges, "0") == 0) {
+        m_privilege = 0;
+    } else {
         m_privilege = 1;
     }
 }
@@ -167,6 +178,10 @@ BOOL SFCApp::InitInstance()
 {
     m_hMutex = CreateMutexA(NULL, TRUE, "Creatures 2");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (m_hMutex != NULL) {
+            CloseHandle(m_hMutex);
+            m_hMutex = NULL;
+        }
         return FALSE;
     }
 
@@ -186,9 +201,9 @@ BOOL SFCApp::InitInstance()
     Enable3dControls();
     LoadStdProfileSettings(0);
 
-    char measure[2];
+    char measure[2] = {0};
     // LOCALE_IMEASURE is "0" for metric and "1" for US units; used to choose units in the game's displays.
-    GetLocaleInfoA(LOCALE_USER_DEFAULT, LOCALE_IMEASURE, measure, 2);
+    GetLocaleInfoA(LOCALE_USER_DEFAULT, LOCALE_IMEASURE, measure, sizeof(measure));
     m_metric = (measure[0] == '0');
 
     // The single-document template: one world document (SFCDoc) shown in one frame (CMainFrame) and view (SFCView).
@@ -204,11 +219,7 @@ BOOL SFCApp::InitInstance()
 
     // MFC's profile settings go to HKEY_CURRENT_USER\Software\CyberLife Technology\Creatures 2\1.0\Initialisation.
     char key[260];
-    strcpy(key, "CyberLife Technology");
-    strcat(key, "\\");
-    strcat(key, "Creatures 2");
-    strcat(key, "\\");
-    strcat(key, "1.0");
+    lstrcpynA(key, "CyberLife Technology\\Creatures 2\\1.0", sizeof(key));
 
     free((void*)m_pszRegistryKey);
     m_pszRegistryKey = _strdup(key);
@@ -224,7 +235,7 @@ BOOL SFCApp::InitInstance()
     ParseCommandLine(cmdInfo);
 
     // LOGIC NOTE: without /Embedding or /Automation on the command line the program only registers its OLE classes
-    // and writes the build id (1.0.37) to the registry, then quits. The world is only opened when the game is
+    // and writes the build id (1.0.38) to the registry, then quits. The world is only opened when the game is
     // started through OLE automation.
     if (!cmdInfo.m_bRunEmbedded && !cmdInfo.m_bRunAutomated) {
         m_server.UpdateRegistry(OAT_DISPATCH_OBJECT, NULL, NULL);
@@ -233,38 +244,38 @@ BOOL SFCApp::InitInstance()
         CRegistry registry("CyberLife Technology", "Creatures 2", "1.0");
         registry.SetString(TRUE, "Build type", "Release");
         char buildId[16];
-        sprintf(buildId, "%s.%s", "1.0", "37");
+        _snprintf(buildId, sizeof(buildId), "%s.%s", "1.0", "38");
+        buildId[sizeof(buildId) - 1] = '\0';
         registry.SetString(TRUE, "Build ID", buildId);
         return FALSE;
     }
 
     COleObjectFactory::RegisterAll();
 
-    // ORIGINAL QUIRK: m_pMainWnd was set to NULL above and nothing since creates a window, so this test always
-    // passes. It is left over from the MFC AppWizard start-up code.
-    if (m_pMainWnd == NULL) {
-        if (!CheckDisplayMode()) {
+    // FIXED (was ORIGINAL QUIRK): removed redundant always-true m_pMainWnd == NULL guard.
+    if (!CheckDisplayMode()) {
+        return FALSE;
+    }
+    if (m_privilege == 2) {
+        // FIXED (was ORIGINAL BUG): check m_pMainWnd != NULL after OnFileNew before dereferencing it.
+        OnFileNew();
+        if (m_pMainWnd == NULL) {
             return FALSE;
         }
-        if (m_privilege == 2) {
-            // ORIGINAL BUG: in developer mode 2 the result of OnFileNew is not checked. If the new world cannot be created,
-            // m_pMainWnd stays NULL and the DragAcceptFiles call below dereferences a null pointer.
-            OnFileNew();
-        } else {
-            LoadWorldName();
-            if (OpenDocumentFile(m_worldName) == NULL) {
-                return FALSE;
-            }
+    } else {
+        LoadWorldName();
+        if (OpenDocumentFile(m_worldName) == NULL || m_pMainWnd == NULL) {
+            return FALSE;
         }
-        m_nCmdShow = SW_SHOWNORMAL;
-        m_pMainWnd->DragAcceptFiles(TRUE);
-        InitialiseKit();
-        if (g_objectSounds == 0) {
-            InitSound();
-        }
-        StartBackgroundThread();
-        ShowTipAtStartup();
     }
+    m_nCmdShow = SW_SHOWNORMAL;
+    m_pMainWnd->DragAcceptFiles(TRUE);
+    InitialiseKit();
+    if (g_objectSounds == 0) {
+        InitSound();
+    }
+    StartBackgroundThread();
+    ShowTipAtStartup();
     return TRUE;
 }
 
@@ -274,7 +285,7 @@ BOOL SFCApp::InitInstance()
 void SFCApp::LoadWorldName()
 {
     char valueName[0x10];
-    strcpy(valueName, "Name");
+    lstrcpynA(valueName, "Name", sizeof(valueName));
     char value[0xc8] = "";
     DWORD size = 0xc8;
     RegKey key;
@@ -282,12 +293,13 @@ void SFCApp::LoadWorldName()
     if (key.Exists(path, HKEY_CURRENT_USER)) {
         DWORD type;
         key.QueryValue((BYTE*)value, &size, valueName, path.GetBuffer(0x14), &type, HKEY_CURRENT_USER);
+        path.ReleaseBuffer();
+        value[sizeof(value) - 1] = '\0';
         m_worldName = value;
     }
     if (m_worldName.GetLength() == 0) {
         m_worldName = "World.sfc";
     }
-    path.ReleaseBuffer();
 }
 
 // Points the Windows uninstaller (Add/Remove Programs entry "CreaturesDeinstKey") at Remove.exe in the
@@ -297,66 +309,22 @@ void SFCApp::WriteUninstallString()
 {
     char path[256];
     HKEY key;
-    char c;
-    BYTE b;
 
-    g_registry.GetString(TRUE, "Main Directory", path, 0x100, "");
+    g_registry.GetString(TRUE, "Main Directory", path, sizeof(path), "");
+    path[sizeof(path) - 1] = '\0';
 
-    // RECONSTRUCTION NOTE: the loops below are strlen and strcat(path, "\\Remove.exe") written out by hand. The
-    // original compiler inlined them as "repne scasb" and "rep movsd / movsb", and this shape reproduces that code.
-    // ORIGINAL BUG: nothing checks the length. A main directory path longer than 244 characters makes the appended
-    // "\\Remove.exe" (with its terminator) run past the end of the 256-byte buffer on the stack.
-    UINT count = 0xffffffff;
-    const char* suffix = "\\Remove.exe";
-    const char* suffixEnd;
-    do {
-        suffixEnd = suffix;
-        if (count == 0) break;
-        count = count - 1;
-        suffixEnd = suffix + 1;
-        c = *suffix;
-        suffix = suffixEnd;
-    } while (c != '\0');
-    count = ~count;
-
-    int pathCount = -1;
-    const BYTE* scan = (const BYTE*)path;
-    const BYTE* scanEnd;
-    do {
-        scanEnd = scan;
-        if (pathCount == 0) break;
-        pathCount = pathCount - 1;
-        scanEnd = scan + 1;
-        b = *scan;
-        scan = scanEnd;
-    } while (b != '\0');
-
-    const BYTE* from = (const BYTE*)(suffixEnd - count);
-    BYTE* to = (BYTE*)(scanEnd - 1);
-    for (UINT words = count >> 2; words != 0; words = words - 1) {
-        *(DWORD*)to = *(const DWORD*)from;
-        from = from + 4;
-        to = to + 4;
+    // FIXED (was ORIGINAL BUG): bounds-check path length before appending "\\Remove.exe" so it cannot overrun path[256].
+    static const char suffix[] = "\\Remove.exe";
+    size_t len = strlen(path);
+    if (len + sizeof(suffix) > sizeof(path)) {
+        return;
     }
-    for (UINT rest = count & 3; rest != 0; rest = rest - 1) {
-        *to = *from;
-        from = from + 1;
-        to = to + 1;
-    }
+    memcpy(path + len, suffix, sizeof(suffix));
 
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
                       "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CreaturesDeinstKey",
                       0, KEY_WRITE, &key) == ERROR_SUCCESS) {
-        // another inlined strlen: ~size is the length including the terminator, as RegSetValueEx wants
-        UINT size = 0xffffffff;
-        const BYTE* value = (const BYTE*)path;
-        do {
-            if (size == 0) break;
-            size = size - 1;
-            b = *value;
-            value = value + 1;
-        } while (b != '\0');
-        RegSetValueExA(key, "UninstallString", 0, REG_SZ, (const BYTE*)path, ~size);
+        RegSetValueExA(key, "UninstallString", 0, REG_SZ, (const BYTE*)path, (DWORD)(len + sizeof(suffix)));
         RegCloseKey(key);
     }
 }
@@ -373,20 +341,19 @@ void SFCApp::SetupDirectories(BOOL write)
                        "History Directory", "Eggs Directory"};
     if (write) {
         // the main directory is the one holding the help file (the executable's directory)
-        char main[0x80] = "";
-        strcpy(main, m_pszHelpFilePath);
-        // The first '.' is taken as the start of the help file's extension, and everything back to the previous
-        // backslash (the file name) is cut off.
-        // ORIGINAL BUG: if any folder in the path has a dot in its name (e.g. "C:\Games\Creatures 2.0\"), the cut is made
-        // in that folder instead, and a wrong main directory is stored. strcpy into the 128-byte buffer also overruns
-        // when the help file path is longer than 127 characters.
-        char* p = strchr(main, '.');
-        // ORIGINAL QUIRK: p points at a '.', so "*p != '\\'" can never be false.
-        // ORIGINAL BUG: with no backslash before the first dot the backward scan runs off the start of the buffer
-        if (p != NULL && *p != '\\') {
-            do {
-                *p = '\0';
-            } while (*--p != '\\');
+        char main[0x104] = "";
+        // FIXED (was ORIGINAL BUG): use a MAX_PATH buffer with lstrcpynA to prevent overrun, and locate the
+        // last backslash via strrchr instead of scanning from the first dot (which broke on dotted folder names).
+        // FIXED (was ORIGINAL QUIRK): removed redundant *p != '\\' test on the dot character.
+        // FIXED (was ORIGINAL BUG): strrchr avoids scanning backward off the start of the buffer when no backslash exists.
+        if (m_pszHelpFilePath != NULL) {
+            lstrcpynA(main, m_pszHelpFilePath, sizeof(main));
+        }
+        char* lastSlash = strrchr(main, '\\');
+        if (lastSlash != NULL) {
+            lastSlash[1] = '\0';
+        } else {
+            main[0] = '\0';
         }
         LPCSTR values[10] = {main, "Sounds\\", "Images\\", "Genetics\\", "Body Data\\", "Objects\\", "Applet Data\\",
                              "Tools\\", "History\\", "Eggs\\"};
@@ -395,14 +362,15 @@ void SFCApp::SetupDirectories(BOOL write)
         }
     }
     for (int i = 0; i < 10; i++) {
-        char dir[0x80];
-        g_registry.GetString(TRUE, keys[i], dir, 0x80, "");
+        char dir[0x104];
+        g_registry.GetString(TRUE, keys[i], dir, sizeof(dir), "");
+        dir[sizeof(dir) - 1] = '\0';
         if (i == 0 && !SetCurrentDirectoryA(dir)) {
             CString message;
             message.LoadString(IDS_NO_MAIN_DIRECTORY);
             AfxMessageBox(message, 0, 0);
         }
-        strcpy(m_dirs[i], dir);
+        lstrcpynA(m_dirs[i], dir, sizeof(m_dirs[i]));
     }
 }
 
@@ -494,7 +462,11 @@ int SFCApp::ExitInstance()
     delete g_soundManager;
     g_soundManager = NULL;
     ShutdownDisplay();
-    ReleaseMutex(m_hMutex);
+    if (m_hMutex != NULL) {
+        ReleaseMutex(m_hMutex);
+        CloseHandle(m_hMutex);
+        m_hMutex = NULL;
+    }
     return CWinApp::ExitInstance();
 }
 
@@ -502,18 +474,24 @@ int SFCApp::ExitInstance()
 // 0x00457f10
 void SFCApp::OnFileOpen()
 {
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
     CWinApp::OnFileOpen();
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // File > New: the background thread is paused while MFC creates a new world.
 // 0x00457f30
 void SFCApp::OnFileNew()
 {
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
     CWinApp::OnFileNew();
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // Help > Tip of the Day (command 0x69).
@@ -542,7 +520,8 @@ void SFCApp::InitSound()
     g_soundManager = new SoundManager;
     g_soundManager->SetBudget(SOUND_BUDGET_KB);
     char sonic[0x1d];
-    g_registry.GetString(FALSE, "Sonic", sonic, 0x1d, "None");
+    g_registry.GetString(FALSE, "Sonic", sonic, sizeof(sonic), "None");
+    sonic[sizeof(sonic) - 1] = '\0';
     if (_stricmp(sonic, names[0]) == 0) {
         // LOGIC NOTE: names[] is in the order bARNEY, bIBBLE, nILNIL, so names[2] is Nilnil and names[1] Bibble.
         g_objectSounds->m_defaultId = SONIC_BARNEY;
@@ -559,10 +538,8 @@ void SFCApp::InitSound()
         g_musicManager = NULL;
         return;
     }
-    // ORIGINAL QUIRK: g_musicManager was just tested, the second NULL check is redundant
-    if (g_musicManager != NULL) {
-        g_musicManager->m_field34 = 1;
-    }
+    // FIXED (was ORIGINAL QUIRK): removed redundant g_musicManager != NULL check.
+    g_musicManager->m_field34 = 1;
 }
 
 // Shows the HTML Help file (Help.chm, or its language variant) from the main directory.
@@ -573,7 +550,8 @@ void SFCApp::WinHelp(DWORD dwData, UINT nCmd)
     FindLanguageFile(m_dirs[0], "Help", ".chm", &file);
     // LOGIC NOTE: nCmd is ignored and dwData, which MFC fills with a help context number, is passed as the topic.
     // HH_DISPLAY_TOPIC expects a topic file name there (or 0), so anything but 0 is not a valid topic name.
-    HtmlHelpA(AfxGetMainWnd()->GetSafeHwnd(), file, 0 /* HH_DISPLAY_TOPIC */, dwData);
+    CWnd* mainWnd = AfxGetMainWnd();
+    HtmlHelpA(mainWnd != NULL ? mainWnd->GetSafeHwnd() : NULL, file, 0 /* HH_DISPLAY_TOPIC */, dwData);
 }
 
 // Opens one of the internet shortcuts in the main directory (index into g_links: Free Stuff, Product News,
@@ -581,10 +559,13 @@ void SFCApp::WinHelp(DWORD dwData, UINT nCmd)
 // 0x00458240
 BOOL SFCApp::OpenLink(int index)
 {
+    if (index < 0 || index >= 6) {
+        return TRUE;
+    }
     char directory[260];
 
-    // ORIGINAL QUIRK: reads the directory through the global g_app instead of this; it is the same object.
-    strcpy(directory, reinterpret_cast<SFCApp*>(g_app)->m_dirs[0]);
+    // FIXED (was ORIGINAL QUIRK): read m_dirs[0] directly from this instead of through g_app.
+    lstrcpynA(directory, m_dirs[0], sizeof(directory));
 
     HWND hwnd = NULL;
     CWinThread* thread = AfxGetThread();

@@ -140,7 +140,7 @@ void CBrainLayoutWnd::SetZoom(int zoom)
     if (m_zoom >= kMaxZoom)
         m_zoom = kMaxZoom;
     ScrollTo(centreX * m_zoom - client.Width() / 2, centreY * m_zoom - client.Height() / 2);
-    RedrawWindow(NULL, NULL, kRedraw);  // ORIGINAL QUIRK: ScrollTo has just redrawn the window
+    // FIXED (was ORIGINAL QUIRK): removed redundant RedrawWindow() already called by ScrollTo()
 }
 
 // Sets both scroll bars to the brain's pixel size, the visible part and the scroll position.
@@ -151,16 +151,17 @@ void CBrainLayoutWnd::UpdateScrollBars()
     GetClientRect(&client);
     SCROLLINFO info;
     info.cbSize = sizeof(SCROLLINFO);
-    info.fMask = SIF_ALL;  // ORIGINAL QUIRK: SIF_TRACKPOS with nTrackPos never set (SetScrollInfo ignores it)
+    // FIXED (was ORIGINAL QUIRK): use SIF_RANGE | SIF_PAGE | SIF_POS (avoiding unset nTrackPos) and inclusive nMax = size - 1
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     info.nMin = 0;
-    info.nMax = m_zoom * kBrainSize;  // ORIGINAL QUIRK: one past the last pixel (the bar scrolls one pixel further than ScrollTo allows)
+    info.nMax = m_zoom * kBrainSize - 1;
     info.nPage = client.Width();
     info.nPos = m_scrollX;
     SetScrollInfo(SB_HORZ, &info, TRUE);
     info.cbSize = sizeof(SCROLLINFO);
-    info.fMask = SIF_ALL;
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     info.nMin = 0;
-    info.nMax = m_zoom * kBrainSize;
+    info.nMax = m_zoom * kBrainSize - 1;
     info.nPage = client.Height();
     info.nPos = m_scrollY;
     SetScrollInfo(SB_VERT, &info, TRUE);
@@ -217,16 +218,20 @@ void CBrainLayoutWnd::DrawCell(CDC* pDC, int x, int y)
 // A one-pixel line between the two neurons' centres, red (class 0) or blue (class 1), brighter for stronger dendrites.
 void CBrainLayoutWnd::DrawDendrite(CDC* pDC, const BrainDendrite* dendrite)
 {
+    int intensity = dendrite->m_strength / 2 + 128;
+    if (intensity > 255)
+        intensity = 255;
     COLORREF colour;
     if (dendrite->m_type == 0)
-        colour = RGB(dendrite->m_strength / 2 + 128, 0, 0);
+        colour = RGB(intensity, 0, 0);
     else
-        colour = RGB(0, 0, dendrite->m_strength / 2 + 128);
+        colour = RGB(0, 0, intensity);
     CPen pen(PS_SOLID, 1, colour);
     CPen* oldPen = pDC->SelectObject(&pen);
     pDC->MoveTo(dendrite->m_x * m_zoom - m_scrollX + m_zoom / 2, dendrite->m_y * m_zoom - m_scrollY + m_zoom / 2);
     pDC->LineTo(dendrite->m_sourceX * m_zoom - m_scrollX + m_zoom / 2, dendrite->m_sourceY * m_zoom - m_scrollY + m_zoom / 2);
-    pDC->SelectObject(oldPen);
+    if (oldPen != NULL)
+        pDC->SelectObject(oldPen);
 }
 
 // Paints the whole picture.
@@ -243,26 +248,37 @@ void CBrainLayoutWnd::Draw(CDC* pDC)
     pDC->FillSolidRect(&client, kBackground);
     if (m_lobes == NULL)
         return;
+    int lobeCount = m_lobes->m_count;
+    if (lobeCount < 0)
+        lobeCount = 0;
+    else if (lobeCount > kMaxLobes)
+        lobeCount = kMaxLobes;
+    int dendriteCount = m_dendriteCount;
+    if (dendriteCount < 0)
+        dendriteCount = 0;
+    else if (dendriteCount > kMaxDendrites)
+        dendriteCount = kMaxDendrites;
     CPen* oldPen = pDC->SelectObject(&gridPen);
-    for (int i = 0; i < m_lobes->m_count; i++)
+    for (int i = 0; i < lobeCount; i++)
         DrawGrid(i, pDC);
     if (m_cellX != -1 && m_cellY != -1)
         DrawCell(pDC, m_cellX, m_cellY);
     pDC->SelectObject(&outlinePen);
-    for (int i = 0; i < m_lobes->m_count; i++) {
+    for (int i = 0; i < lobeCount; i++) {
         if (i != m_selectedLobe)
             DrawOutline(i, pDC);
     }
-    if (m_selectedLobe != -1) {
+    if (m_selectedLobe >= 0 && m_selectedLobe < lobeCount) {
         pDC->SelectObject(&selectedPen);
         DrawOutline(m_selectedLobe, pDC);
     }
     // ORIGINAL QUIRK: the even-numbered dendrites are drawn first, then the odd-numbered ones
-    for (int i = 0; i < m_dendriteCount; i += 2)
+    for (int i = 0; i < dendriteCount; i += 2)
         DrawDendrite(pDC, &m_dendrites[i]);
-    for (int i = 1; i < m_dendriteCount; i += 2)
+    for (int i = 1; i < dendriteCount; i += 2)
         DrawDendrite(pDC, &m_dendrites[i]);
-    pDC->SelectObject(oldPen);
+    if (oldPen != NULL)
+        pDC->SelectObject(oldPen);
 }
 
 // Outlines a lobe in white, optionally scrolling it to the centre.
@@ -270,7 +286,7 @@ void CBrainLayoutWnd::Draw(CDC* pDC)
 // A lobe out of range clears the selection. Centring scrolls the lobe's rectangle into the middle of the client area.
 void CBrainLayoutWnd::SelectLobe(int lobe, BOOL centre)
 {
-    if (lobe < 0 || lobe >= m_lobes->m_count) {
+    if (m_lobes == NULL || lobe < 0 || lobe >= m_lobes->m_count) {
         m_selectedLobe = -1;
         RedrawWindow(NULL, NULL, kRedraw);
         return;
@@ -344,11 +360,11 @@ void CBrainLayoutWnd::OnHScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
         m_scrollX = maxX;
         break;
     }
-    if (m_scrollX < 0)
-        m_scrollX = 0;
-    // ORIGINAL BUG: the maximum is applied after the minimum: a client wider than the brain gets a negative position
+    // FIXED (was ORIGINAL BUG): clamp maximum before minimum so a client wider than the brain clamps to 0 instead of negative
     if (m_scrollX > maxX)
         m_scrollX = maxX;
+    if (m_scrollX < 0)
+        m_scrollX = 0;
     RedrawWindow(NULL, NULL, kRedraw);
     UpdateScrollBars();
     CWnd::OnHScroll(nSBCode, nPos, pScrollBar);
@@ -385,11 +401,11 @@ void CBrainLayoutWnd::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
         m_scrollY = maxY;
         break;
     }
-    if (m_scrollY < 0)
-        m_scrollY = 0;
-    // ORIGINAL BUG: the maximum is applied after the minimum: a client taller than the brain gets a negative position
+    // FIXED (was ORIGINAL BUG): clamp maximum before minimum so a client taller than the brain clamps to 0 instead of negative
     if (m_scrollY > maxY)
         m_scrollY = maxY;
+    if (m_scrollY < 0)
+        m_scrollY = 0;
     RedrawWindow(NULL, NULL, kRedraw);
     UpdateScrollBars();
     CWnd::OnVScroll(nSBCode, nPos, pScrollBar);
@@ -418,16 +434,13 @@ BOOL CBrainLayoutWnd::Create(const RECT& rect, CWnd* pParentWnd, UINT nID)
 // every lobe the clicked cell is cleared; outside the grid nothing changes. WM_NEURON_SELECTED follows every click.
 void CBrainLayoutWnd::OnLButtonDown(UINT nFlags, CPoint point)
 {
-    CString unused;  // ORIGINAL QUIRK: an unused string and client rectangle
-    CRect client;
-    GetClientRect(&client);
+    // FIXED (was ORIGINAL QUIRK): removed unused CString and unused client rectangle query
     int x = (m_scrollX + point.x) / m_zoom;
     int y = (m_scrollY + point.y) / m_zoom;
-    if (x >= 0 && x < kBrainSize && y >= 0 && y < kBrainSize) {
-        int neuron;
-        // ORIGINAL BUG: m_lobes is not checked for NULL (Draw checks it). It stays NULL if the page's first "lobe"
-        // request failed (Refresh returns before setting it), and a click on the picture then crashes the kit.
-        int lobe = m_lobes->HitTest(x, y, &neuron);  // ORIGINAL QUIRK: the neuron number is not used
+    // FIXED (was ORIGINAL BUG): check m_lobes != NULL before calling HitTest
+    if (m_lobes != NULL && x >= 0 && x < kBrainSize && y >= 0 && y < kBrainSize) {
+        // FIXED (was ORIGINAL QUIRK): pass NULL for unused neuron output parameter
+        int lobe = m_lobes->HitTest(x, y, NULL);
         if (lobe != -1) {
             m_cellX = x;
             m_cellY = y;

@@ -54,16 +54,31 @@ void CMixture::Serialize(CArchive& ar)
         ar >> m_name;
         ar >> m_description;
         ar >> m_count;
-        // ORIGINAL BUG: the count read from the file is not checked: more than 16 overruns m_chemicals / m_amounts
-        for (int i = 0; i < m_count; i++) {
-            ar >> m_chemicals[i];
-            ar >> m_amounts[i];
+        // FIXED (was ORIGINAL BUG): bounds-check loaded count against array capacity (16) and drain any excess entries
+        int fileCount = m_count;
+        if (fileCount < 0)
+            fileCount = 0;
+        m_count = fileCount > 16 ? 16 : fileCount;
+        for (int i = 0; i < fileCount; i++) {
+            BYTE chem = 0;
+            BYTE amt = 0;
+            ar >> chem;
+            ar >> amt;
+            if (i < 16) {
+                m_chemicals[i] = chem;
+                m_amounts[i] = amt;
+            }
         }
     } else {
+        int count = m_count;
+        if (count < 0)
+            count = 0;
+        if (count > 16)
+            count = 16;
         ar << m_name;
         ar << m_description;
-        ar << m_count;
-        for (int i = 0; i < m_count; i++) {
+        ar << count;
+        for (int i = 0; i < count; i++) {
             ar << m_chemicals[i];
             ar << m_amounts[i];
         }

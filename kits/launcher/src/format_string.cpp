@@ -9,13 +9,20 @@
 
 static char g_formatBuffer[256];  // 0x0040c480, the original buffer: the link binds it
 
-// sprintf into buffer; returns buffer.
+// sprintf into buffer (callers pass 512-byte CKitException buffers); returns buffer.
 // 0x00401d10
 char* __cdecl FormatString(char* buffer, const char* format, ...)
 {
+    if (buffer == NULL)
+        return NULL;
+    if (format == NULL) {
+        buffer[0] = '\0';
+        return buffer;
+    }
     va_list args;
     va_start(args, format);
-    vsprintf(buffer, format, args);
+    _vsnprintf(buffer, 512, format, args);
+    buffer[511] = '\0';
     va_end(args);
     return buffer;
 }
@@ -24,10 +31,14 @@ char* __cdecl FormatString(char* buffer, const char* format, ...)
 // 0x00401d30
 char* __cdecl FormatResourceString(char* buffer, UINT id, ...)
 {
+    if (buffer == NULL)
+        return NULL;
     va_list ap;
-    LoadStringA(NULL, id, g_formatBuffer, sizeof g_formatBuffer);
+    if (LoadStringA(NULL, id, g_formatBuffer, sizeof g_formatBuffer) == 0)
+        g_formatBuffer[0] = '\0';
     va_start(ap, id);
-    vsprintf(buffer, g_formatBuffer, ap);
+    _vsnprintf(buffer, 512, g_formatBuffer, ap);
+    buffer[511] = '\0';
     va_end(ap);
     return buffer;
 }

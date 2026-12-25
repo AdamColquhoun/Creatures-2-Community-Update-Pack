@@ -40,8 +40,8 @@ static const int kAppletDataDirectory = 3;            // CBaseSheet::GetDirector
 static const char kPictureFile[] = "fitness.bmp";
 static const char kPartImagesFile[] = "fitness.s16";
 static const char kThermometerImagesFile[] = "Thermometer.s16";
-// ORIGINAL QUIRK: unlike the drives page's copy, this macro has no "inst," and ",endm" around it.
-static const char kIsDeadMacro[] = "dde: putv dead";
+// FIXED (was ORIGINAL QUIRK): wrap in inst,...,endm to match the drives page and ensure atomic execution.
+static const char kIsDeadMacro[] = "inst,dde: putv dead,endm";
 static const char kTemperatureMacro[] = "inst,dde: putv chem %d,dde: putv chem %d,endm";
 
 static const UINT kAnimationTimer = 12;
@@ -147,6 +147,9 @@ CNewFitnessPage::CNewFitnessPage() : CBasePage(IDD_NEW_FITNESS, 0)
     m_sheet = NULL;
     m_timerId = 0;
     m_ticks = 0;
+    m_offsetX = 0;
+    m_offsetY = 0;
+    m_temperature = kBodyTemperature;
     m_thermometerRect = CRect(kThermometerRect.left, kThermometerRect.top, kThermometerRect.right, kThermometerRect.bottom);
     m_heartRect = CRect(kHeartRect.left, kHeartRect.top, kHeartRect.right, kHeartRect.bottom);
     m_tipPart = kNoPart;
@@ -217,7 +220,7 @@ BOOL CNewFitnessPage::OnInitDialog()
 // 0x0040afa0
 BOOL CNewFitnessPage::OnSetActive()
 {
-    if (m_sheet->m_hasOwner)
+    if (m_sheet != NULL && m_sheet->m_hasOwner)
         EnableTimer(TRUE);
     return CBasePage::OnSetActive();
 }
@@ -251,7 +254,7 @@ void CNewFitnessPage::OnTimer(UINT nIDEvent)
 {
     try
     {
-        if (nIDEvent == m_timerId && !m_sheet->m_paused) {
+        if (nIDEvent == m_timerId && m_sheet != NULL && !m_sheet->m_paused) {
             m_ticks++;
             Animate();
             if (m_ticks % kTicksPerTemperature == kTicksPerTemperature - 1)
@@ -273,7 +276,8 @@ void CNewFitnessPage::OnTimer(UINT nIDEvent)
 void CNewFitnessPage::OnPaint()
 {
     CPaintDC dc(this);
-    m_picture.Paint(&dc, m_offsetX, m_offsetY, 0, 0, -1, -1);
+    if (m_picture.IsValid())
+        m_picture.Paint(&dc, m_offsetX, m_offsetY, 0, 0, -1, -1);
 }
 
 // Re-reads the selected creature and sorts its organs into the six body parts.
@@ -282,7 +286,7 @@ void CNewFitnessPage::OnPaint()
 // animation; without one, forgets the organs and draws every part off (the heartbeat trace erased).
 void CNewFitnessPage::OnCreatureChanged()
 {
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
     int lungs = 0;
     try
@@ -331,12 +335,18 @@ void CNewFitnessPage::OnCreatureChanged()
             EnableTimer(TRUE);
         } else {
             m_organs.Clear();
-            for (int i = 0; i < kParts; i++) {
-                BodyPart& part = m_parts[i];
-                m_partImages.images[part.m_firstImage]->DrawOpaque(&m_picture, part.m_rect.left, part.m_rect.top);
-                part.m_shownImage = part.m_firstImage;
+            if (m_picture.IsValid()) {
+                int partImageCount = m_partImages.images.GetSize();
+                for (int i = 0; i < kParts; i++) {
+                    BodyPart& part = m_parts[i];
+                    if (part.m_firstImage >= 0 && part.m_firstImage < partImageCount) {
+                        m_partImages.images[part.m_firstImage]->DrawOpaque(&m_picture, part.m_rect.left, part.m_rect.top);
+                        part.m_shownImage = part.m_firstImage;
+                    }
+                }
+                if (kHeartBackgroundImage < partImageCount)
+                    m_partImages.images[kHeartBackgroundImage]->DrawOpaque(&m_picture, m_heartRect.left, m_heartRect.top);
             }
-            m_partImages.images[kHeartBackgroundImage]->DrawOpaque(&m_picture, m_heartRect.left, m_heartRect.top);
             InvalidateRect(NULL, TRUE);
         }
     }
@@ -357,7 +367,7 @@ void CNewFitnessPage::OnCreatureChanged()
 // 0x0040b500
 void CNewFitnessPage::UpdateOrgans()
 {
-    if (m_sheet->m_hasOwner) {
+    if (m_sheet != NULL && m_sheet->m_hasOwner) {
         m_organs.Update(&m_sheet->m_game);
         UpdateParts();
     }
@@ -374,7 +384,10 @@ void CNewFitnessPage::UpdateParts()
         part.m_state = ORGAN_WORKING;
         int count = 0;
         for (int j = 0; j < part.m_organs.GetSize(); j++) {
-            const Organ& organ = m_organs.m_organs[part.m_organs[j]];
+            int organIndex = part.m_organs[j];
+            if (organIndex < 0 || organIndex >= m_organs.m_count || m_organs.m_organs == NULL)
+                continue;
+            const Organ& organ = m_organs.m_organs[organIndex];
             part.m_period += (kMaxClockRate - organ.m_clockRate) / kClockRateDivisor;
             count++;
             int state = organ.GetState();
@@ -394,6 +407,8 @@ void CNewFitnessPage::UpdateParts()
 // to the screen when it changed
 void CNewFitnessPage::UpdateTemperature()
 {
+    if (m_sheet == NULL)
+        return;
     CString macro;
     macro.Format(kTemperatureMacro, kHotnessChemical, kColdnessChemical);
     LPCSTR reply = m_sheet->m_game.SendMacro(macro);
@@ -408,7 +423,7 @@ void CNewFitnessPage::UpdateTemperature()
         image = 0;
     else if (image > kThermometerImages - 1)
         image = kThermometerImages - 1;
-    if (image != m_thermometerImage) {
+    if (image != m_thermometerImage && m_picture.IsValid() && image < m_thermometerImages.images.GetSize()) {
         m_thermometerImages.images[image]->DrawOpaque(&m_picture, m_thermometerRect.left, m_thermometerRect.top);
         CDC* pDC = GetDC();
         if (pDC != NULL) {
@@ -427,9 +442,12 @@ void CNewFitnessPage::UpdateTemperature()
 // trace (restarted when the heart starts a flash); everything changed is copied to the screen
 void CNewFitnessPage::Animate()
 {
+    if (!m_picture.IsValid())
+        return;
     CDC* pDC = GetDC();
     if (pDC == NULL)
         return;
+    int partImageCount = m_partImages.images.GetSize();
     for (int i = 0; i < kParts; i++) {
         BodyPart& part = m_parts[i];
         int image;
@@ -448,16 +466,16 @@ void CNewFitnessPage::Animate()
                 image = part.m_firstImage + kLitImage;
         } else
             image = part.m_firstImage;
-        if (image != part.m_shownImage) {
-            // ORIGINAL BUG: the image number is not checked against the images loaded. If fitness.s16 is missing or short,
-            // OnInitDialog reports it and carries on, but the timer still runs and this reads past the list (crash).
+        // FIXED (was ORIGINAL BUG): bounds-check image against loaded m_partImages before indexing
+        if (image != part.m_shownImage && image >= 0 && image < partImageCount) {
             m_partImages.images[image]->DrawOpaque(&m_picture, part.m_rect.left, part.m_rect.top);
             m_picture.Paint(pDC, m_offsetX + part.m_rect.left, m_offsetY + part.m_rect.top, part.m_rect.left,
                             part.m_rect.top, part.m_rect.Width(), part.m_rect.Height());
             part.m_shownImage = image;
         }
     }
-    m_partImages.images[kHeartBackgroundImage]->DrawOpaque(&m_picture, m_heartRect.left, m_heartRect.top);
+    if (kHeartBackgroundImage < partImageCount)
+        m_partImages.images[kHeartBackgroundImage]->DrawOpaque(&m_picture, m_heartRect.left, m_heartRect.top);
     for (int step = 0; step < kTraceStepsPerTick; step++)
         m_heart.Step();
     m_heart.Draw(&m_picture, m_heartRect.left, m_heartRect.top);

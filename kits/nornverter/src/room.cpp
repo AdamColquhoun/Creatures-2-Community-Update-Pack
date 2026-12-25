@@ -123,7 +123,9 @@ CRoom::CRoom()
     m_value7c = 0x7f;
     m_value7d = 0x7f;
     m_value8d = 0x7f;
+    m_value8c = 0x7f;
     m_value95 = 0x7f;
+    m_value94 = 0x7f;
     m_map = NULL;
     m_value70 = 0x7e;
     m_value72 = 0;
@@ -132,17 +134,22 @@ CRoom::CRoom()
     m_value88 = 0;
     m_value90 = 0;
     m_value98 = 0;
+    m_value54c = 0;
     m_value568 = 1;
 }
 
-// Does nothing itself; the members and the base are destroyed by compiler-generated code.
-// ORIGINAL QUIRK: the door arrays hold only pointers, so a room destroyed here would leak its CDoor objects.
-// NornVerter.exe does not appear ever to build a world, so this does not arise in practice.
+// Deletes every CDoor owned by the room's four door arrays before member and base destruction.
+// FIXED (was ORIGINAL QUIRK): free the CDoor objects held by m_doors so destroying a room does not leak them.
 // 0x0040e110
-// (Creatures2.exe's ~CRoom first clears the doors of every side; NornVerter.exe's body is empty: only the members' and
-// the base's destruction, which is compiler-generated)
 CRoom::~CRoom()
 {
+    for (int side = 0; side < 4; side++) {
+        while (m_doors[side].GetSize() != 0) {
+            CDoor* door = m_doors[side][0];
+            m_doors[side].RemoveAt(0);
+            delete door;
+        }
+    }
 }
 
 // Saves or loads the room. Only the current environment values are kept; the "next" values (m_value73, 7c, 8c,

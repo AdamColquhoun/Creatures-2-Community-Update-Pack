@@ -37,7 +37,19 @@ Medicine::Medicine()
 {
     m_changed = FALSE;
     m_cob = NULL;
+    m_blockOffset = 0;
     m_dosesLeft = 0;
+    m_lastUsed.m_time = 0;
+    m_reuseInterval.m_timeSpan = 0;
+    m_useByDay = 0;
+    m_useByMonth = 0;
+    m_useByYear = 0;
+    m_reserved1 = 0;
+    m_reserved2 = 0;
+    m_reserved3 = 0;
+    m_reserved4 = 0;
+    m_eventScriptCount = 0;
+    m_dependencyCount = 0;
 }
 
 // TRUE when a dose is left and the wait since the last one is over.
@@ -60,12 +72,34 @@ void Medicine::Load(const BYTE* data, UINT size, CobFile* cob, DWORD blockOffset
     try
     {
         m_blockOffset = blockOffset;
-        // ORIGINAL BUG: only the minimum size is checked: the strings and lists are read without the block's bounds
-        if (size < kMinAgentBlockSize)
+        // FIXED (was ORIGINAL BUG): bounds-check every string, list, dependency count and thumbnail against the block size
+        if (data == NULL || size < kMinAgentBlockSize)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
         }
+
+        const BYTE* end = data + size;
+        auto readString = [&](const BYTE*& cursor, CString& out) {
+            const BYTE* nul = (const BYTE*)memchr(cursor, '\0', (size_t)(end - cursor));
+            if (nul == NULL)
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+            }
+            out = (LPCSTR)cursor;
+            cursor = nul + 1;
+        };
+        auto readWord = [&](const BYTE*& cursor) -> WORD {
+            if ((size_t)(end - cursor) < sizeof(WORD))
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+            }
+            WORD value = *(const WORD*)cursor;
+            cursor += sizeof(WORD);
+            return value;
+        };
 
         const CobAgentHeader* header = (const CobAgentHeader*)data;
         m_dosesLeft = header->dosesLeft;
@@ -80,41 +114,45 @@ void Medicine::Load(const BYTE* data, UINT size, CobFile* cob, DWORD blockOffset
         m_reserved4 = header->reserved4;
 
         const BYTE* p = data + sizeof(CobAgentHeader);
-        m_name = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_description = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_installScript = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_removeScript = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
+        readString(p, m_name);
+        readString(p, m_description);
+        readString(p, m_installScript);
+        readString(p, m_removeScript);
 
-        m_eventScriptCount = *(const WORD*)p;
-        p += sizeof(WORD);
+        m_eventScriptCount = readWord(p);
         m_eventScripts.SetSize(m_eventScriptCount);
         for (int i = 0; i < m_eventScriptCount; i++)
         {
-            m_eventScripts[i] = CString(p);
-            p += strlen((LPCSTR)p) + 1;
+            readString(p, m_eventScripts[i]);
         }
 
-        m_dependencyCount = *(const WORD*)p;
-        p += sizeof(WORD);
-        // ORIGINAL BUG: the count is not checked against the 128 slots of m_dependencies
+        WORD depCount = readWord(p);
+        // FIXED (was ORIGINAL BUG): reject dependency counts exceeding the 128 slots of m_dependencies
+        if (depCount > kMaxDependencies)
+        {
+            m_dependencyCount = 0;
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+        }
+        m_dependencyCount = depCount;
         for (int i = 0; i < m_dependencyCount; i++)
         {
-            m_dependencies[i].m_type = *(const WORD*)p;
-            p += sizeof(WORD);
-            m_dependencies[i].m_name = CString(p);
-            p += strlen((LPCSTR)p) + 1;
+            m_dependencies[i].m_type = readWord(p);
+            readString(p, m_dependencies[i].m_name);
         }
 
-        int width = *(const WORD*)p;
-        p += sizeof(WORD);
-        int height = *(const WORD*)p;
-        p += sizeof(WORD);
+        int width = readWord(p);
+        int height = readWord(p);
         if (width != 0 && height != 0)
+        {
+            size_t availBytes = (size_t)(end - p);
+            if ((size_t)width > availBytes / sizeof(WORD) / (size_t)height)
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+            }
             m_sprite.Create((const WORD*)p, width, height, TRUE, TRUE);
+        }
     }
     catch (CMemoryException* e)
     {
@@ -139,7 +177,7 @@ CTimeSpan Medicine::GetTimeRemaining()
 // 0x00407500
 void Medicine::Use(GameLink* game, BOOL takeDose)
 {
-    if (!IsAvailable() && takeDose)
+    if (game == NULL || (!IsAvailable() && takeDose))
         return;
 
     for (int i = 0; i < m_eventScripts.GetSize(); i++)
@@ -160,8 +198,10 @@ void Medicine::Use(GameLink* game, BOOL takeDose)
 // 0x00407590
 LPCSTR Medicine::GetEventScript(int index)
 {
-    // ORIGINAL QUIRK: returns the buffer of a destroyed temporary copy (valid: the array still holds the string)
-    return m_eventScripts.GetAt(index);
+    // FIXED (was ORIGINAL QUIRK): return the stored CString's buffer directly via ElementAt instead of a temporary copy
+    if (index < 0 || index >= m_eventScripts.GetSize())
+        return "";
+    return (LPCSTR)m_eventScripts.ElementAt(index);
 }
 
 // Writes the remaining doses and the time of the last dose back into the COB file.
@@ -175,9 +215,8 @@ void Medicine::Save()
     {
         CFile file(m_cob->m_path, CFile::modeReadWrite);
         file.Seek(m_blockOffset, CFile::begin);
-        DWORD type;
-        file.Read(&type, sizeof(type));
-        if (type != kCobAgentBlock)
+        DWORD type = 0;
+        if (file.Read(&type, sizeof(type)) != sizeof(type) || type != kCobAgentBlock)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));

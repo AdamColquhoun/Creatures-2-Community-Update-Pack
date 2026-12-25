@@ -35,17 +35,19 @@ CRuntimeClass* CReceptor::GetRuntimeClass() const
     return (CRuntimeClass*)&CReceptor::classCReceptor;
 }
 
-// Clears the chemical half of the settings and the locus pointer.
-// ORIGINAL QUIRK: settings 0 .. 2 (the locus id) are left uninitialised. Harmless, because every caller fills all
-// eight bytes straight away (from a gene or from a file).
+// Clears all eight setting bytes and the locus pointer.
+// FIXED (was ORIGINAL QUIRK): initialise settings 0 .. 2 (the locus id) as well as 3 .. 7.
 // 0x00445220
 CReceptor::CReceptor()
 {
-    m_settings[7] = 0;
-    m_settings[5] = 0;
-    m_settings[4] = 0;
+    m_settings[0] = 0;
+    m_settings[1] = 0;
+    m_settings[2] = 0;
     m_settings[3] = 0;
+    m_settings[4] = 0;
+    m_settings[5] = 0;
     m_settings[6] = 0;
+    m_settings[7] = 0;
     m_locusAddress = 0;
 }
 

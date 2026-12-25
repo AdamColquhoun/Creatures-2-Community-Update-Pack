@@ -37,7 +37,10 @@ Medicine::Medicine()
 {
     m_changed = FALSE;
     m_cob = NULL;
+    m_blockOffset = 0;
     m_dosesLeft = 0;
+    m_eventScriptCount = 0;
+    m_dependencyCount = 0;
 }
 
 // TRUE when a dose is left and the wait since the last one is over.
@@ -51,6 +54,35 @@ BOOL Medicine::IsAvailable()
     return TRUE;
 }
 
+static void ReadBoundedString(const BYTE*& p, const BYTE* end, CString& out)
+{
+    if (p >= end)
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+    }
+    const void* nul = memchr(p, '\0', (size_t)(end - p));
+    if (nul == NULL)
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+    }
+    out = (LPCSTR)p;
+    p = (const BYTE*)nul + 1;
+}
+
+static WORD ReadBoundedWord(const BYTE*& p, const BYTE* end)
+{
+    if ((size_t)(end - p) < sizeof(WORD))
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+    }
+    WORD value = *(const WORD*)p;
+    p += sizeof(WORD);
+    return value;
+}
+
 // Reads the medicine from its block of a COB file.
 // 0x00406ab0: parses an "agnt" block (CobAgentHeader, then the strings, the event scripts, the dependencies and the
 // thumbnail: width, height, 16-bit pixels)
@@ -60,13 +92,14 @@ void Medicine::Load(const BYTE* data, UINT size, CobFile* cob, DWORD blockOffset
     try
     {
         m_blockOffset = blockOffset;
-        // ORIGINAL BUG: only the minimum size is checked: the strings and lists are read without the block's bounds
+        // FIXED (was ORIGINAL BUG): bounds-check all strings, counts, dependencies and thumbnail pixels against `size`
         if (size < kMinAgentBlockSize)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
         }
 
+        const BYTE* end = data + size;
         const CobAgentHeader* header = (const CobAgentHeader*)data;
         m_dosesLeft = header->dosesLeft;
         m_lastUsed.m_time = header->lastUsed;
@@ -80,41 +113,50 @@ void Medicine::Load(const BYTE* data, UINT size, CobFile* cob, DWORD blockOffset
         m_reserved4 = header->reserved4;
 
         const BYTE* p = data + sizeof(CobAgentHeader);
-        m_name = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_description = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_installScript = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
-        m_removeScript = (LPCSTR)p;
-        p += strlen((LPCSTR)p) + 1;
+        ReadBoundedString(p, end, m_name);
+        ReadBoundedString(p, end, m_description);
+        ReadBoundedString(p, end, m_installScript);
+        ReadBoundedString(p, end, m_removeScript);
 
-        m_eventScriptCount = *(const WORD*)p;
-        p += sizeof(WORD);
+        m_eventScriptCount = ReadBoundedWord(p, end);
+        if ((size_t)m_eventScriptCount > (size_t)(end - p))
+        {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+        }
         m_eventScripts.SetSize(m_eventScriptCount);
         for (int i = 0; i < m_eventScriptCount; i++)
         {
-            m_eventScripts[i] = CString(p);
-            p += strlen((LPCSTR)p) + 1;
+            ReadBoundedString(p, end, m_eventScripts[i]);
         }
 
-        m_dependencyCount = *(const WORD*)p;
-        p += sizeof(WORD);
-        // ORIGINAL BUG: the count is not checked against the 128 slots of m_dependencies
+        WORD depCount = ReadBoundedWord(p, end);
+        // FIXED (was ORIGINAL BUG): reject dependency counts exceeding kMaxDependencies (128)
+        if (depCount > kMaxDependencies)
+        {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+        }
+        m_dependencyCount = depCount;
         for (int i = 0; i < m_dependencyCount; i++)
         {
-            m_dependencies[i].m_type = *(const WORD*)p;
-            p += sizeof(WORD);
-            m_dependencies[i].m_name = CString(p);
-            p += strlen((LPCSTR)p) + 1;
+            m_dependencies[i].m_type = ReadBoundedWord(p, end);
+            ReadBoundedString(p, end, m_dependencies[i].m_name);
         }
 
-        int width = *(const WORD*)p;
-        p += sizeof(WORD);
-        int height = *(const WORD*)p;
-        p += sizeof(WORD);
+        int width = ReadBoundedWord(p, end);
+        int height = ReadBoundedWord(p, end);
         if (width != 0 && height != 0)
+        {
+            size_t pixelBytes = (size_t)width * (size_t)height * sizeof(WORD);
+            if (pixelBytes / sizeof(WORD) / (size_t)width != (size_t)height ||
+                pixelBytes > (size_t)(end - p))
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));
+            }
             m_sprite.Create((const WORD*)p, width, height, TRUE, TRUE);
+        }
     }
     catch (CMemoryException* e)
     {
@@ -139,7 +181,7 @@ CTimeSpan Medicine::GetTimeRemaining()
 // 0x00406da0
 void Medicine::Use(GameLink* game, BOOL takeDose)
 {
-    if (!IsAvailable() && takeDose)
+    if (game == NULL || (!IsAvailable() && takeDose))
         return;
 
     for (int i = 0; i < m_eventScripts.GetSize(); i++)
@@ -160,8 +202,10 @@ void Medicine::Use(GameLink* game, BOOL takeDose)
 // 0x00406e30
 LPCSTR Medicine::GetEventScript(int index)
 {
-    // ORIGINAL QUIRK: returns the buffer of a destroyed temporary copy (valid: the array still holds the string)
-    return m_eventScripts.GetAt(index);
+    // FIXED (was ORIGINAL QUIRK): return the array element's buffer directly without a temporary CString copy
+    if (index < 0 || index >= m_eventScripts.GetSize())
+        return "";
+    return (LPCSTR)m_eventScripts.ElementAt(index);
 }
 
 // Writes the remaining doses and the time of the last dose back into the COB file.
@@ -175,9 +219,8 @@ void Medicine::Save()
     {
         CFile file(m_cob->m_path, CFile::modeReadWrite);
         file.Seek(m_blockOffset, CFile::begin);
-        DWORD type;
-        file.Read(&type, sizeof(type));
-        if (type != kCobAgentBlock)
+        DWORD type = 0;
+        if (file.Read(&type, sizeof(type)) != sizeof(type) || type != kCobAgentBlock)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_BAD_AGENT_BLOCK));

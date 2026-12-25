@@ -1,0 +1,33 @@
+#include <winver.h>
+
+#ifdef HAVE_SETUP_ICON
+1 ICON "setup.ico"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,38,1
+ PRODUCTVERSION 1,0,38,1
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS__WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "Creatures 2 Community Update Pack"
+            VALUE "FileDescription", "Creatures 2 Community Update Pack Installer (Win95/98/2000)"
+            VALUE "FileVersion", "1.0.38.1"
+            VALUE "InternalName", "C2UpdateSetup"
+            VALUE "OriginalFilename", "Creatures2_Community_Update_Pack_Setup.exe"
+            VALUE "ProductName", "Creatures 2 Community Update Pack"
+            VALUE "ProductVersion", "1.0.38 Community Update"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1252
+    END
+END

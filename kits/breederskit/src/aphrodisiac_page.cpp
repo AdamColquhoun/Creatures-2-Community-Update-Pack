@@ -127,6 +127,8 @@ BOOL CAphrodisiacPage::OnInitDialog()
     CString directory;
     CString aphrodisiacDirectory;
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         SetBackground(m_sheet->m_background.hBitmap);
@@ -138,9 +140,9 @@ BOOL CAphrodisiacPage::OnInitDialog()
             aphrodisiacDirectory = directory + kAphrodisiacDirectory;
 
             char language[4];
-            if (GetLocaleInfo(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, language, sizeof(language)) != 0)
+            if (GetLocaleInfo(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, language, sizeof(language)) >= 3)
             {
-                if (tolower(language[0]) != kEnglish[0] || tolower(language[1]) != kEnglish[1])
+                if (tolower((unsigned char)language[0]) != kEnglish[0] || tolower((unsigned char)language[1]) != kEnglish[1])
                 {
                     aphrodisiacDirectory += language[0];
                     aphrodisiacDirectory += language[1];
@@ -191,6 +193,8 @@ void CAphrodisiacPage::OnTimer(UINT nIDEvent)
 // 0x00401550: gives the selected aphrodisiac to the game
 void CAphrodisiacPage::OnAddClicked()
 {
+    if (m_sheet == NULL)
+        return;
     try
     {
         m_shelf.UseSelected(&m_sheet->m_game);

@@ -14,10 +14,8 @@ void __cdecl ParseKitEntry(char* text, KitSlot* slot);
 // 0x0045c000 the event (PackKitEvent) to every open kit, data 0 (each kit tried up to three times; see NotifyKit)
 void __cdecl NotifyClients(UINT kind, UINT event, BYTE value, BYTE extra);
 // 0x0045c120 the event and its data to one open kit: up to three tries (COleException / COleDispatchException are
-// swallowed). The "not responding" box and CloseKit happen when the loop's counter ends at exactly 3, which is when
-// the event went through on the second try, not when every try failed (see the ORIGINAL BUG in kits.cpp). Always true
+// swallowed). Shows the "not responding" box, closes the kit, and returns false when all three tries fail.
 bool __cdecl NotifyKit(int kit, UINT kind, UINT event, BYTE value, BYTE extra, DWORD data);
 // 0x0045b710 the "tool" macro command: a kit added to the kit list (registry Tool<n>, NumTools + 1) and the kits reloaded,
-// unless the list holds 20 kits or a kit of that name (in the main frame's slots, up to NumTools) is there already. The
-// slot goes to the registry as binary; the key's digit is '0' + n, so the 11th kit on is "Tool:", "Tool;", ...
+// unless the list holds 20 kits or a kit of that name (in the main frame's slots, up to NumTools) is there already.
 void __cdecl AddKit(const char* name, const char* text, const char* description, char image);

@@ -128,9 +128,19 @@ CRuntimeClass* CBiochemPage::GetRuntimeClass() const
 // 0x00403fb0
 CBiochemPage::CBiochemPage() : CBasePage(IDD_BIOCHEM, 0)
 {
+    m_sheet = NULL;
+    m_hasCreature = FALSE;
     m_popGraph = NULL;
+    m_samplePeriod = kDefaultSamplePeriod;
+    m_timerId = 0;
+    m_sampleCount = 0;
+    m_scale = kSmallScale;
+    m_game = NULL;
+    m_chemicals = NULL;
     m_dragging = FALSE;
     m_dragImage = NULL;
+    m_unused11ae0 = 0;
+    m_currentTheme = -1;
     for (int slot = 0; slot < kGraphSlots; slot++)
         m_plotted[slot] = kNoChemical;
 }
@@ -222,7 +232,7 @@ BOOL CBiochemPage::OnInitDialog()
 // 0x004045b0
 void CBiochemPage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timerId && !m_sheet->m_paused && m_hasCreature)
+    if (m_timerId != 0 && nIDEvent == m_timerId && m_sheet != NULL && !m_sheet->m_paused && m_hasCreature)
     {
         SampleChemicals();
         if (m_dragging)
@@ -251,9 +261,10 @@ void CBiochemPage::OnSaveTheme()
         if (theme != -1)  // Add never fails
         {
             FillThemeCombo();
-            // ORIGINAL BUG: only the combo box moves to the new theme; m_currentTheme keeps the previous one, so a
-            // following "Delete theme" removes that previous theme rather than the one on show.
+            // FIXED (was ORIGINAL BUG): select the newly saved theme (updating m_currentTheme and the Delete button)
+            // so a subsequent "Delete theme" deletes the newly created theme rather than the previous one.
             m_themeCombo.SetCurSel(theme);
+            SelectTheme(theme);
         }
     }
 }
@@ -306,21 +317,25 @@ void CBiochemPage::OnMouseMove(UINT nFlags, CPoint point)
 // folded into 0x00407c30 (identical body in CGeneticsPage's unit): starting a drag is not implemented
 void CBiochemPage::OnBegindragChemicalList(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // NM_DBLCLK in the chemical list: plots or unplots a chemical.
 // 0x004048e0: plots the double-clicked chemical in the first free slot, or removes it from its slot
 void CBiochemPage::OnDblclkChemicalList(NMHDR* pNMHDR, LRESULT* pResult)
 {
+    // FIXED (was ORIGINAL QUIRK): initialise *pResult on all return paths and sign-extend screen coordinates
+    if (pResult != NULL)
+        *pResult = 0;
     DWORD position = ::GetMessagePos();
     CPoint point;
-    point.x = LOWORD(position);  // ORIGINAL QUIRK: unsigned, so negative screen coordinates come out wrong
-    point.y = HIWORD(position);
+    point.x = (short)LOWORD(position);
+    point.y = (short)HIWORD(position);
     m_chemicalList.ScreenToClient(&point);
     int item = m_chemicalList.HitTest(point, NULL);
     if (item == -1)
-        return;  // ORIGINAL QUIRK: *pResult is left unset here and below
+        return;
 
     LVITEM lvi;
     lvi.mask = LVIF_IMAGE | LVIF_PARAM;
@@ -341,13 +356,16 @@ void CBiochemPage::OnDblclkChemicalList(NMHDR* pNMHDR, LRESULT* pResult)
     {
         PlotChemical(lvi.iImage - 1, kNoChemical);
     }
-    *pResult = 0;
 }
 
 // Shows `chemical` in graph slot `slot` (kNoChemical clears the slot) and updates the list icons.
 // 0x004049c0
 void CBiochemPage::PlotChemical(int slot, int chemical)
 {
+    if (slot < 0 || slot >= kGraphSlots)
+        return;
+    if (chemical < kNoChemical || chemical >= kChemicalCount)
+        chemical = kNoChemical;
     m_graph.SetTrace(slot, chemical == kNoChemical ? NULL : &m_traces[chemical]);
     m_plotted[slot] = chemical;
     UpdateChemicalMarks();
@@ -389,6 +407,8 @@ int CBiochemPage::UpdateChemicalMarks()
 // 0x00404af0: one sample of every chemical; the reply is 256 numbers separated by '|'
 void CBiochemPage::SampleChemicals()
 {
+    if (m_game == NULL)
+        return;
     try
     {
         LPCSTR reply = m_game->SendMacro(CString("inst,dde: getb bioc,endm"));
@@ -435,6 +455,8 @@ void CBiochemPage::OnSelchangeGroupList()
 // 0x00404c30: fills the chemical list with the group's chemicals
 void CBiochemPage::ShowGroup(int group)
 {
+    if (m_chemicals == NULL || group < 0 || group >= m_chemicals->m_groupCount)
+        return;
     CString name;
     LVITEM lvi;
     lvi.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
@@ -490,10 +512,14 @@ void CBiochemPage::SelectTheme(int theme)
 
     int chemicals[kGraphSlots];
     m_themes.GetValues(theme, chemicals, kGraphSlots);
-    // ORIGINAL BUG: the values are not range-checked: a theme number outside -1..255 (a hand-edited or damaged registry
-    // value) makes PlotChemical index m_traces out of bounds.
+    // FIXED (was ORIGINAL BUG): range-check chemical indices against -1..255 before plotting (PlotChemical also guards)
     for (int slot = 0; slot < kGraphSlots; slot++)
-        PlotChemical(slot, chemicals[slot]);
+    {
+        int chemical = chemicals[slot];
+        if (chemical < kNoChemical || chemical >= kChemicalCount)
+            chemical = kNoChemical;
+        PlotChemical(slot, chemical);
+    }
 
     int firstMarked = UpdateChemicalMarks();
     if (firstMarked != -1)
@@ -505,9 +531,8 @@ void CBiochemPage::SelectTheme(int theme)
 // 0x00404f10
 void CBiochemPage::OnDeleteTheme()
 {
-    // ORIGINAL QUIRK: m_currentTheme -1 (no theme selected yet) is not excluded and would be passed to Remove; it is
-    // only -1 until OnInitDialog selects theme 0, before the button can be pressed
-    if (m_currentTheme == 0)
+    // FIXED (was ORIGINAL QUIRK): exclude m_currentTheme <= 0 (including -1 before selection) and out-of-range indices
+    if (m_currentTheme <= 0 || m_currentTheme >= m_themes.m_names.GetSize())
         return;
 
     m_themes.Remove(m_currentTheme);
@@ -540,9 +565,12 @@ void CBiochemPage::OnDestroy()
     if (m_currentTheme == 0)
         m_themes.SetValues(0, m_plotted, kGraphSlots);
 
-    HKEY settings = m_sheet->m_settings.hKey;
-    if (settings != NULL && !m_themes.Save(settings))
-        AfxMessageBox(IDS_SAVE_THEMES_FAILED, MB_OK, (UINT)-1);
+    if (m_sheet != NULL)
+    {
+        HKEY settings = m_sheet->m_settings.hKey;
+        if (settings != NULL && !m_themes.Save(settings))
+            AfxMessageBox(IDS_SAVE_THEMES_FAILED, MB_OK, (UINT)-1);
+    }
 }
 
 // "Clear" button: empties every graph slot.

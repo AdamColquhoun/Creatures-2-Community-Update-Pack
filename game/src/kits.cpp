@@ -6,6 +6,7 @@
 // Declarations: src/kits.h and src/main_frame.h. Related: src/kit_dispatch.cpp, src/kit_slot.cpp, the "tool" and
 // "app:" macro commands in src/macro.cpp.
 #include <windows.h>
+#include <stdio.h>
 #include <string.h>
 #include <shellapi.h>
 #include "kits.h"
@@ -25,7 +26,6 @@
 class MainFrame;
 extern MainFrame* g_mainFrame;  // 0x00481e08 (src/creature.h)
 
-static char s_toolKey[] = "Tool#";            // 0x00474fe8 AddKit's registry key, its digit set per call  // the '#' is overwritten with a digit
 static char s_defaultRequirements[] = "127";  // 0x0047502c  // every requirement bit set (see CMainFrame::CanOpenKit)
 
 #define IDS_TOOLS_MENU 0xef28       // "&Tools": the menu the kits are listed in
@@ -34,30 +34,37 @@ static char s_defaultRequirements[] = "127";  // 0x0047502c  // every requiremen
 
 // The "tool" macro command: adds a new kit to the registry list and reloads the toolbar. Does nothing when there are
 // already 20 kits or a kit of the same name is loaded.
-// ORIGINAL BUG: the strcpy calls have no length checks. The "tool" command passes a description of up to 435
-// characters into the 100-byte m_description, so a long one overruns the rest of the slot (and then the stack).
-// ORIGINAL BUG: the new entry is written as a binary KitSlot (0xb8 bytes), but LoadKits reads Tool<n> into a 64-byte
-// buffer and parses it as "name|text|..." text. The read fails (the value is too big), so a kit added this way never
-// appears. Also, from the 11th kit on the key's digit is ':' ';' ... ('0' + count), names LoadKits never reads ("Tool%d").
+// FIXED (was ORIGINAL BUG): copy name/text/description with length limits (lstrcpynA) so long arguments cannot overrun
+// KitSlot fields or the stack.
+// FIXED (was ORIGINAL BUG): format the registry key with "Tool%d" (so 10..19 work) and store the pipe-delimited text
+// format that LoadKits reads instead of a binary KitSlot dump.
 // 0x0045b710
 void __cdecl AddKit(const char* name, const char* text, const char* description, char image)
 {
+    if (name == NULL || text == NULL || description == NULL || g_mainFrame == NULL)
+        return;
     KitSlot slot;
-    int count;
-    g_registry.GetDword(FALSE, "NumTools", (DWORD*)&count, 0);
+    DWORD count = 0;
+    g_registry.GetDword(FALSE, "NumTools", &count, 0);
     if (count >= 20)
         return;
-    for (int kit = 0; kit < count; kit++) {
+    for (int kit = 0; kit < (int)count; kit++) {
         if (strcmp(((CMainFrame*)g_mainFrame)->m_kits[kit].m_name, name) == 0)
             return;
     }
-    s_toolKey[4] = (char)('0' + count);  // '0' + count: only right for counts 0 .. 9
-    strcpy(slot.m_name, name);
-    strcpy(slot.m_text20, text);
-    strcpy(slot.m_description, description);
-    slot.m_valuea4 = image;
+    char toolKey[16];
+    _snprintf(toolKey, sizeof(toolKey), "Tool%u", (unsigned)count);
+    toolKey[sizeof(toolKey) - 1] = '\0';
+    lstrcpynA(slot.m_name, name, sizeof(slot.m_name));
+    lstrcpynA(slot.m_text20, text, sizeof(slot.m_text20));
+    lstrcpynA(slot.m_description, description, sizeof(slot.m_description));
+    slot.m_valuea4 = (BYTE)image;
     slot.m_flag = 0;
-    g_registry.SetBinary(FALSE, s_toolKey, (const BYTE*)&slot, sizeof slot);
+    char entryText[256];
+    _snprintf(entryText, sizeof(entryText), "%s|%s|%s|%c|%s",
+              slot.m_name, slot.m_text20, slot.m_description, image ? image : '0', s_defaultRequirements);
+    entryText[sizeof(entryText) - 1] = '\0';
+    g_registry.SetString(FALSE, toolKey, entryText);
     g_registry.SetDword(FALSE, "NumTools", count + 1);
     LoadKits();
 }
@@ -67,36 +74,45 @@ void __cdecl AddKit(const char* name, const char* text, const char* description,
 // 0x0045b8c0
 void __cdecl LoadKits()
 {
-    KitSlot entry;
+    if (g_mainFrame == NULL || g_kitToolBar == NULL) {
+        return;
+    }
     CMenu* menu = CMenu::FromHandle(::GetMenu(((CMainFrame*)g_mainFrame)->m_hWnd));
-    // ORIGINAL BUG: if the menu bar has no "&Tools" entry, tools stays NULL and the AppendMenuA calls below crash.
+    // FIXED (was ORIGINAL BUG): check menu and tools for NULL before searching or calling AppendMenuA,
+    // and check GetMenuItemCount() as a signed int so an error (-1) does not wrap to UINT_MAX.
     CMenu* tools = NULL;
     CString title;
     title.LoadString(IDS_TOOLS_MENU);
-    for (UINT item = 0; item < (UINT)::GetMenuItemCount(menu->m_hMenu); item++) {
-        char text[0x40];
-        ::GetMenuStringA(menu->m_hMenu, item, text, 0x3f, MF_BYPOSITION);
-        if (strcmp(text, title) == 0) {
-            tools = CMenu::FromHandle(::GetSubMenu(menu->m_hMenu, item));
-            break;
+    if (menu != NULL) {
+        int itemCount = ::GetMenuItemCount(menu->m_hMenu);
+        for (int item = 0; item < itemCount; item++) {
+            char text[0x40];
+            text[0] = '\0';
+            ::GetMenuStringA(menu->m_hMenu, (UINT)item, text, sizeof(text), MF_BYPOSITION);
+            if (strcmp(text, title) == 0) {
+                tools = CMenu::FromHandle(::GetSubMenu(menu->m_hMenu, item));
+                break;
+            }
         }
     }
 
     // the kit list: registry values Tool0 .. Tool19; the toolbar has a separator before its 5th and 10th button
-    // ORIGINAL BUG: buttons has room for 20 ids, but 20 kits plus the two separators need 22. With 19 or 20 kits in the
-    // registry the last ids are written past the end of the array.
-    UINT buttons[20];
+    // FIXED (was ORIGINAL BUG): size buttons to 22 (20 kits + 2 separators) so 19-20 kits do not overrun the stack array.
+    UINT buttons[22];
     int count = 0;
     for (int kit = 0; kit < 20; kit++) {
         char name[0x40];
-        char value[0x40];
-        wsprintfA(name, "Tool%d", kit);
+        char value[256];
+        _snprintf(name, sizeof(name), "Tool%d", kit);
+        name[sizeof(name) - 1] = '\0';
         if (count == 4 || count == 9) {
             buttons[count++] = ID_SEPARATOR;
         }
         if (g_registry.Query(FALSE, name, (BYTE*)value, sizeof value)) {
-            // ORIGINAL QUIRK: entry is constructed once and only strcpy'd into, so the bytes after each field's NUL
-            // are whatever the stack held (or a longer earlier kit's text) and are copied into m_kits as they are
+            value[sizeof(value) - 1] = '\0';
+            // FIXED (was ORIGINAL QUIRK): use a fresh KitSlot and zero its string buffers in ParseKitEntry so no
+            // leftover stack or previous-kit bytes remain after NUL terminators.
+            KitSlot entry;
             ParseKitEntry(value, &entry);
             ((CMainFrame*)g_mainFrame)->m_kits[kit] = entry;
             buttons[count++] = ID_KIT_FIRST + kit;
@@ -106,55 +122,79 @@ void __cdecl LoadKits()
 
     // the buttons' images and texts, and the Tools menu entries. texts collects the button texts, each ended by '\n'
     // (CFlatToolBar::SetButtonTexts splits them).
-    // ORIGINAL QUIRK: texts is never NUL ended, so SetButtonTexts copies stack bytes after the last '\n' up to the first
-    // zero. Only one text per button is used, so the extra bytes are ignored.
+    // FIXED (was ORIGINAL QUIRK): always NUL-terminate `texts` and keep writes within its buffer size.
     char texts[0x500];
     char* text = texts;
+    char* textsEnd = texts + sizeof(texts) - 1;
     UINT id = ID_KIT_FIRST;
     int button = 0;
     for (int kit = 0; kit < 20; kit++, id++) {
         if (button == 4 || button == 9) {
             g_kitToolBar->SetButtonInfo(button++, ID_SEPARATOR, TBBS_SEPARATOR, 8);
-            ::AppendMenuA(tools->m_hMenu, MF_SEPARATOR, 0, NULL);
+            if (tools != NULL) {
+                ::AppendMenuA(tools->m_hMenu, MF_SEPARATOR, 0, NULL);
+            }
             kit--;  // this kit again, under the same id
             id--;
             continue;
         }
         KitSlot& slot = ((CMainFrame*)g_mainFrame)->m_kits[kit];
-        if (strlen(slot.m_text20) != 0) {
+        size_t len = strlen(slot.m_text20);
+        if (len != 0) {
             g_kitToolBar->SetButtonInfo(button++, id, TBBS_BUTTON, (char)slot.m_valuea4 - '0');  // the image field is one digit character
-            strcpy(text, slot.m_text20);
-            text += strlen(slot.m_text20);
-            *text++ = '\n';
-            ::AppendMenuA(tools->m_hMenu, MF_STRING, id, slot.m_text20);
+            if (text + len + 1 <= textsEnd) {
+                memcpy(text, slot.m_text20, len);
+                text += len;
+                *text++ = '\n';
+            }
+            if (tools != NULL) {
+                ::AppendMenuA(tools->m_hMenu, MF_STRING, id, slot.m_text20);
+            }
         }
     }
+    *text = '\0';
     g_kitToolBar->SetButtonTexts(texts);
 }
 
 // Splits one registry entry "name|text|description|image|requirements" into a kit slot. The '|' characters are
-// replaced by NULs in place; later fields may be left out. The image field is copied as a string into the one-byte
-// m_valuea4, so its NUL lands in m_requirements[0].
-// ORIGINAL BUG: when the image is given but the requirements are not, that NUL wipes the default "127" just set,
-// so the requirements read as "" (0, no restrictions) instead of 127.
-// ORIGINAL BUG: an entry with more than four '|' runs past the end of fields[5] and strcpy's into whatever pointer
-// follows on the stack.
+// replaced by NULs in place; later fields may be left out.
+// FIXED (was ORIGINAL BUG): store only the single image byte in m_valuea4 without clobbering m_requirements[0] with
+// a NUL, bound every field copy to its destination size, and stop after 5 fields so extra '|' separators cannot
+// overrun the fields array.
 // 0x0045bc90
 void __cdecl ParseKitEntry(char* text, KitSlot* slot)
 {
-    char* fields[5] = {slot->m_name, slot->m_text20, slot->m_description, (char*)&slot->m_valuea4,
-                       slot->m_requirements};
-    strcpy(slot->m_requirements, s_defaultRequirements);
+    memset(slot->m_name, 0, sizeof(slot->m_name));
+    memset(slot->m_text20, 0, sizeof(slot->m_text20));
+    memset(slot->m_description, 0, sizeof(slot->m_description));
+    slot->m_valuea4 = 0;
+    memset(slot->m_requirements, 0, sizeof(slot->m_requirements));
+    lstrcpynA(slot->m_requirements, s_defaultRequirements, sizeof(slot->m_requirements));
     if (text == NULL) {
         return;
     }
-    char** field = fields;
-    for (;;) {
+    for (int fieldIndex = 0; fieldIndex < 5; fieldIndex++) {
         char* bar = strchr(text, '|');
         if (bar != NULL) {
             *bar = '\0';
         }
-        strcpy(*field++, text);
+        switch (fieldIndex) {
+        case 0:
+            lstrcpynA(slot->m_name, text, sizeof(slot->m_name));
+            break;
+        case 1:
+            lstrcpynA(slot->m_text20, text, sizeof(slot->m_text20));
+            break;
+        case 2:
+            lstrcpynA(slot->m_description, text, sizeof(slot->m_description));
+            break;
+        case 3:
+            slot->m_valuea4 = (BYTE)text[0];
+            break;
+        case 4:
+            lstrcpynA(slot->m_requirements, text, sizeof(slot->m_requirements));
+            break;
+        }
         if (bar == NULL) {
             return;
         }
@@ -175,9 +215,13 @@ DWORD __cdecl PackKitEvent(UINT kind, UINT event, BYTE value, BYTE extra)
 // 0x0045bd50
 BOOL __cdecl OpenKit(LPCSTR file, int unused, int kit)  // the middle argument is never read
 {
+    if (g_app == NULL || g_mainFrame == NULL) {
+        return FALSE;
+    }
     ((SFCApp*)g_app)->DoWaitCursor(1);
     if (file == NULL) {
-        if (!((CMainFrame*)g_mainFrame)->CanOpenKit(kit)) {
+        if (kit < 0 || kit >= 20 || !((CMainFrame*)g_mainFrame)->CanOpenKit(kit)) {
+            ((SFCApp*)g_app)->DoWaitCursor(-1);
             return FALSE;
         }
         if (((CMainFrame*)g_mainFrame)->m_kits[kit].m_driver.m_lpDispatch == NULL) {
@@ -191,11 +235,9 @@ BOOL __cdecl OpenKit(LPCSTR file, int unused, int kit)  // the middle argument i
                 return FALSE;
             }
             ((CMainFrame*)g_mainFrame)->m_openKits++;
-            // LOGIC NOTE: NotifyKit always returns true, so this branch is never taken (see NotifyKit).
             if (!NotifyKit(kit, 1, 3, (BYTE)kit, 0, 0)) {
                 CloseKit(kit);
                 ((SFCApp*)g_app)->DoWaitCursor(-1);
-                AfxMessageBox(IDP_KIT_NOT_RESPONDING, 0, (UINT)-1);
                 return FALSE;
             }
         }
@@ -203,12 +245,12 @@ BOOL __cdecl OpenKit(LPCSTR file, int unused, int kit)  // the middle argument i
         return TRUE;
     }
     // an external kit: a program in the main directory
-    char directory[128];
-    char path[128];
+    char directory[260];
+    char path[260];
     CFileStatus status;
-    strcpy(directory, ((SFCApp*)g_app)->m_dirs[0]);
-    strcpy(path, directory);
-    strcat(path, file);
+    lstrcpynA(directory, ((SFCApp*)g_app)->m_dirs[0], sizeof(directory));
+    _snprintf(path, sizeof(path), "%s%s", directory, file);
+    path[sizeof(path) - 1] = '\0';
     if (!CFile::GetStatus(path, status)) {
         ((SFCApp*)g_app)->DoWaitCursor(-1);
         return FALSE;
@@ -224,6 +266,9 @@ BOOL __cdecl OpenKit(LPCSTR file, int unused, int kit)  // the middle argument i
 // 0x0045c000
 void __cdecl NotifyClients(UINT kind, UINT event, BYTE value, BYTE extra)
 {
+    if (g_mainFrame == NULL) {
+        return;
+    }
     VARIANT what;
     what.vt = VT_I4;
     what.lVal = PackKitEvent(kind, event, value, extra);
@@ -242,13 +287,13 @@ void __cdecl NotifyClients(UINT kind, UINT event, BYTE value, BYTE extra)
                 ((CMainFrame*)g_mainFrame)->m_kits[kit].m_driver.Event(&what, &data);
                 sent = TRUE;
             } catch (COleException* e) {
+                e->Delete();
             } catch (COleDispatchException* e) {
+                e->Delete();
             }
         }
-        // ORIGINAL BUG: tries ends at 2 when the first try works, 3 when the second works and 4 when all three fail.
-        // So a kit that answers on its second try is told it is "not responding" and closed, while one that never answers
-        // stays open.
-        if (tries == 3) {
+        // FIXED (was ORIGINAL BUG): test `!sent` instead of `tries == 3` so kits are closed only when all 3 tries fail.
+        if (!sent) {
             AfxMessageBox(IDP_KIT_NOT_RESPONDING, 0, (UINT)-1);
             CloseKit(kit);
         }
@@ -259,6 +304,9 @@ void __cdecl NotifyClients(UINT kind, UINT event, BYTE value, BYTE extra)
 // 0x0045c120
 bool __cdecl NotifyKit(int kit, UINT kind, UINT event, BYTE value, BYTE extra, DWORD data)
 {
+    if (g_mainFrame == NULL || kit < 0 || kit >= 20) {
+        return false;
+    }
     int error = 0;
     VARIANT what;
     what.vt = VT_I4;
@@ -274,17 +322,19 @@ bool __cdecl NotifyKit(int kit, UINT kind, UINT event, BYTE value, BYTE extra, D
                 ((CMainFrame*)g_mainFrame)->m_kits[kit].m_driver.Event(&what, &argument);
                 sent = TRUE;
             } catch (COleException* e) {
+                e->Delete();
             } catch (COleDispatchException* e) {
+                e->Delete();
             }
         }
-        // ORIGINAL BUG: the same off-by-one test as in NotifyClients (closes a kit that answered on its second try).
-        if (tries == 3) {
+        // FIXED (was ORIGINAL BUG): test `!sent` instead of `tries == 3` so kits are closed only when all 3 tries fail.
+        // FIXED (was ORIGINAL QUIRK): set `error = 1` on failure so NotifyKit returns false when the kit did not respond.
+        if (!sent) {
             AfxMessageBox(IDP_KIT_NOT_RESPONDING, 0, (UINT)-1);
             CloseKit(kit);
+            error = 1;
         }
     }
-    // ORIGINAL QUIRK: nothing sets error, so this is always true (0x0045c213: `sete` on the zero kept at [ebp-0x14]);
-    // OpenKit's CloseKit / "not responding" branch after NotifyKit is dead code (MSVC kept it, clang drops it)
     return error == 0;
 }
 
@@ -293,10 +343,15 @@ bool __cdecl NotifyKit(int kit, UINT kind, UINT event, BYTE value, BYTE extra, D
 BOOL __cdecl CloseKit(int kit)
 {
     CMainFrame* frame = (CMainFrame*)g_mainFrame;
+    if (frame == NULL || kit < 0 || kit >= 20) {
+        return TRUE;
+    }
     if (frame->m_kits[kit].m_driver.m_lpDispatch != NULL) {
         frame->m_kits[kit].m_driver.ReleaseDispatch();
         frame->m_kits[kit].m_driver.m_lpDispatch = NULL;
-        frame->m_openKits--;
+        if (frame->m_openKits > 0) {
+            frame->m_openKits--;
+        }
     }
     return TRUE;
 }

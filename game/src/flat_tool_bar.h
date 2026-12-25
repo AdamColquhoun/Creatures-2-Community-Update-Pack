@@ -31,7 +31,7 @@ public:
     BOOL LoadBitmap(LPCSTR resource);                 // (class 153) 0x0041f240 TBSTYLE_FLAT added
     BOOL LoadButtonText(UINT id);                     // (class 153) 0x0041f270 (CException reported)
     BOOL SetButtonTexts(LPCSTR texts);                // (class 153) 0x0041f300 the buttons' texts in order, the rest ""
-    // (class 153) 0x0041f480 the text, and the widest / tallest text measured in the bar's font (ORIGINAL BUG: its DC is not released)
+    // (class 153) 0x0041f480 the text, and the widest / tallest text measured in the bar's font
     BOOL SetButtonText(int index, LPCSTR text);
     void DrawGripper(CDC* dc, RECT* rect);            // (class 153) 0x0041f560 two 3D bars unless floating; rect moved past them
     void EraseNonClient();                            // (class 153) 0x0041f670 the borders, background and gripper

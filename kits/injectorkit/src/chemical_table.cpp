@@ -34,7 +34,7 @@ void CChemicalTable::Load(LPCSTR directory)
         // The file is an MFC archive: a WORD, then 256 CStrings.
         CFile file(path, CFile::modeRead);
         CArchive ar(&file, CArchive::load);
-        WORD header;
+        WORD header = 0;
         ar >> header;  // the file starts with a 2-byte header
         for (int i = 0; i < 256; i++)
         {

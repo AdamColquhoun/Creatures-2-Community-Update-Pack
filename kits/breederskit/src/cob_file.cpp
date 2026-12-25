@@ -27,23 +27,43 @@ CobFile::CobFile(LPCSTR path)
     BYTE* data = NULL;
     UINT capacity = 0;
     Medicine* medicine = NULL;
+    auto cleanupLoaded = [&]() {
+        for (int i = 0; i < m_medicines.GetSize(); i++)
+            delete m_medicines[i];
+        m_medicines.RemoveAll();
+        for (int i = 0; i < m_attachments.GetSize(); i++)
+            delete m_attachments[i];
+        m_attachments.RemoveAll();
+    };
     try
     {
         CFile file(path, CFile::modeRead);
+        DWORD fileLength = file.GetLength();
         m_path = path;
 
-        DWORD signature;
-        file.Read(&signature, sizeof(signature));
-        if (signature != kCobSignature)
+        DWORD signature = 0;
+        if (file.Read(&signature, sizeof(signature)) != sizeof(signature) || signature != kCobSignature)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_NOT_A_COB_FILE, path));
         }
 
         CobBlockHeader header;
-        while (file.Read(&header, sizeof(header)) != 0)
+        UINT headerBytes;
+        while ((headerBytes = file.Read(&header, sizeof(header))) != 0)
         {
-            DWORD blockOffset = file.GetPosition() - sizeof(header);
+            if (headerBytes != sizeof(header))
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, path));
+            }
+            DWORD currentPos = file.GetPosition();
+            if (currentPos > fileLength || header.size > fileLength - currentPos)
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, path));
+            }
+            DWORD blockOffset = currentPos - sizeof(header);
             if (data != NULL && capacity < header.size)
             {
                 delete[] data;
@@ -71,8 +91,7 @@ CobFile::CobFile(LPCSTR path)
             }
             else
             {
-                // ORIGINAL BUG: the block was already read: skipping it again jumps over the data that follows it
-                file.Seek(header.size, CFile::current);
+                // FIXED (was ORIGINAL BUG): the block payload was already read above, so do not seek past it a second time
             }
         }
         if (data != NULL)
@@ -82,15 +101,19 @@ CobFile::CobFile(LPCSTR path)
     {
         if (data != NULL)
             delete[] data;
+        delete medicine;
+        cleanupLoaded();
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
     }
-    // ORIGINAL BUG: a medicine whose Add ran out of memory leaks (only the CKitException handler deletes it)
+    // FIXED (was ORIGINAL BUG): also delete any in-flight medicine on OOM (e.g., if m_medicines.Add throws)
     catch (CMemoryException* e)
     {
         if (data != NULL)
             delete[] data;
+        delete medicine;
+        cleanupLoaded();
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY));
@@ -100,25 +123,55 @@ CobFile::CobFile(LPCSTR path)
         if (data != NULL)
             delete[] data;
         delete medicine;
+        cleanupLoaded();
         throw;
     }
 }
 
 // Records an attached file ("file" block); its contents stay in the COB file.
 // 0x00406d50: a "file" block: CobFileHeader, the file's name, then its contents (not read)
-// ORIGINAL QUIRK: the block size is not used (the name and the contents are not checked against it)
+// FIXED (was ORIGINAL QUIRK): validate header, NUL-terminated name and payload size against the block size
 void CobFile::AddAttachment(const BYTE* data, UINT size, DWORD blockOffset)
 {
-    CString name;
+    if (size < sizeof(CobFileHeader))
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
+
     const CobFileHeader* header = (const CobFileHeader*)data;
     WORD type = header->type;
     DWORD fileSize = header->size;
-    name = (LPCSTR)(data + sizeof(CobFileHeader));
-    DWORD dataOffset = blockOffset + sizeof(CobBlockHeader) + sizeof(CobFileHeader) + strlen(name) + 1;
+
+    const char* nameStart = (const char*)(data + sizeof(CobFileHeader));
+    UINT remaining = size - sizeof(CobFileHeader);
+    const char* nameEnd = (const char*)memchr(nameStart, '\0', remaining);
+    if (nameEnd == NULL)
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
+    UINT nameLen = (UINT)(nameEnd - nameStart);
+    if (fileSize > remaining - (nameLen + 1))
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
+
+    CString name(nameStart);
+    DWORD dataOffset = blockOffset + sizeof(CobBlockHeader) + sizeof(CobFileHeader) + nameLen + 1;
 
     CobAttachment* attachment = new CobAttachment;
     attachment->Init(this, dataOffset, name, type, fileSize);
-    m_attachments.Add(attachment);
+    try
+    {
+        m_attachments.Add(attachment);
+    }
+    catch (...)
+    {
+        delete attachment;
+        throw;
+    }
 }
 
 // Deletes the file's medicines and attachments.

@@ -49,7 +49,8 @@ CInstinct::CInstinct(CGeneReader* genes, const BYTE* brain)
 {
     for (int i = 0; i < 3; i++) {
         m_lobes[i] = genes->ReadRange(0, 7);
-        m_cells[i] = genes->ReadRange(0, *(const int*)(brain + m_lobes[i] * 0x140 + 0x1fcc) - 1);
+        int cellCount = *(const int*)(brain + m_lobes[i] * 0x140 + 0x1fcc);
+        m_cells[i] = genes->ReadRange(0, cellCount > 0 ? cellCount - 1 : 0);
     }
     m_level = genes->ReadRange(0, 15);
     m_value1 = genes->ReadRange(0, 255);
@@ -177,7 +178,9 @@ UINT CInstinct::Process(CBrain* brain, CBiochemistry* biochemistry, int count)
     int wired[3];
     for (int i = 0; i < 3; i++) {
         UINT lobe = m_lobes[i];
-        if (lobe != 0 && brain->m_lobes[lobe].m_perception == 0) {
+        if (lobe >= (UINT)brain->m_lobeCount) {
+            lobe = 0;
+        } else if (lobe != 0 && brain->m_lobes[lobe].m_perception == 0) {
             // not a perception lobe: the perception lobe of its size that is fed from it stands in
             int source;
             for (source = 1; source < brain->m_lobeCount; source++) {
@@ -199,10 +202,10 @@ UINT CInstinct::Process(CBrain* brain, CBiochemistry* biochemistry, int count)
     int* cell = wired;
     for (int i = 0; i < 3; i++) {
         int lobe = (int)m_lobes[i];
-        // ORIGINAL QUIRK: this can no longer fail: every lobe number is now either below m_lobeCount or 0, and CBrain::Init
-        // always leaves at least 8 lobes. Had it failed, the 0 would keep the instinct at the head of the queue for ever.
+        // FIXED (was ORIGINAL QUIRK): drop the instinct (return 1) rather than stalling the queue (return 0) if a
+        // lobe index is ever out of range.
         if (lobe < 0 || lobe >= brain->m_lobeCount) {
-            return 0;
+            return 1;
         }
         if (lobe != 0) {
             int first = 0;
@@ -215,13 +218,18 @@ UINT CInstinct::Process(CBrain* brain, CBiochemistry* biochemistry, int count)
             *cell++ = m_cells[i] + first;
         }
     }
+    int dendriteType = m_value1 == 0x35 ? 1 : 0;
+    // FIXED (was ORIGINAL BUG): if decision cell m_level has no dendrites of the chosen type (so WireDecision can
+    // never succeed), give up on the instinct (return 1) before wiring a concept cell so the instinct queue does not
+    // jam forever and repeatedly rewire concept cells.
+    if (brain->m_lobeCount <= 6 || m_level >= (UINT)brain->m_lobes[6].m_cellCount ||
+        brain->m_lobes[6].m_cells[m_level].m_dendriteCounts[dendriteType] == 0) {
+        return 1;
+    }
     int concept = brain->WireConcept(wired, used, (BYTE)m_value2);
     if (concept < 0) {
         return 1;  // no concept cell with the right number of dendrites: the instinct is given up
     }
-    // ORIGINAL BUG: WireDecision fails (false, so 0 here) when decision cell m_level has no dendrites of the chosen type,
-    // for example when the gene gives that type a minimum count of 0. Creature::Step412770 then keeps the instinct at
-    // the head of its queue and calls Process again on later ticks, so it never succeeds, the instincts behind it are
-    // never processed, and each retry rewires a concept cell (possibly a different one) for nothing.
-    return brain->WireDecision(concept, m_level, m_value1 == 0x35, (BYTE)m_value2);
+    brain->WireDecision(concept, m_level, dendriteType, (BYTE)m_value2);
+    return 1;
 }

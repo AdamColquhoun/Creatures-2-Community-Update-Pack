@@ -45,8 +45,13 @@ void CMeterWnd::OnPaint()
     }
     CRect rect;
     GetClientRect(&rect);
-    // ORIGINAL BUG: no check that m_max differs from m_min (division by zero). Harmless here: nothing creates the window.
-    int filled = (m_value - m_min) * rect.Width() / (m_max - m_min);
+    // FIXED (was ORIGINAL BUG): guard against division by zero when m_max == m_min and clamp filled width
+    int range = m_max - m_min;
+    int filled = range != 0 ? (m_value - m_min) * rect.Width() / range : 0;
+    if (filled < 0)
+        filled = 0;
+    else if (filled > rect.Width())
+        filled = rect.Width();
     dc.FillSolidRect(rect.left, rect.top, filled, rect.Height(), fill);
     dc.FillSolidRect(rect.left + filled, rect.top, rect.Width() - filled, rect.Height(), empty);
 }

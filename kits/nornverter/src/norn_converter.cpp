@@ -3,10 +3,8 @@
 // The Creatures 1 export is walked with byte counts of its MFC archive (CArchive class headers, Object, Skeleton, Body,
 // Creature, CBrain and CBiochemistry fields as Creatures 1 saves them); only the byte strings with a one-byte length are
 // understood.
-// ORIGINAL BUG: the catch clauses catch the MFC exceptions BY VALUE, but MFC throws pointers, so they never catch
-// anything; an MFC file or archive error passes straight out of the converter (MFC's message handler then reports it).
-// ORIGINAL BUG: the Creatures 1 file is read with almost no bounds checks; a truncated or corrupt export makes the
-// converter read (and in places write) past its buffers.
+// FIXED (was ORIGINAL BUG): catch MFC exceptions by pointer (CFileException* / CArchiveException*) and call Delete().
+// FIXED (was ORIGINAL BUG): bounds-check all reads and writes against the file buffer and template genome buffer.
 // Compiler-generated, not reconstructed as source: the scalar deleting destructor 0x004100e0, the inline CFileException /
 // CArchiveException destructors 0x00410be0 / 0x00411530 (and their deleting destructors 0x00410bc0 / 0x00411510) and the
 // shared return path 0x00410529 of Convert.
@@ -123,10 +121,21 @@ enum {
     NUM_STAGE_SENSES = 16
 };
 
+// Returns the exclusive end of whichever converter buffer (`m_buffer` or `m_genome->m_data`) contains `ptr`, or NULL.
+static BYTE* BufferEndFor(const CNornConverter* self, const BYTE* ptr)
+{
+    if (self->m_buffer != NULL && ptr >= self->m_buffer && ptr <= self->m_buffer + self->m_fileSize)
+        return self->m_buffer + self->m_fileSize;
+    if (self->m_genome != NULL && self->m_genome->m_data != NULL && self->m_genome->m_length > 0 &&
+        ptr >= self->m_genome->m_data && ptr <= self->m_genome->m_data + self->m_genome->m_length)
+        return self->m_genome->m_data + self->m_genome->m_length;
+    return NULL;
+}
+
 // Nothing loaded yet; data is the dialog's record, filled by each conversion.
 // 0x00410070
 CNornConverter::CNornConverter(C1CreatureData* data)
-    : m_value04(0), m_genes(NULL), m_genome(NULL), m_creature(NULL), m_data(data), m_buffer(NULL)
+    : m_value04(0), m_fileSize(0), m_genes(NULL), m_genome(NULL), m_creature(NULL), m_data(data), m_buffer(NULL)
 {
 }
 
@@ -149,13 +158,16 @@ CNornConverter::~CNornConverter()
 // Converts one Creatures 1 export: reads it into memory, walks it (frames, macros, skeleton, vocabulary, creature
 // state, register), patches the template genome and writes the Creatures 2 export. False, with a message in
 // m_data->m_messages, when any step fails.
-// ORIGINAL BUG: the early returns after a successful Open (empty file, macros present, failed creature state) leave
-// m_file open; the next conversion's Open then overwrites the handle, so the file stays open until NornVerter exits.
+// FIXED (was ORIGINAL BUG): always close m_file right after reading (and on error/exception paths) so early returns
+// never leak the open file handle.
 // 0x004101a0
 bool CNornConverter::Convert(CString path)
 {
+    if (m_data == NULL)
+        return false;
     m_path = path;
     CFileException fileError;
+    bool fileOpen = false;
     try {
         if (!m_file.Open(path, CFile::modeRead, &fileError)) {
             CString message;
@@ -163,35 +175,51 @@ bool CNornConverter::Convert(CString path)
             m_data->m_messages += message;
             return false;
         }
+        fileOpen = true;
         m_fileSize = m_file.GetLength();
         if (m_fileSize == 0) {
+            m_file.Close();
+            fileOpen = false;
             CString message;
             AfxFormatString1(message, IDS_EMPTY_FILE, path);
             m_data->m_messages += message;
             return false;
         }
-        if (m_buffer != NULL)
+        if (m_buffer != NULL) {
             delete[] m_buffer;
+            m_buffer = NULL;
+        }
         m_buffer = new BYTE[m_fileSize];
-        if (m_buffer == NULL)  // (new never returns NULL here: dead check)
-            return false;
-        m_file.Read(m_buffer, m_fileSize);
-
-        BYTE* cursor = m_buffer;
-        int frameCount;
-        ReadFrameCount(cursor, frameCount);
-        const int frameBytes = frameCount * C1_FRAME_SIZE;
-        if (cursor + frameBytes >= cursor + m_fileSize) {  // (the frames against the whole file's size)
+        if (m_buffer == NULL) {  // (new never returns NULL here: dead check)
             m_file.Close();
+            fileOpen = false;
+            return false;
+        }
+        UINT nRead = m_file.Read(m_buffer, m_fileSize);
+        m_file.Close();
+        fileOpen = false;
+        if (nRead != m_fileSize) {
             CString message;
             AfxFormatString1(message, IDS_NOT_CONVERTIBLE, path);
             m_data->m_messages += message;
             return false;
         }
-        cursor += frameBytes;
+
+        BYTE* cursor = m_buffer;
+        BYTE* end = m_buffer + m_fileSize;
+        int frameCount = -1;
+        ReadFrameCount(cursor, frameCount);
+        if (frameCount < 0 || (DWORD)frameCount > (DWORD)(end - cursor) / C1_FRAME_SIZE) {
+            CString message;
+            AfxFormatString1(message, IDS_NOT_CONVERTIBLE, path);
+            m_data->m_messages += message;
+            return false;
+        }
+        cursor += (DWORD)frameCount * C1_FRAME_SIZE;
         if (!CheckNoMacros(cursor))
             return false;
-        if (!ReadSkeleton(cursor)) {  // ORIGINAL QUIRK: never taken, ReadSkeleton always returns true
+        // FIXED (was ORIGINAL QUIRK): ReadSkeleton now validates bounds and returns false on truncated/corrupt input.
+        if (!ReadSkeleton(cursor)) {
             CString message;
             AfxFormatString1(message, IDS_NOT_CONVERTIBLE, path);
             m_data->m_messages = message;
@@ -199,11 +227,13 @@ bool CNornConverter::Convert(CString path)
         }
         ReadVocabulary(cursor);
         if (!ReadCreatureState(cursor)) {
-            // ORIGINAL QUIRK: '=' replaces the message, so LoadTemplate's "internal resources could not be loaded"
-            // is always shown as "cannot be converted" instead.
-            CString message;
-            AfxFormatString1(message, IDS_NOT_CONVERTIBLE, path);
-            m_data->m_messages = message;
+            // FIXED (was ORIGINAL QUIRK): keep LoadTemplate's message if it already set m_data->m_messages instead of
+            // overwriting it with IDS_NOT_CONVERTIBLE.
+            if (m_data->m_messages.IsEmpty()) {
+                CString message;
+                AfxFormatString1(message, IDS_NOT_CONVERTIBLE, path);
+                m_data->m_messages = message;
+            }
             return false;
         }
         WriteAppearanceGenes(m_genes);
@@ -211,11 +241,13 @@ bool CNornConverter::Convert(CString path)
         WriteGaitGenes(m_genes);
         WritePoseGenes(m_genes);
         WritePigmentGenes(m_genes);
-    } catch (CFileException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-        exception.ReportError();
+    } catch (CFileException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+        if (fileOpen)
+            m_file.Close();
+        exception->ReportError();
+        exception->Delete();
         return false;
     }
-    m_file.Close();
     return WriteC2Export();
 }
 
@@ -225,6 +257,8 @@ bool CNornConverter::Convert(CString path)
 // 0x00410560
 bool CNornConverter::WriteC2Export()
 {
+    if (m_creature == NULL || m_genome == NULL || m_data == NULL)
+        return false;
     // the vocabulary: from INSERTED_WORD on the words go one entry further, and the dropped words leave their entries
     // as the template has them
     int entry = 0;
@@ -246,9 +280,11 @@ bool CNornConverter::WriteC2Export()
         } else if (IsDroppedWord(word)) {
             continue;
         }
-        m_creature->SetWord(entry, old.m_word);
-        m_creature->SetSpokenWord(entry, old.m_spoken);
-        m_creature->m_entries[entry].m_strength = old.m_strength;
+        if (entry >= 0 && entry < Creature::NUM_WORDS) {
+            m_creature->SetWord(entry, old.m_word);
+            m_creature->SetSpokenWord(entry, old.m_spoken);
+            m_creature->m_entries[entry].m_strength = old.m_strength;
+        }
     }
 
     m_creature->m_lifeStage = m_data->m_lifeStage;
@@ -256,13 +292,15 @@ bool CNornConverter::WriteC2Export()
     m_creature->m_value1a94 = m_data->m_ageTicks;
     m_creature->m_value4428 = m_data->m_tick;
     m_creature->m_value218 = m_data->m_moniker;
-    strcpy(m_creature->m_pose, m_data->m_pose);  // (no length check: a corrupt file's long pose would overrun m_pose)
+    strncpy(m_creature->m_pose, m_data->m_pose, sizeof(m_creature->m_pose) - 1);
+    m_creature->m_pose[sizeof(m_creature->m_pose) - 1] = '\0';
     m_creature->m_value350 = m_data->m_expression;
     m_creature->m_value351 = m_data->m_eyesOpen;
     m_creature->m_value352 = m_data->m_value115;
     m_creature->m_value21c = m_data->m_mother;
     m_creature->m_value220 = m_data->m_father;
-    m_creature->m_gallery->m_tag = m_data->m_moniker;
+    if (m_creature->m_gallery != NULL)
+        m_creature->m_gallery->m_tag = m_data->m_moniker;
     m_genome->m_fileId = m_creature->m_value218;
     m_genome->m_gender = m_data->m_sex;
     m_genome->m_stage = m_data->m_lifeStage;
@@ -301,8 +339,13 @@ bool CNornConverter::WriteC2Export()
         m_data->m_converted += file.GetFileTitle() + kListSeparator;
         ar.Close();
         file.Close();
-    } catch (CFileException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-        exception.ReportError();
+    } catch (CFileException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+        exception->ReportError();
+        exception->Delete();
+        return false;
+    } catch (CArchiveException* exception) {
+        exception->ReportError();
+        exception->Delete();
         return false;
     }
     return true;
@@ -312,6 +355,8 @@ bool CNornConverter::WriteC2Export()
 // 0x00410c30
 void CNornConverter::StripExtension(CString& path)
 {
+    if (path.GetLength() < 4)
+        return;
     path.MakeReverse();
     for (int i = 0; i < 4; ++i)
         path.SetAt(i, ' ');
@@ -323,6 +368,11 @@ void CNornConverter::StripExtension(CString& path)
 // 0x00410c70
 void CNornConverter::ReadFrameCount(BYTE*& cursor, int& frameCount)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < C1_FRAME_COUNT_OFFSET + C1_GALLERY_FIELDS) {
+        frameCount = -1;
+        return;
+    }
     cursor += C1_FRAME_COUNT_OFFSET;
     frameCount = *(const int*)cursor;
     cursor += C1_GALLERY_FIELDS;
@@ -333,6 +383,13 @@ void CNornConverter::ReadFrameCount(BYTE*& cursor, int& frameCount)
 // 0x00410c90
 bool CNornConverter::CheckNoMacros(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < C1_MACRO_COUNT_OFFSET + sizeof(int)) {
+        CString message;
+        message.LoadString(IDS_UNKNOWN_FORMAT);
+        m_data->m_messages += message;
+        return false;
+    }
     cursor += C1_MACRO_COUNT_OFFSET;
     const int macroCount = *(const int*)cursor;
     cursor += sizeof(int);
@@ -345,28 +402,42 @@ bool CNornConverter::CheckNoMacros(BYTE*& cursor)
 }
 
 // Reads the moniker, parents, current pose, expression and eyes, and skips the body, limbs, poses and gaits.
-// LOGIC NOTE: always returns true, so Convert's failure branch for it can never run.
 // 0x00410d30
 bool CNornConverter::ReadSkeleton(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < 3 * sizeof(DWORD) + C1_BODY_HEADER)
+        return false;
     m_data->m_moniker = *(const DWORD*)cursor;
     m_data->m_mother = *(const DWORD*)(cursor + sizeof(DWORD));
     m_data->m_father = *(const DWORD*)(cursor + 2 * sizeof(DWORD));
     cursor += 3 * sizeof(DWORD) + C1_BODY_HEADER;
     SkipBody(cursor);
+    if (cursor >= end || (DWORD)(end - cursor) < C1_LIMBS_AND_FEET + 1)
+        return false;
     cursor += C1_LIMBS_AND_FEET;
     BYTE length = *cursor;
     if (length != 0) {  // (an empty pose leaves the cursor on its length byte)
+        if ((DWORD)(end - cursor) < (DWORD)(1 + length))
+            return false;
         ++cursor;
         for (; length != 0; --length)
             m_data->m_pose += (char)*cursor++;
     }
+    if ((DWORD)(end - cursor) < C1_SKELETON_BYTES + C1_POSE_STRINGS)
+        return false;
     m_data->m_expression = cursor[0];
     m_data->m_eyesOpen = cursor[1];
     m_data->m_value115 = cursor[2];
     cursor += C1_SKELETON_BYTES + C1_POSE_STRINGS;
-    for (int i = 0; i < C1_NUM_GAITS; ++i)
-        cursor += *cursor + 1;
+    for (int i = 0; i < C1_NUM_GAITS; ++i) {
+        if (cursor >= end)
+            return false;
+        BYTE gaitLen = *cursor;
+        if ((DWORD)(end - cursor) < (DWORD)(1 + gaitLen))
+            return false;
+        cursor += gaitLen + 1;
+    }
     return true;
 }
 
@@ -374,9 +445,23 @@ bool CNornConverter::ReadSkeleton(BYTE*& cursor)
 // 0x00410e20
 void CNornConverter::SkipBody(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < C1_ENTITY_FIELDS + 1) {
+        cursor = end;
+        return;
+    }
     cursor += C1_ENTITY_FIELDS;
-    if (*cursor != 0)
+    if (*cursor != 0) {
+        if ((DWORD)(end - cursor) < C1_ANIMATION) {
+            cursor = end;
+            return;
+        }
         cursor += C1_ANIMATION;
+    }
+    if ((DWORD)(end - cursor) < C1_BODY_PART_FIELDS) {
+        cursor = end;
+        return;
+    }
     cursor += C1_BODY_PART_FIELDS;
 }
 
@@ -384,12 +469,35 @@ void CNornConverter::SkipBody(BYTE*& cursor)
 // 0x00410e40
 void CNornConverter::ReadVocabulary(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
     for (int i = 0; i < C1CreatureData::NUM_WORDS; ++i) {
+        if (cursor < m_buffer || cursor >= end) {
+            cursor = end;
+            return;
+        }
         C1Word& word = m_data->m_words[i];
-        for (BYTE length = *cursor++; length != 0; --length)
+        BYTE length = *cursor++;
+        if ((DWORD)(end - cursor) < length) {
+            cursor = end;
+            return;
+        }
+        for (; length != 0; --length)
             word.m_word += (char)*cursor++;
-        for (BYTE length = *cursor++; length != 0; --length)
+        if (cursor >= end) {
+            cursor = end;
+            return;
+        }
+        length = *cursor++;
+        if ((DWORD)(end - cursor) < length) {
+            cursor = end;
+            return;
+        }
+        for (; length != 0; --length)
             word.m_spoken += (char)*cursor++;
+        if ((DWORD)(end - cursor) < sizeof(int)) {
+            cursor = end;
+            return;
+        }
         word.m_strength = *(const int*)cursor;
         cursor += sizeof(int);
     }
@@ -400,11 +508,18 @@ void CNornConverter::ReadVocabulary(BYTE*& cursor)
 // 0x00410ee0
 bool CNornConverter::ReadCreatureState(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < C1_SLOTS_AND_STIMULI)
+        return false;
     cursor += C1_SLOTS_AND_STIMULI;
     if (!SkipBrain(cursor))
         return false;
+    if ((DWORD)(end - cursor) < C1_BIOCHEMISTRY_HEADER)
+        return false;
     cursor += C1_BIOCHEMISTRY_HEADER;
     ReadBiochemistry(cursor);
+    if ((DWORD)(end - cursor) < 19)
+        return false;
     m_data->m_sex = cursor[0];
     m_data->m_lifeStage = cursor[1];
     m_data->m_tick = *(const DWORD*)(cursor + 2);
@@ -474,17 +589,18 @@ bool CNornConverter::LoadTemplate()
     try {
         ar >> m_creature;
         ar >> m_genome;
-    } catch (CArchiveException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-        exception.ReportError();
+    } catch (CArchiveException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+        exception->ReportError();
+        exception->Delete();
         CString message;
         message.LoadString(IDS_NO_RESOURCES);
         m_data->m_messages = message;
         return false;
     }
-    // ORIGINAL BUG: m_genome is used before the NULL test below; a template without a genome would crash here.
-    m_genes = m_genome->m_cursor;
-    if (m_creature == NULL || m_genome == NULL)
+    // FIXED (was ORIGINAL BUG): check m_creature, m_genome, and m_genome->m_cursor for NULL before using them.
+    if (m_creature == NULL || m_genome == NULL || m_creature->m_biochemistry == NULL || m_genome->m_cursor == NULL)
         return false;
+    m_genes = m_genome->m_cursor;
 
     CMemFile organFile;
     if (organResource == NULL) {
@@ -505,11 +621,19 @@ bool CNornConverter::LoadTemplate()
         return false;
     organFile.Attach(data, SizeofResource(NULL, organResource));
     CArchive organAr(&organFile, CArchive::load);
-    for (int i = 0; i < MAX_ORGANS; ++i) {
-        COrgan*& organ = m_creature->m_biochemistry->m_organs[i];
-        if (organ != NULL)
-            delete organ;
-        organAr >> organ;
+    try {
+        for (int i = 0; i < MAX_ORGANS; ++i) {
+            COrgan*& organ = m_creature->m_biochemistry->m_organs[i];
+            if (organ != NULL) {
+                delete organ;
+                organ = NULL;
+            }
+            organAr >> organ;
+        }
+    } catch (CArchiveException* exception) {
+        exception->ReportError();
+        exception->Delete();
+        return false;
     }
     organAr.Close();
     organFile.Detach();
@@ -556,21 +680,25 @@ bool CNornConverter::LoadStageData()
         CString text;
         for (int i = 0; i < Skeleton::NUM_POSES; ++i) {
             ar >> text;
-            strcpy(m_creature->m_poses[i], text);
+            strncpy(m_creature->m_poses[i], text, sizeof(m_creature->m_poses[i]) - 1);
+            m_creature->m_poses[i][sizeof(m_creature->m_poses[i]) - 1] = '\0';
         }
         for (int i = 0; i < Skeleton::NUM_GAITS; ++i) {
             ar >> text;
-            strcpy(m_creature->m_gaits[i], text);
+            strncpy(m_creature->m_gaits[i], text, sizeof(m_creature->m_gaits[i]) - 1);
+            m_creature->m_gaits[i][sizeof(m_creature->m_gaits[i]) - 1] = '\0';
         }
         for (int i = 0; i < NUM_STAGE_SENSES; ++i)
             ar >> m_creature->m_senses[SENSE_TABLE + i];
         if (!ReadGaitTable(ar, m_genes) || !ReadPoseTable(ar, m_genes))
             return false;
-    } catch (CArchiveException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-        exception.ReportError();
+    } catch (CArchiveException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+        exception->ReportError();
+        exception->Delete();
         return false;
     }
     ar.Close();
+    file.Detach();
     file.Close();
     if (stage == 0)
         return true;
@@ -590,49 +718,83 @@ bool CNornConverter::LoadStageData()
     file.Attach(data, size);
     CArchive instinctAr(&file, CArchive::load);
     instinctAr.m_bForceFlat = FALSE;
-    instinctAr >> m_creature->m_objectCount;
-    instinctAr >> m_creature->m_value44d4;
-    for (int i = 0; i < m_creature->m_objectCount; ++i) {
-        if (m_creature->m_objects[i] != NULL)
+    try {
+        int oldCount = m_creature->m_objectCount;
+        int instinctCount = 0;
+        instinctAr >> instinctCount;
+        instinctAr >> m_creature->m_value44d4;
+        if (instinctCount < 0)
+            instinctCount = 0;
+        for (int i = 0; i < oldCount && i < Creature::MAX_OBJECTS; ++i) {
             delete m_creature->m_objects[i];
-        instinctAr >> m_creature->m_objects[i];
+            m_creature->m_objects[i] = NULL;
+        }
+        m_creature->m_objectCount = instinctCount > Creature::MAX_OBJECTS ? Creature::MAX_OBJECTS : instinctCount;
+        for (int i = 0; i < instinctCount; ++i) {
+            CInstinct* instinct = NULL;
+            instinctAr >> instinct;
+            if (i < Creature::MAX_OBJECTS)
+                m_creature->m_objects[i] = instinct;
+            else
+                delete instinct;
+        }
+    } catch (CArchiveException* exception) {
+        exception->ReportError();
+        exception->Delete();
+        return false;
     }
     instinctAr.Close();
+    file.Detach();
     file.Close();
     return true;
 }
 
 // Finds the Creatures 1 register entries just before the genome: the creature's own (by its moniker) gives the name,
 // the mother's gives the six register texts. Then reads the appearance, genus and pigment genes from there on.
-// ORIGINAL BUG: when the mother's entry is not found (for example a creature with no mother), p is left on the
-// genome's end marker. No appearance or pigment genes are then read, and ReadGenusGene takes the genus and parents
-// from the bytes after the end marker, possibly past the end of the buffer.
+// FIXED (was ORIGINAL BUG): if the mother's moniker is not found, rewind p to the first gene (cursor - 4) so the
+// appearance, genus and pigment genes are still read; also bounds-check register search and string reads.
 // 0x00411af0
 bool CNornConverter::ReadRegister(BYTE*& cursor)
 {
     if (!NextGene(cursor))
         return false;
-    BYTE* p = cursor - C1_REGISTER_SEARCH;
+    BYTE* end = m_buffer + m_fileSize;
+    BYTE* genomeStart = cursor - sizeof(DWORD);
+    BYTE* searchStart = (cursor >= m_buffer + C1_REGISTER_SEARCH) ? (cursor - C1_REGISTER_SEARCH) : m_buffer;
+
+    BYTE* p = searchStart;
     if (FindMoniker(p, m_data->m_moniker)) {
-        BYTE length = p[MONIKER_DIGITS - 1];
-        p += MONIKER_DIGITS;
-        for (; length != 0; --length)
-            m_data->m_name += (char)*p++;
+        if ((DWORD)(end - p) >= MONIKER_DIGITS) {
+            BYTE length = p[MONIKER_DIGITS - 1];
+            p += MONIKER_DIGITS;
+            if ((DWORD)(end - p) >= length) {
+                for (; length != 0; --length)
+                    m_data->m_name += (char)*p++;
+            }
+        }
     }
     if (strcmp(m_data->m_name, kC1NoName) == 0)
         m_data->m_name = kNoName;
 
-    p = cursor - C1_REGISTER_SEARCH;
+    p = searchStart;
     if (!FindMoniker(p, m_data->m_mother)) {
         CString message;
         message.LoadString(IDS_NO_REGISTER);
         m_data->m_messages += message;
-    } else {
+        p = genomeStart;
+    } else if ((DWORD)(end - p) >= MONIKER_DIGITS - 1) {
         p += MONIKER_DIGITS - 1;
         for (int i = 0; i < C1CreatureData::NUM_REGISTER_TEXTS; ++i) {
-            for (BYTE length = *p++; length != 0; --length)
+            if (p >= end)
+                break;
+            BYTE length = *p++;
+            if ((DWORD)(end - p) < length)
+                break;
+            for (; length != 0; --length)
                 m_data->m_registerTexts[i] += (char)*p++;
         }
+    } else {
+        p = genomeStart;
     }
     ReadAppearanceGenes(p);
     ReadGenusGene(p);
@@ -641,18 +803,25 @@ bool CNornConverter::ReadRegister(BYTE*& cursor)
 }
 
 // Skips the brain: every lobe's fields, then every neuron and its two dendrite groups.
-// ORIGINAL BUG: the final test compares the cursor with itself plus the file size, so it is always true; the buffer
-// end was meant, and a brain section that runs past the end of the file is not detected.
+// FIXED (was ORIGINAL BUG): compare cursor against m_buffer + m_fileSize (not cursor + m_fileSize) at every step
+// and at the final return so a truncated or corrupt brain section is detected.
 // 0x00411ce0
 bool CNornConverter::SkipBrain(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < sizeof(int))
+        return false;
     const int lobeCount = *(const int*)cursor;
     cursor += sizeof(int);
+    if (lobeCount < 0 || (DWORD)lobeCount > (DWORD)(end - cursor) / (C1_LOBE_COUNTS + 2 * sizeof(UINT)))
+        return false;
     CUIntArray neuronCounts;
     neuronCounts.SetSize(0, 8);
     CUIntArray secondCounts;  // (kept, never used)
     secondCounts.SetSize(0, 8);
     for (int lobe = 0; lobe != lobeCount; ++lobe) {
+        if ((DWORD)(end - cursor) < C1_LOBE_COUNTS + 2 * sizeof(UINT))
+            return false;
         cursor += C1_LOBE_COUNTS;
         neuronCounts.Add(*(const UINT*)cursor);
         cursor += sizeof(UINT);
@@ -661,35 +830,62 @@ bool CNornConverter::SkipBrain(BYTE*& cursor)
     }
     for (int lobe = 0; lobe != lobeCount; ++lobe) {
         for (UINT neuron = neuronCounts[lobe]; neuron != 0; --neuron) {
+            if ((DWORD)(end - cursor) < C1_NEURON_FIELDS)
+                return false;
             cursor += C1_NEURON_FIELDS;
-            for (int group = 0; group < C1_NUM_DENDRITE_GROUPS; ++group)
-                cursor += *cursor * C1_DENDRITE_SIZE + C1_DENDRITE_GROUP;
+            for (int group = 0; group < C1_NUM_DENDRITE_GROUPS; ++group) {
+                if (cursor >= end)
+                    return false;
+                DWORD groupBytes = (DWORD)(*cursor) * C1_DENDRITE_SIZE + C1_DENDRITE_GROUP;
+                if ((DWORD)(end - cursor) < groupBytes)
+                    return false;
+                cursor += groupBytes;
+            }
         }
     }
-    return cursor < cursor + m_fileSize;
+    return cursor < end;
 }
 
 // Keeps the chemical concentrations; skips the half-lives, emitters, receptors and reactions.
 // 0x00411e50
 void CNornConverter::ReadBiochemistry(BYTE*& cursor)
 {
+    BYTE* end = m_buffer + m_fileSize;
+    if (cursor < m_buffer || cursor > end || (DWORD)(end - cursor) < C1_OWNER_REFERENCE + 3 * sizeof(int)) {
+        cursor = end;
+        return;
+    }
     const int emitterCount = *(const int*)(cursor + C1_OWNER_REFERENCE);
     const int receptorCount = *(const int*)(cursor + C1_OWNER_REFERENCE + sizeof(int));
     const int reactionCount = *(const int*)(cursor + C1_OWNER_REFERENCE + 2 * sizeof(int));
     cursor += C1_OWNER_REFERENCE + 3 * sizeof(int);
+    if (emitterCount < 0 || receptorCount < 0 || reactionCount < 0 ||
+        (DWORD)(end - cursor) < C1CreatureData::NUM_CHEMICAL_LEVELS * C1_CHEMICAL_SIZE) {
+        cursor = end;
+        return;
+    }
     for (int i = 0; i < C1CreatureData::NUM_CHEMICAL_LEVELS; ++i) {
         m_data->m_chemicals[i] = *cursor;
         cursor += C1_CHEMICAL_SIZE;
     }
-    cursor += reactionCount * C1_REACTION_SIZE + (emitterCount + receptorCount) * C1_EMITTER_SIZE;
+    ULONGLONG skipBytes = (ULONGLONG)reactionCount * C1_REACTION_SIZE +
+                          ((ULONGLONG)emitterCount + (ULONGLONG)receptorCount) * C1_EMITTER_SIZE;
+    if (skipBytes > (ULONGLONG)(end - cursor)) {
+        cursor = end;
+        return;
+    }
+    cursor += (DWORD)skipBytes;
 }
 
 // Reads the Creatures 1 genus gene: genus, mother and father.
-// LOGIC NOTE: the values are read even when no genus gene was found (from wherever the search stopped).
 // 0x00411ec0
 void CNornConverter::ReadGenusGene(BYTE* genes)
 {
-    FindC1Gene(genes, CREATURE_GENE, GENUS_GENE);  // (read whether there is one or not)
+    if (!FindC1Gene(genes, CREATURE_GENE, GENUS_GENE))
+        return;
+    BYTE* end = BufferEndFor(this, genes);
+    if (end != NULL && (DWORD)(end - genes) < 1 + 2 * sizeof(DWORD))
+        return;
     m_data->m_genus = genes[0];
     m_data->m_mother = *(const DWORD*)(genes + 1);
     m_data->m_father = *(const DWORD*)(genes + 1 + sizeof(DWORD));
@@ -699,10 +895,14 @@ void CNornConverter::ReadGenusGene(BYTE* genes)
 // 0x00411f10
 void CNornConverter::ReadAppearanceGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC1Gene(genes, CREATURE_GENE, APPEARANCE_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 2)
+            break;
         const BYTE region = genes[0];
-        // ORIGINAL BUG: region is not range checked; a bad gene writes past m_appearance into the record
-        m_data->m_appearance[region] = genes[1];
+        // FIXED (was ORIGINAL BUG): range-check region against NUM_BODY_REGIONS before writing m_appearance.
+        if (region < C1CreatureData::NUM_BODY_REGIONS)
+            m_data->m_appearance[region] = genes[1];
         genes += 2;
     }
 }
@@ -711,7 +911,10 @@ void CNornConverter::ReadAppearanceGenes(BYTE* genes)
 // 0x00411f70
 void CNornConverter::ReadPigmentGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC1Gene(genes, CREATURE_GENE, PIGMENT_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 2)
+            break;
         ++g_c1PigmentGenes;
         const BYTE pigment = genes[0];
         const BYTE amount = genes[1];
@@ -725,8 +928,12 @@ void CNornConverter::ReadPigmentGenes(BYTE* genes)
 // 0x00412000
 void CNornConverter::WriteGenusGene(BYTE* genes)
 {
-    BYTE* bytes = new BYTE[sizeof(DWORD)];
+    BYTE buf[sizeof(DWORD)];
+    BYTE* bytes = buf;
+    BYTE* end = BufferEndFor(this, genes);
     if (FindC2Gene(genes, CREATURE_GENE, GENUS_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 1 + 2 * sizeof(DWORD))
+            return;
         *genes++ = m_data->m_genus;
         StoreDword(m_data->m_mother, bytes);
         for (int i = 0; i < (int)sizeof(DWORD); ++i)
@@ -735,15 +942,18 @@ void CNornConverter::WriteGenusGene(BYTE* genes)
         for (int i = 0; i < (int)sizeof(DWORD); ++i)
             *genes++ = bytes[i];
     }
-    delete[] bytes;
 }
 
 // Overwrites each Creatures 2 appearance gene with the Creatures 1 variant for its body region.
 // 0x004120c0
 void CNornConverter::WriteAppearanceGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC2Gene(genes, CREATURE_GENE, APPEARANCE_GENE)) {
-        genes[1] = m_data->m_appearance[genes[0]];
+        if (end != NULL && (DWORD)(end - genes) < 2)
+            break;
+        if (genes[0] < C1CreatureData::NUM_BODY_REGIONS)
+            genes[1] = m_data->m_appearance[genes[0]];
         genes += 2;
     }
 }
@@ -752,7 +962,10 @@ void CNornConverter::WriteAppearanceGenes(BYTE* genes)
 // 0x00412120
 void CNornConverter::WritePoseGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC2Gene(genes, CREATURE_GENE, POSE_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 1 + C1CreatureData::POSE_LENGTH)
+            break;
         const int pose = *genes++;
         if (pose < C1CreatureData::NUM_POSES) {
             for (int i = 0; i < C1CreatureData::POSE_LENGTH; ++i)
@@ -761,9 +974,9 @@ void CNornConverter::WritePoseGenes(BYTE* genes)
     }
 }
 
-// Reads the stage table's pose gene entries (pose number, 15 characters) into the record. Always true.
-// ORIGINAL QUIRK: unlike ReadGaitTable, an out-of-range pose number does not skip its 15 characters, so the rest of
-// the table would be misread; the built-in tables appear never to contain one.
+// Reads the stage table's pose gene entries (pose number, 15 characters) into the record.
+// FIXED (was ORIGINAL QUIRK): skip the 15 characters of an out-of-range pose number (matching ReadGaitTable) so the
+// rest of the table stays aligned.
 // 0x004121a0
 bool CNornConverter::ReadPoseTable(CArchive& ar, BYTE* genes)
 {
@@ -771,18 +984,25 @@ bool CNornConverter::ReadPoseTable(CArchive& ar, BYTE* genes)
         try {
             BYTE pose;
             ar >> pose;
-            if (pose < C1CreatureData::NUM_POSES) {
+            if ((int)pose < C1CreatureData::NUM_POSES) {
                 for (int i = 0; i < C1CreatureData::POSE_LENGTH; ++i)
                     ar >> m_data->m_poses[pose][i];
+            } else {
+                for (int i = 0; i < C1CreatureData::POSE_LENGTH; ++i) {
+                    BYTE skipped;
+                    ar >> skipped;
+                }
             }
-        } catch (CArchiveException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-            exception.ReportError();
+        } catch (CArchiveException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+            exception->ReportError();
+            exception->Delete();
+            return false;
         }
     }
     return true;
 }
 
-// Reads the stage table's gait gene entries (gait number, 8 poses) into the record. Always true.
+// Reads the stage table's gait gene entries (gait number, 8 poses) into the record.
 // 0x004122d0
 bool CNornConverter::ReadGaitTable(CArchive& ar, BYTE* genes)
 {
@@ -799,8 +1019,10 @@ bool CNornConverter::ReadGaitTable(CArchive& ar, BYTE* genes)
                     ar >> skipped;
                 }
             }
-        } catch (CArchiveException exception) {  // ORIGINAL BUG: by value, never matches (see the file header)
-            exception.ReportError();
+        } catch (CArchiveException* exception) {  // FIXED (was ORIGINAL BUG): catch MFC exception by pointer and Delete()
+            exception->ReportError();
+            exception->Delete();
+            return false;
         }
     }
     return true;
@@ -810,7 +1032,10 @@ bool CNornConverter::ReadGaitTable(CArchive& ar, BYTE* genes)
 // 0x00412420
 void CNornConverter::WriteGaitGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC2Gene(genes, CREATURE_GENE, GAIT_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 1 + C1CreatureData::GAIT_LENGTH)
+            break;
         const BYTE gait = *genes++;
         if (gait < C1CreatureData::NUM_GAITS) {
             for (int i = 0; i < C1CreatureData::GAIT_LENGTH; ++i)
@@ -823,7 +1048,10 @@ void CNornConverter::WriteGaitGenes(BYTE* genes)
 // 0x004124a0
 void CNornConverter::WritePigmentGenes(BYTE* genes)
 {
+    BYTE* end = BufferEndFor(this, genes);
     while (FindC2Gene(genes, CREATURE_GENE, PIGMENT_GENE)) {
+        if (end != NULL && (DWORD)(end - genes) < 2)
+            break;
         ++g_c2PigmentGenes;
         const BYTE pigment = *genes++;
         if (pigment < C1CreatureData::NUM_PIGMENTS && m_data->m_pigments[pigment].GetSize() > 0) {
@@ -839,7 +1067,10 @@ bool CNornConverter::FindC1Gene(BYTE*& genes, int type, int subtype)
 {
     if (genes == NULL)
         return false;
+    BYTE* end = BufferEndFor(this, genes);
     while (NextGene(genes)) {
+        if (end != NULL && (DWORD)(end - genes) < C1_GENE_HEADER)
+            return false;
         const BYTE geneType = genes[0];
         const BYTE geneSubtype = genes[1];
         genes += 2;
@@ -857,7 +1088,10 @@ bool CNornConverter::FindC2Gene(BYTE*& genes, int type, int subtype)
 {
     if (genes == NULL)
         return false;
+    BYTE* end = BufferEndFor(this, genes);
     while (NextGene(genes)) {
+        if (end != NULL && (DWORD)(end - genes) < C2_GENE_HEADER)
+            return false;
         const BYTE geneType = genes[0];
         const BYTE geneSubtype = genes[1];
         genes += 2;
@@ -870,21 +1104,33 @@ bool CNornConverter::FindC2Gene(BYTE*& genes, int type, int subtype)
 }
 
 // Slides an 8-character window a byte at a time until it reads as the hex number moniker; false at the genome's end.
-// ORIGINAL QUIRK: a zero byte in the window counts as a digit worth 16 (CString::Find finds the terminator), so a
-// window holding zeros can in rare cases give a false match.
+// FIXED (was ORIGINAL QUIRK): skip windows containing NUL bytes (so CString::Find cannot match the terminator as a
+// digit worth 16) and bounds-check p against the buffer end.
 // 0x00412600
 bool CNornConverter::FindMoniker(BYTE*& p, DWORD moniker)
 {
+    if (p == NULL)
+        return false;
+    BYTE* end = BufferEndFor(this, p);
     CString text;
-    CString unused;  // ORIGINAL: a second CString (+0x14), constructed and destroyed but never used
-    while (*(const DWORD*)p != GENE_END) {
-        for (int i = 0; i < MONIKER_DIGITS; ++i)
+    while ((end == NULL || (DWORD)(end - p) >= MONIKER_DIGITS) && *(const DWORD*)p != GENE_END) {
+        bool hasNul = false;
+        for (int i = 0; i < MONIKER_DIGITS; ++i) {
+            if (p[i] == 0) {
+                hasNul = true;
+                break;
+            }
             text += (char)p[i];
+        }
         ++p;
-        const DWORD value = ParseHex(text);
-        text.Empty();  // ORIGINAL: emptied before the comparison (0x004126de), so on a match too
-        if (value == moniker)
-            return true;
+        if (!hasNul) {
+            const DWORD value = ParseHex(text);
+            text.Empty();
+            if (value == moniker)
+                return true;
+        } else {
+            text.Empty();
+        }
     }
     return false;
 }
@@ -893,7 +1139,12 @@ bool CNornConverter::FindMoniker(BYTE*& p, DWORD moniker)
 // 0x00412750
 bool CNornConverter::NextGene(BYTE*& genes)
 {
+    if (genes == NULL)
+        return false;
+    BYTE* end = BufferEndFor(this, genes);
     for (;;) {
+        if (end != NULL && (DWORD)(end - genes) < sizeof(DWORD))
+            return false;
         const DWORD marker = *(const DWORD*)genes;
         ++genes;
         if (marker == GENE_END)
@@ -932,9 +1183,11 @@ DWORD CNornConverter::ParseHex(CString text)
     DWORD value = 0;
     int found = 0;
     for (int i = length - 1; i >= 0; --i) {  // from the last character on
-        // ORIGINAL: Find is called twice for a digit, once to test it and once for its value (0x004128a7 / 0x004128b6)
-        if (digits.Find(text[i]) != -1) {
-            value = (DWORD)(LONGLONG)(digits.Find(text[i]) * pow(16.0, found) + (double)value);
+        if (text[i] == '\0')
+            continue;
+        int digit = digits.Find(text[i]);
+        if (digit != -1) {
+            value = (DWORD)(LONGLONG)(digit * pow(16.0, found) + (double)value);
             if (++found >= MONIKER_DIGITS)
                 break;
         }

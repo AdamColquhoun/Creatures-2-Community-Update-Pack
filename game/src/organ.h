@@ -111,8 +111,8 @@ public:
     void ResolveLoci();                               // 0x00442d40: the locus addresses of the receptors and emitters
     void ReadGenes(CGenome* genome);                  // 0x00443660: the receptor, emitter and reaction genes of this organ
     void DecayLifeForce();                            // 0x00443bd0
-    BOOL ProcessGenes(BYTE tick);                     // 0x00443db0: emitters, receptors, then reactions; TRUE if any ran
-    BOOL React(int index, BYTE tick);                 // 0x00444080: one reaction; TRUE if it ran
+    BOOL ProcessGenes(UINT tick);                     // 0x00443db0: emitters, receptors, then reactions; TRUE if any ran
+    BOOL React(int index, UINT tick);                 // 0x00444080: one reaction; TRUE if it ran
 };
 VALIDATE_SIZE(COrgan, 0x1eb4);
 VALIDATE_OFFSET(COrgan, m_biochemistry, 0x08);

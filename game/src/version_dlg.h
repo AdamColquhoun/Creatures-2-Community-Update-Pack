@@ -1,6 +1,6 @@
 // Creatures2.exe "About" dialog (CVersionDlg).
 //
-// The About box: the version line ("1.0.37   (Release)"), the copyright warning (string 0xe147) and a number
+// The About box: the version line ("1.0.38   (Release)"), the copyright warning (string 0xe147) and a number
 // from the application object (+0xb48, DDX 0x411, 4..40; its meaning is not known). Built on CBitmapDialog (template
 // 0x64, the wallpaper.bmp of directory 6). Members are in src/version_dlg.cpp.
 #pragma once

@@ -49,16 +49,22 @@ void OrganTable::Clear()
 // 0x0040b630
 void OrganTable::Load(GameLink* game)
 {
-    CString unused;  // ORIGINAL QUIRK: constructed and never used
+    if (game == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     try
     {
-        // ORIGINAL BUG: tests m_count, not m_organs, so the array of an empty table (new Organ[0]) leaks here
-        if (m_count != 0)
-            Clear();
-        // ORIGINAL QUIRK: the macro goes through a temporary CString
-        LPCSTR reply = game->SendMacro(CString(kOrganMacro));
-        m_count = ReadReplyInt(&reply);
-        m_organs = new Organ[m_count];
+        // FIXED (was ORIGINAL BUG): always call Clear() (which checks m_organs != NULL) so an empty table's array does not leak
+        Clear();
+        // FIXED (was ORIGINAL QUIRK): pass kOrganMacro directly without a temporary CString
+        LPCSTR reply = game->SendMacro(kOrganMacro);
+        if (!IsReplyValid(reply))
+            return;
+        int count = ReadReplyInt(&reply);
+        if (count <= 0)
+            return;
+        m_organs = new Organ[count];
+        m_count = count;
         for (int i = 0; i < m_count; i++)
             m_organs[i].Read(&reply);
     }
@@ -75,8 +81,10 @@ void OrganTable::Load(GameLink* game)
 // 0x0040b7c0: the same number of organs is reread in place; a changed number reloads the table
 void OrganTable::Update(GameLink* game)
 {
-    // ORIGINAL QUIRK: the macro goes through a temporary CString
-    LPCSTR reply = game->SendMacro(CString(kOrganMacro));
+    if (game == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): pass kOrganMacro directly without a temporary CString
+    LPCSTR reply = game->SendMacro(kOrganMacro);
     if (!IsReplyValid(reply))
         return;
     if (ReadReplyInt(&reply) != m_count)

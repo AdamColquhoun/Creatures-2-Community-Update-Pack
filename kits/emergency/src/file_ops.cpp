@@ -17,26 +17,31 @@
 // 0x00402990
 BOOL __cdecl CopyFiles(LPCSTR sourceDirectory, LPCSTR destinationDirectory, LPCSTR pattern)
 {
+    if (sourceDirectory == NULL || destinationDirectory == NULL || pattern == NULL)
+        return FALSE;
     BOOL result = TRUE;
     CString search(sourceDirectory);
     search += pattern;
     WIN32_FIND_DATA found;
     HANDLE find = FindFirstFile(search, &found);
     if (find != INVALID_HANDLE_VALUE) {
-        do {
-            CString source(sourceDirectory);
-            source += found.cFileName;
-            CString destination(destinationDirectory);
-            destination += found.cFileName;
-            try {
-                // ORIGINAL BUG: CopyFile's result is ignored, so a failed copy (disk full, read-only target) still reports
-                // success; the function only returns FALSE through the dead handler below
-                CopyFile(source, destination, FALSE);
-            } catch (CFileException*) {
-                // ORIGINAL QUIRK: dead handler (CopyFile is a Win32 call and never throws); it would also leak the exception
-                result = FALSE;
-            }
-        } while (FindNextFile(find, &found));
+        try {
+            do {
+                if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    continue;
+                CString source(sourceDirectory);
+                source += found.cFileName;
+                CString destination(destinationDirectory);
+                destination += found.cFileName;
+                // FIXED (was ORIGINAL BUG): check CopyFile's return value so failed copies return FALSE
+                // FIXED (was ORIGINAL QUIRK): removed dead catch (CFileException*) around non-throwing Win32 CopyFile
+                if (!CopyFile(source, destination, FALSE))
+                    result = FALSE;
+            } while (FindNextFile(find, &found));
+        } catch (...) {
+            FindClose(find);
+            throw;
+        }
         FindClose(find);
     }
     return result;
@@ -46,22 +51,32 @@ BOOL __cdecl CopyFiles(LPCSTR sourceDirectory, LPCSTR destinationDirectory, LPCS
 // 0x00402ac0
 void __cdecl DeleteFiles(LPCSTR directory, LPCSTR pattern)
 {
+    if (directory == NULL || pattern == NULL)
+        return;
     CString search(directory);
     search += pattern;
     WIN32_FIND_DATA found;
     HANDLE find = FindFirstFile(search, &found);
     if (find == INVALID_HANDLE_VALUE)
         return;
-    do {
-        CString path(directory);
-        path += found.cFileName;
-        // ORIGINAL BUG: only a CFileException is caught; any other exception from Remove leaves the find handle open
-        try {
-            CFile::Remove(path);
-        } catch (CFileException* e) {
-            // ORIGINAL BUG: the caught exception is reported but never deleted (no e->Delete()): it leaks
-            e->ReportError(MB_OK, 0);
-        }
-    } while (FindNextFile(find, &found));
+    try {
+        do {
+            if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            CString path(directory);
+            path += found.cFileName;
+            // FIXED (was ORIGINAL BUG): outer try/catch(...) closes find if any unexpected exception is thrown
+            try {
+                CFile::Remove(path);
+            } catch (CFileException* e) {
+                // FIXED (was ORIGINAL BUG): delete the caught MFC exception to prevent leaking it
+                e->ReportError(MB_OK, 0);
+                e->Delete();
+            }
+        } while (FindNextFile(find, &found));
+    } catch (...) {
+        FindClose(find);
+        throw;
+    }
     FindClose(find);
 }

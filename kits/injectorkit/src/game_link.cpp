@@ -30,12 +30,8 @@ BOOL GameLink::Macro(short type, LPCSTR macro, BSTR* reply)
 // 0x00409140
 BOOL GameLink::Connect()
 {
-    // ORIGINAL QUIRK: this 8 KB buffer is never used (replies go through g_macroReply), and it is not freed when
-    // CreateDispatch fails, as Disconnect is then never called.
-    buffer = SysAllocStringByteLen(NULL, sizeof(g_macroReply));
-    if (buffer == NULL) {
-        return FALSE;
-    }
+    // FIXED (was ORIGINAL QUIRK): do not allocate an unused 8 KB BSTR buffer that leaked on CreateDispatch failure
+    buffer = NULL;
     return CreateDispatch("SFC2.OLE", NULL);
 }
 
@@ -44,8 +40,10 @@ BOOL GameLink::Connect()
 void GameLink::Disconnect()
 {
     ReleaseDispatch();
-    SysFreeString(buffer);
-    buffer = NULL;
+    if (buffer != NULL) {
+        SysFreeString(buffer);
+        buffer = NULL;
+    }
 }
 
 // Sends a macro, retrying up to 10 times 100 ms apart while the game reports a failure.
@@ -73,17 +71,37 @@ LPCSTR GameLink::SendMacroOnce(LPCSTR macro)
     g_macroReply[0] = '\0';
     try {
         if (Macro(1, macro, &reply)) {
-            wcstombs(g_macroReply, reply, sizeof(g_macroReply));
-            SysFreeString(reply);
+            if (reply != NULL) {
+                wcstombs(g_macroReply, reply, sizeof(g_macroReply) - 1);
+                g_macroReply[sizeof(g_macroReply) - 1] = '\0';
+                SysFreeString(reply);
+            }
             return g_macroReply;
         }
-        // ORIGINAL BUG: on failure `reply` is never freed, leaking a BSTR per failed attempt.
+        // FIXED (was ORIGINAL BUG): free `reply` before throwing on failure so the BSTR does not leak
+        SysFreeString(reply);
+        reply = NULL;
         char text[512];
-        throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro));
+        throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro != NULL ? macro : ""));
+    }
+    catch (CException* e) {
+        if (e != NULL) {
+            e->Delete();
+        }
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
+        char text2[512];
+        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro != NULL ? macro : ""));
     }
     catch (...) {
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
         // any failure, including the throw above, is reported again with the same message
         char text2[512];
-        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro));
+        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro != NULL ? macro : ""));
     }
 }

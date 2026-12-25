@@ -177,18 +177,38 @@ void COrgan::Serialize(CArchive& ar)
     ar >> m_initialLifeForce >> m_shortTermLifeForce >> m_longTermLifeForce;
     ar >> m_damageRate >> m_repairRate >> m_injury;
     ar >> m_energyCost >> m_atpDamage >> m_hadEnergy;
-    ar >> m_receptorCount >> m_receptorGroupCount;
-    for (i = 0; i < m_receptorGroupCount; i++)
-        m_receptorGroups[i].Serialize(ar);
-    ar >> m_emitterCount;
-    for (i = 0; i < m_emitterCount; i++) {
-        BYTE* gene = &m_emitters[i].organ;
+    int receptorGroupCount, emitterCount, reactionCount;
+    ar >> m_receptorCount >> receptorGroupCount;
+    if (receptorGroupCount < 0)
+        receptorGroupCount = 0;
+    m_receptorGroupCount = receptorGroupCount > 255 ? 255 : receptorGroupCount;
+    for (i = 0; i < receptorGroupCount; i++) {
+        if (i < 255) {
+            m_receptorGroups[i].Serialize(ar);
+        } else {
+            CReceptorArray discarded;
+            discarded.Serialize(ar);
+            for (k = 0; k < discarded.GetSize(); k++)
+                delete discarded[k];
+        }
+    }
+    ar >> emitterCount;
+    if (emitterCount < 0)
+        emitterCount = 0;
+    m_emitterCount = emitterCount > 128 ? 128 : emitterCount;
+    for (i = 0; i < emitterCount; i++) {
+        BYTE dummy[EMITTER_SAVED_BYTES];
+        BYTE* gene = (i < 128) ? &m_emitters[i].organ : dummy;
         for (k = 0; k < EMITTER_SAVED_BYTES; k++)
             ar >> gene[k];
     }
-    ar >> m_reactionCount;
-    for (i = 0; i < m_reactionCount; i++) {
-        BYTE* gene = &m_reactions[i].reactant1Amount;
+    ar >> reactionCount;
+    if (reactionCount < 0)
+        reactionCount = 0;
+    m_reactionCount = reactionCount > 128 ? 128 : reactionCount;
+    for (i = 0; i < reactionCount; i++) {
+        BYTE dummy[REACTION_SAVED_BYTES];
+        BYTE* gene = (i < 128) ? &m_reactions[i].reactant1Amount : dummy;
         for (k = 0; k < REACTION_SAVED_BYTES; k++)
             ar >> gene[k];
     }
@@ -200,20 +220,23 @@ void COrgan::Serialize(CArchive& ar)
 void COrgan::ResolveLoci()
 {
     int g, i;
-    for (g = 0; g < m_receptorGroupCount; g++) {
+    for (g = 0; g < m_receptorGroupCount && g < 255; g++) {
         CReceptorArray& group = m_receptorGroups[g];
         int count = group.GetSize();
         for (i = 0; i < count; i++) {
             CReceptor* receptor = group[i];
+            if (receptor == NULL)
+                continue;
             const BYTE* settings = receptor->m_settings;
             receptor->m_locusAddress = FindLocusAddress(RECEPTOR_LOCUS, settings[RECEPTOR_ORGAN], settings[RECEPTOR_TISSUE],
                                                         settings[RECEPTOR_LOCUS_ID]);
             // a newborn's receptor loci start at their nominal values
-            if (m_biochemistry->m_creature->m_lifeStage == 0)
+            if (m_biochemistry != NULL && m_biochemistry->m_creature != NULL &&
+                m_biochemistry->m_creature->m_lifeStage == 0 && receptor->m_locusAddress != NULL)
                 *receptor->m_locusAddress = settings[RECEPTOR_NOMINAL];
         }
     }
-    for (i = 0; i < m_emitterCount; i++) {
+    for (i = 0; i < m_emitterCount && i < 128; i++) {
         Emitter& emitter = m_emitters[i];
         emitter.locusAddress = FindLocusAddress(EMITTER_LOCUS, emitter.organ, emitter.tissue, emitter.locus);
     }
@@ -227,6 +250,8 @@ BYTE* COrgan::FindLocusAddress(int type, BYTE organ, BYTE tissue, BYTE locus)
     if (organ == 2) {
         return GetLocusAddress(type, tissue, locus);
     }
+    if (m_biochemistry == NULL)
+        return &s_invalidLocus;
     return m_biochemistry->FindLocusAddress(type, organ, tissue, locus);
 }
 
@@ -276,6 +301,8 @@ static void RemoveChemical(CBiochemistry* biochemistry, BYTE chemical, BYTE amou
 // 0x0040ce10
 BOOL COrgan::ProcessGenes(BYTE tick)
 {
+    if (m_biochemistry == NULL)
+        return FALSE;
     BOOL changed = FALSE;
     // the receptor whose locus gets a group's output: the group's last one (an empty group writes through the previous
     // group's last receptor, as the original does)
@@ -283,8 +310,10 @@ BOOL COrgan::ProcessGenes(BYTE tick)
     int i, g;
 
     try {
-        for (i = 0; i < m_emitterCount; i++) {
+        for (i = 0; i < m_emitterCount && i < 128; i++) {
             Emitter& emitter = m_emitters[i];
+            if (emitter.locusAddress == NULL || emitter.rate == 0)
+                continue;
             int value = *emitter.locusAddress;
             if (emitter.flags & EMITTER_INVERT)
                 value = MAX_LEVEL - value;
@@ -300,11 +329,17 @@ BOOL COrgan::ProcessGenes(BYTE tick)
             changed = TRUE;
         }
 
-        for (g = 0; g < m_receptorGroupCount; g++) {
+        for (g = 0; g < m_receptorGroupCount && g < 255; g++) {
             CReceptorArray& group = m_receptorGroups[g];
+            if (group.GetSize() <= 0)
+                continue;
+            receptor = NULL;
             int excitation = 0, inhibition = 0, excitators = 0, inhibitors = 0, nominal = 0;
             for (i = 0; i < group.GetSize(); i++) {
-                receptor = group[i];
+                CReceptor* current = group[i];
+                if (current == NULL)
+                    continue;
+                receptor = current;
                 const BYTE* settings = receptor->m_settings;
                 if (settings[RECEPTOR_CHEMICAL] == 0)
                     continue;
@@ -336,45 +371,53 @@ BOOL COrgan::ProcessGenes(BYTE tick)
                 int lowered = output - (BYTE)(inhibition / inhibitors);
                 output = (BYTE)(lowered < 0 ? 0 : lowered);
             }
-            // ORIGINAL BUG: the output goes to the last receptor's locus; an empty group writes through the previous group's last receptor (the first group: an uninitialised pointer)
-            // In practice the receptors of a group share one locus, so "the last receptor's locus" is the group's
-            // locus. Groups built from genes are never empty, so the uninitialised case (the compiler's
-            // may-be-used-uninitialised warning on the next line) could only arise from an empty group in a loaded file.
-            *receptor->m_locusAddress = output;
+            // FIXED (was ORIGINAL BUG): skip empty receptor groups and verify receptor and its locusAddress before writing.
+            if (receptor != NULL && receptor->m_locusAddress != NULL)
+                *receptor->m_locusAddress = output;
         }
 
         for (i = 0; i < m_reactionCount; i++)
             changed |= React(i, tick);
     } catch (...) {
-        // whatever a gene raised (a zero emitter rate divides by zero) ends the run; what ran so far counts
+        // whatever a gene raised ends the run; what ran so far counts
     }
     return changed;
 }
 
 // One reaction gene. The amount that can react is the smallest of (reactant concentration / amount needed); a
 // half-life step at the reaction's rate decides how much of that reacts this time. The reactants are reduced and the
-// products increased by their amounts times that. Returns FALSE only when nothing was available to react.
-// ORIGINAL BUG: tick is the low byte of the organ's run count. ApplyHalfLife only acts when (tick & mask) == mask,
-// and for rates of 128 and above the mask is 0x1ff or more, which a byte can never match. Such reactions therefore
-// never happen at all, although React still returns TRUE.
+// products increased by their amounts times that. Returns FALSE when nothing reacted.
+// FIXED (was ORIGINAL BUG): combine m_ticks's upper bits with tick so reactions with rate >= 128 (mask >= 0x1ff)
+// can match, guard against zero reactant amounts, and return FALSE when nothing reacted.
 // 0x0040d0f0
 BOOL COrgan::React(int index, BYTE tick)
 {
+    if (m_biochemistry == NULL || index < 0 || index >= m_reactionCount || index >= 128)
+        return FALSE;
     const Reaction& reaction = m_reactions[index];
     const Chemical* chemicals = m_biochemistry->m_chemicals;
     // how many times the reactants allow the reaction (a missing reactant does not limit it)
     BYTE ratio1 = MAX_LEVEL, ratio2 = MAX_LEVEL;
-    if (reaction.reactant1 != 0)
+    if (reaction.reactant1 != 0) {
+        if (reaction.reactant1Amount == 0)
+            return FALSE;
         ratio1 = (BYTE)(chemicals[reaction.reactant1].concentration / reaction.reactant1Amount);
-    if (reaction.reactant2 != 0)
+    }
+    if (reaction.reactant2 != 0) {
+        if (reaction.reactant2Amount == 0)
+            return FALSE;
         ratio2 = (BYTE)(chemicals[reaction.reactant2].concentration / reaction.reactant2Amount);
+    }
     BYTE possible = ratio1 < ratio2 ? ratio1 : ratio2;
     if (possible == 0)
         return FALSE;
 
     // the share that reacts this tick: what the reaction rate's half-life takes off
+    UINT fullTick = ((UINT)m_ticks & ~0xffu) | (UINT)tick;
     BYTE remaining = possible;
-    BYTE reacted = (BYTE)(possible - ApplyHalfLife(&remaining, reaction.rate, tick));
+    BYTE reacted = (BYTE)(possible - ApplyHalfLife(&remaining, reaction.rate, fullTick));
+    if (reacted == 0)
+        return FALSE;
     RemoveChemical(m_biochemistry, reaction.reactant1, (BYTE)(reaction.reactant1Amount * reacted));
     RemoveChemical(m_biochemistry, reaction.reactant2, (BYTE)(reaction.reactant2Amount * reacted));
     AddChemical(m_biochemistry, reaction.product1, (BYTE)(reaction.product1Amount * reacted));
@@ -384,14 +427,16 @@ BOOL COrgan::React(int index, BYTE tick)
 
 // The organ's ATP cost per run: 2 plus one for every ten genes. Its share per tick (cost * clock rate / 255) is added
 // to the biochemistry's total.
-// ORIGINAL QUIRK: the share is only ever added, never taken off, so calling this twice for one organ (as Creatures2.exe
-// does at each new life stage) makes the total grow. NornVerter.exe calls it once per organ, from CBiochemistry's
-// loader, and nothing in it appears to read the total.
+// FIXED (was ORIGINAL QUIRK): subtract this organ's previous share before adding the updated one (and multiply by
+// m_clockRate / 255.0 so m_clockRate == 0 cannot divide by zero).
 // 0x0040d2d0
 void COrgan::CalculateEnergyCost()
 {
+    if (m_biochemistry != NULL && m_energyCost != 0)
+        m_biochemistry->m_energyCost -= (double)m_energyCost * (double)m_clockRate / 255.0;
     m_energyCost = (m_reactionCount + m_emitterCount + m_receptorCount) / 10 + 2;
-    m_biochemistry->m_energyCost += (double)m_energyCost / (255.0 / (double)m_clockRate);
+    if (m_biochemistry != NULL)
+        m_biochemistry->m_energyCost += (double)m_energyCost * (double)m_clockRate / 255.0;
 }
 
 // Works out the organ's type from the organ type table: the first reaction, then emitter, then receptor gene that
@@ -463,11 +508,9 @@ void COrgan::Classify()
                 if (rule->kind == 0) {
                     BYTE chemical = em->chemical;
                     if (rule->range == 0) {
-                        // ORIGINAL BUG: only the first test excludes chemical 0 ("none"). For rows whose second
-                        // chemical is 0 (row 3), an emitter gene with no chemical matches, so the organ is given that
-                        // type when no reaction matched first.
-                        if ((chemical != 0 && chemical == rule->first) ||
-                            chemical == rule->second) {
+                        // FIXED (was ORIGINAL BUG): require chemical != 0 for both rule->first and rule->second so an
+                        // emitter with chemical 0 ("none") cannot match a rule whose second chemical is 0.
+                        if (chemical != 0 && (chemical == rule->first || chemical == rule->second)) {
                             m_type = t;
                             break;
                         }
@@ -499,16 +542,20 @@ void COrgan::Classify()
                     if (m_type != NUM_ORGAN_TYPES) {
                         break;
                     }
+                    CReceptor* rec = (*group)[i];
+                    if (rec == NULL) {
+                        i++;
+                        continue;
+                    }
                     int u = 0;
                     rule = g_organTypeRules;
                     do {
                         if (rule->kind == 1) {
-                            BYTE chemical = (*group)[i]->m_settings[3];
+                            BYTE chemical = rec->m_settings[3];
                             if (rule->range == 0) {
-                                // ORIGINAL BUG: as for the emitters above, a receptor with chemical 0 matches a row
-                                // whose second chemical is 0 (row 6).
-                                if ((chemical != 0 && chemical == rule->first) ||
-                                    chemical == rule->second) {
+                                // FIXED (was ORIGINAL BUG): require chemical != 0 for both rule->first and rule->second
+                                // so a receptor with chemical 0 ("none") cannot match a rule whose second chemical is 0.
+                                if (chemical != 0 && (chemical == rule->first || chemical == rule->second)) {
                                     m_type = u;
                                     break;
                                 }

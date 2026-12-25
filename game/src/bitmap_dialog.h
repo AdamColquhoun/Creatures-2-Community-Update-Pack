@@ -16,8 +16,8 @@ class CBitmapDialog : public CDialog {  // vtable 0x00463744, RTTI .?AVCBitmapDi
 public:
     HBITMAP m_hBackground;   // +0x60 the tiled bitmap (m_dib's after OnInitDialog)
     Dib m_dib;               // +0x64
-    int m_tileWidth;         // +0x84 x step and BitBlt width; SetBackground stores BITMAP::bmHeight here (ORIGINAL BUG)
-    int m_tileHeight;        // +0x88 y step and BitBlt height; SetBackground stores BITMAP::bmWidth here
+    int m_tileWidth;         // +0x84 x step and BitBlt width
+    int m_tileHeight;        // +0x88 y step and BitBlt height
     HGDIOBJ m_hBrush;        // +0x8c GetStockObject(NULL_BRUSH), set by OnInitDialog but never used
     CString m_path;          // +0x90 the .bmp file
 

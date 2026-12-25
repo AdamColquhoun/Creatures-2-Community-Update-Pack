@@ -108,6 +108,9 @@ char* __cdecl FindScript(CClassifier classifier)
 // 0x00422ed0
 void __cdecl InstallScript(CClassifier classifier, const char* text)
 {
+    if (text == NULL) {
+        text = "";
+    }
     int i;
     for (i = 0; i < g_scriptCount; i++) {
         if (g_scripts[i].m_classifier.IsEqual(classifier)) {
@@ -116,6 +119,7 @@ void __cdecl InstallScript(CClassifier classifier, const char* text)
     }
     if (i < g_scriptCount) {
         operator delete(g_scripts[i].m_text);
+        g_scripts[i].m_text = NULL;
     } else {
         if (g_scriptCount >= kMaxScripts) {
             CString message;
@@ -126,13 +130,12 @@ void __cdecl InstallScript(CClassifier classifier, const char* text)
         g_scriptCount++;
     }
     g_scripts[i].m_classifier.Assign(classifier);
-    g_scripts[i].m_text = (char*)operator new(strlen(text) + 1);
-    strcpy(g_scripts[i].m_text, text);
+    size_t len = strlen(text);
+    g_scripts[i].m_text = (char*)operator new(len + 1);
+    memcpy(g_scripts[i].m_text, text, len + 1);
 }
 
 // Removes the script for a classifier and moves the later entries down one place.
-// LOGIC NOTE: the old last entry is left as a stale copy beyond g_scriptCount (its text pointer is now also held by
-// the entry before it). Nothing reads past g_scriptCount, and the next append overwrites it, so this is safe.
 // 0x00423010
 void __cdecl RemoveScript(CClassifier classifier)
 {
@@ -144,6 +147,8 @@ void __cdecl RemoveScript(CClassifier classifier)
                 g_scripts[k - 1].m_text = g_scripts[k].m_text;
             }
             g_scriptCount--;
+            g_scripts[g_scriptCount].m_text = NULL;
+            g_scripts[g_scriptCount].m_classifier.Assign(CClassifier(0, 0, 0, 0));
             return;
         }
     }

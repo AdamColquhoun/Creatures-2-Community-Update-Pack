@@ -12,9 +12,17 @@
 // 0x004095f0: vsprintf of a literal format into `buffer`; returns `buffer`.
 char* __cdecl FormatString(char* buffer, const char* format, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
+    if (format == NULL) {
+        buffer[0] = '\0';
+        return buffer;
+    }
     va_list args;
     va_start(args, format);
-    vsprintf(buffer, format, args);
+    _vsnprintf(buffer, 512, format, args);
+    buffer[511] = '\0';
     va_end(args);
     return buffer;
 }
@@ -28,10 +36,16 @@ static char g_formatBuffer[256];  // 0x00416800, the original buffer: the link b
 // with the variadic arguments into `buffer` (no bounds check, as in the original), returns `buffer`.
 char* __cdecl FormatResourceString(char* buffer, UINT id, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
     va_list ap;
-    LoadStringA(NULL, id, g_formatBuffer, sizeof g_formatBuffer);
+    if (LoadStringA(NULL, id, g_formatBuffer, sizeof g_formatBuffer) == 0) {
+        g_formatBuffer[0] = '\0';
+    }
     va_start(ap, id);
-    vsprintf(buffer, g_formatBuffer, ap);
+    _vsnprintf(buffer, 512, g_formatBuffer, ap);
+    buffer[511] = '\0';
     va_end(ap);
     return buffer;
 }

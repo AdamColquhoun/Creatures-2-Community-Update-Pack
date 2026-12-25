@@ -28,9 +28,19 @@ static const int kNamedLobes = 10;
 // 0x00405600
 void BrainLobes::Read(LPCSTR* cursor)
 {
-    m_count = ReadReplyInt(cursor);
-    for (int i = 0; i < m_count; i++)
-        m_lobes[i].Read(cursor);  // ORIGINAL BUG: no check against kMaxLobes: a count above 64 (only from a malformed or modded genome) writes past the table
+    int count = ReadReplyInt(cursor);
+    if (count < 0)
+        count = 0;
+    // FIXED (was ORIGINAL BUG): clamp stored count to kMaxLobes and discard any excess lobes so malformed replies cannot write past m_lobes
+    m_count = count < kMaxLobes ? count : kMaxLobes;
+    for (int i = 0; i < count; i++) {
+        if (i < kMaxLobes) {
+            m_lobes[i].Read(cursor);
+        } else {
+            Lobe discard;
+            discard.Read(cursor);
+        }
+    }
 }
 
 // The lobe's display name from the string table ("Mutant lobe" for any number past the ten standard lobes).
@@ -40,8 +50,8 @@ CString BrainLobes::GetLobeName(int lobe) const
     CString name;
     UINT names[kNamedLobes] = {IDS_PERCEPTION_LOBE, IDS_DRIVES_LOBE, IDS_STIM_SOURCE_LOBE, IDS_VERB_LOBE, IDS_NOUN_LOBE,
                                IDS_SENSE_LOBE, IDS_DECISION_LOBE, IDS_ATTENTION_LOBE, IDS_CONCEPT_LOBE, IDS_REGULATOR_LOBE};
-    // ORIGINAL BUG: only the upper bound is checked: a negative lobe number reads a string id from below the array
-    name.LoadString(lobe < kNamedLobes ? names[lobe] : IDS_MUTANT_LOBE);
+    // FIXED (was ORIGINAL BUG): check both lower and upper bounds before indexing names[]
+    name.LoadString(lobe >= 0 && lobe < kNamedLobes ? names[lobe] : IDS_MUTANT_LOBE);
     return CString(name);  // MSVC 5 has no NRVO: a copy (#535), then ~CString of name (#800)
 }
 

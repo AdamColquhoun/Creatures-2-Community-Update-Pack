@@ -168,13 +168,15 @@ const AFX_MSGMAP* COwnerPage::GetMessageMap() const
 // otherwise the boxes are cleared and disabled (nothing while the page has no window). A CKitException is shown.
 void COwnerPage::Update()
 {
-    CString text;  // ORIGINAL QUIRK: constructed and never used
-    if (m_hWnd == NULL)
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString.
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
 
     try {
         if (m_sheet->m_hasOwner) {
-            m_creature.ParseRecord(m_sheet->m_game.SendMacro(kGetRecordMacro));
+            LPCSTR reply = m_sheet->m_game.SendMacro(kGetRecordMacro);
+            if (reply != NULL)
+                m_creature.ParseRecord(reply);
             m_name.SetWindowText(m_creature.m_name);
             m_ownerName.SetWindowText(m_creature.m_ownerName);
             m_notes.SetWindowText(m_creature.m_ownerNotes);
@@ -188,7 +190,9 @@ void COwnerPage::Update()
             m_email.EnableWindow(TRUE);
             m_registerButton.EnableWindow(TRUE);
         } else {
-            // ORIGINAL QUIRK: the sex and age texts are not cleared, so the last creature's stay visible
+            // FIXED (was ORIGINAL QUIRK): also clear sex and age texts when no creature is selected.
+            m_sex.SetWindowText("");
+            m_age.SetWindowText("");
             m_name.SetWindowText("");
             m_ownerName.SetWindowText("");
             m_notes.SetWindowText("");
@@ -226,7 +230,7 @@ void COwnerPage::OnRegisterBirth()
 {
     CString text;
     CString macro;
-    if (!m_sheet->m_hasOwner)
+    if (m_sheet == NULL || !m_sheet->m_hasOwner)
         return;
 
     try {
@@ -289,15 +293,18 @@ BOOL COwnerPage::OnInitDialog()
 // game's error reply
 void COwnerPage::ShowSexAndAge()
 {
+    if (m_sheet == NULL)
+        return;
     CString sex;
     LPCSTR reply = m_sheet->m_game.SendMacro(kGetSexAndAgeMacro);
     char age[16];
+    age[0] = '\0';
     if (!IsReplyValid(reply))
         return;
 
     int gender = ReadReplyInt(&reply);
     ReadReplyField(&reply, age, sizeof age);
-    sex.Empty();  // ORIGINAL QUIRK: the string was constructed empty just before
+    // FIXED (was ORIGINAL QUIRK): removed redundant sex.Empty() on a newly constructed CString.
     if (gender == kMale)
         sex.LoadString(IDS_MALE);
     else if (gender == kFemale)

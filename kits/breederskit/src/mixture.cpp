@@ -51,17 +51,34 @@ void CMixture::Serialize(CArchive& ar)
     if (ar.IsLoading()) {
         ar >> m_name;
         ar >> m_description;
-        ar >> m_count;
-        // ORIGINAL BUG: the count read from the file is not checked: more than 16 overruns m_chemicals / m_amounts
-        for (int i = 0; i < m_count; i++) {
-            ar >> m_chemicals[i];
-            ar >> m_amounts[i];
+        int count = 0;
+        ar >> count;
+        if (count < 0) {
+            count = 0;
+        }
+        // FIXED (was ORIGINAL BUG): bounds-check count against the 16-entry arrays while keeping the archive stream aligned
+        m_count = count <= 16 ? count : 16;
+        for (int i = 0; i < count; i++) {
+            BYTE chemical = 0;
+            BYTE amount = 0;
+            ar >> chemical;
+            ar >> amount;
+            if (i < 16) {
+                m_chemicals[i] = chemical;
+                m_amounts[i] = amount;
+            }
         }
     } else {
+        int count = m_count;
+        if (count < 0) {
+            count = 0;
+        } else if (count > 16) {
+            count = 16;
+        }
         ar << m_name;
         ar << m_description;
-        ar << m_count;
-        for (int i = 0; i < m_count; i++) {
+        ar << count;
+        for (int i = 0; i < count; i++) {
             ar << m_chemicals[i];
             ar << m_amounts[i];
         }

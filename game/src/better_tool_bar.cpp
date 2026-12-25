@@ -73,6 +73,7 @@ static const int COMBO_DROPDOWN_BOTTOM = 0x61;  // the combo box rectangle's bot
 // 0x00404d70
 CBetterToolBar::CBetterToolBar()
 {
+    m_value = 0;
 }
 
 // Deletes the drop-down lists and labels the toolbar created, then frees the two fonts.
@@ -172,8 +173,7 @@ void CBetterToolBar::AddComboBox(int index, UINT id, UINT style, int width)
 
 // Inserts a separator just wide enough for string `stringId` (padded with a space each side, in the small font) at
 // `index`, and puts a static text control showing it over the separator.
-// ORIGINAL BUG: the window DC taken with GetDC is never released, and the small font is left selected into it: one
-// DC is leaked per label.
+// FIXED (was ORIGINAL BUG): restore the previous font and release the window DC obtained with GetDC.
 // 0x00405320
 void CBetterToolBar::AddLabel(int index, UINT id, UINT style, UINT stringId)
 {
@@ -181,11 +181,19 @@ void CBetterToolBar::AddLabel(int index, UINT id, UINT style, UINT stringId)
     text.LoadString(stringId);
     text = " " + text + " ";
 
-    CDC* dc = CDC::FromHandle(::GetDC(m_hWnd));
-    dc->SelectObject(&m_smallFont);
-
-    SIZE size;
-    GetTextExtentPoint32(dc->m_hAttribDC, text, text.GetLength(), &size);
+    SIZE size = {0, 0};
+    HDC hDC = ::GetDC(m_hWnd);
+    if (hDC != NULL) {
+        CDC* dc = CDC::FromHandle(hDC);
+        if (dc != NULL) {
+            CFont* oldFont = dc->SelectObject(&m_smallFont);
+            GetTextExtentPoint32(dc->m_hAttribDC, text, text.GetLength(), &size);
+            if (oldFont != NULL) {
+                dc->SelectObject(oldFont);
+            }
+        }
+        ::ReleaseDC(m_hWnd, hDC);
+    }
 
     TBBUTTON button;
     button.dwData = 0;
@@ -221,7 +229,13 @@ void CBetterToolBar::AddLabel(int index, UINT id, UINT style, UINT stringId)
 // 0x00405510
 void CBetterToolBar::AddToHistory(CString& text, int index)
 {
+    if (index < 0 || index >= m_combos.GetSize()) {
+        return;
+    }
     CComboBox* combo = (CComboBox*)m_combos.GetAt(index);
+    if (combo == NULL || combo->m_hWnd == NULL) {
+        return;
+    }
     combo->GetWindowText(text);
     const int found = (int)SendMessage(combo->m_hWnd, CB_FINDSTRINGEXACT, 0, (LPARAM)(LPCSTR)text);
     if (found != CB_ERR) {
@@ -254,10 +268,10 @@ void CBetterToolBar::Serialize(CArchive& ar)
         if (count != 0) {
             do {
                 CString text;
-                // ORIGINAL BUG: the stored count is not checked against the number of drop-downs this toolbar has. A file with more
-                // (damaged, or from another build) reads past the end of m_combos and uses a garbage window pointer.
-                // ORIGINAL QUIRK: the window is checked before CB_RESETCONTENT but not before the CB_ADDSTRING calls below.
-                CWnd* combo = (CWnd*)m_combos.GetAt(k);
+                // FIXED (was ORIGINAL BUG): bounds-check k against m_combos.GetSize() so excess entries in a file are
+                // consumed safely without reading past m_combos.
+                // FIXED (was ORIGINAL QUIRK): also check combo and combo->m_hWnd before CB_ADDSTRING.
+                CWnd* combo = (k < m_combos.GetSize()) ? (CWnd*)m_combos.GetAt(k) : NULL;
                 if (combo != NULL && combo->m_hWnd != NULL) {
                     SendMessage(combo->m_hWnd, CB_RESETCONTENT, 0, 0);
                 }
@@ -269,7 +283,9 @@ void CBetterToolBar::Serialize(CArchive& ar)
                 if (items != 0) {
                     do {
                         ar >> text;
-                        SendMessage(((CWnd*)m_combos.GetAt(k))->m_hWnd, CB_ADDSTRING, 0, (LPARAM)(LPCSTR)text);
+                        if (combo != NULL && combo->m_hWnd != NULL) {
+                            SendMessage(combo->m_hWnd, CB_ADDSTRING, 0, (LPARAM)(LPCSTR)text);
+                        }
                         --items;
                     } while (items != 0);
                 }
@@ -288,7 +304,10 @@ void CBetterToolBar::Serialize(CArchive& ar)
             for (;;) {
                 CString text;
                 int i = 0;
-                WORD items = (WORD)SendMessage(((CWnd*)m_combos.GetAt(k))->m_hWnd, CB_GETCOUNT, 0, 0);
+                CComboBox* combo = (CComboBox*)m_combos.GetAt(k);
+                int rawCount = (combo != NULL && combo->m_hWnd != NULL)
+                    ? (int)SendMessage(combo->m_hWnd, CB_GETCOUNT, 0, 0) : 0;
+                WORD items = (rawCount > 0) ? (WORD)rawCount : 0;
                 if (ar.m_lpBufMax < ar.m_lpBufCur + 2) {
                     ar.Flush();
                 }
@@ -296,7 +315,7 @@ void CBetterToolBar::Serialize(CArchive& ar)
                 ar.m_lpBufCur += 2;
                 if (items != 0) {
                     do {
-                        ((CComboBox*)m_combos.GetAt(k))->GetLBText(i, text);
+                        combo->GetLBText(i, text);
                         ar << text;
                         ++i;
                     } while (i < (int)items);
@@ -321,16 +340,14 @@ void CBetterToolBar::ShowText(BOOL show)
     int k = 0;
     if (0 < labels) {
         do {
-            // ORIGINAL QUIRK: the window and parent rectangles fetched for each label are never used; nor is `rect` in the
-            // drop-down loop below.
+            // FIXED (was ORIGINAL QUIRK): removed unused GetWindowRect calls for labels and unused GetItemRect call
+            // in the combo box loop below.
             CBetterStatic* label = (CBetterStatic*)m_labels.m_pData[k];
-            RECT window;
-            ::GetWindowRect(label->m_hWnd, &window);
-            RECT parent;
-            ::GetWindowRect(CWnd::FromHandle(::GetParent(label->m_hWnd))->m_hWnd, &parent);
-            RECT rect;
-            GetItemRect(label->m_index, &rect);
-            label->SetWindowPos(NULL, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER);
+            if (label != NULL && label->m_hWnd != NULL) {
+                RECT rect;
+                GetItemRect(label->m_index, &rect);
+                label->SetWindowPos(NULL, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER);
+            }
             k++;
         } while (k < labels);
     }
@@ -338,13 +355,16 @@ void CBetterToolBar::ShowText(BOOL show)
     if (0 < combos) {
         do {
             CBetterComboBox* combo = (CBetterComboBox*)m_combos.m_pData[k];
-            RECT window;
-            ::GetWindowRect(combo->m_hWnd, &window);
-            RECT parent;
-            ::GetWindowRect(CWnd::FromHandle(::GetParent(combo->m_hWnd))->m_hWnd, &parent);
-            RECT rect;
-            GetItemRect(combo->m_index, &rect);
-            combo->SetWindowPos(NULL, 0, (parent.bottom - parent.top) / 2 - (window.bottom - window.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            if (combo != NULL && combo->m_hWnd != NULL) {
+                HWND parentHwnd = ::GetParent(combo->m_hWnd);
+                if (parentHwnd != NULL) {
+                    RECT window;
+                    ::GetWindowRect(combo->m_hWnd, &window);
+                    RECT parent;
+                    ::GetWindowRect(parentHwnd, &parent);
+                    combo->SetWindowPos(NULL, 0, (parent.bottom - parent.top) / 2 - (window.bottom - window.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                }
+            }
             k++;
         } while (k < combos);
     }
@@ -363,8 +383,11 @@ int CBetterToolBar::OnCreate(LPCREATESTRUCT cs)
         font.lfHeight = -12;
         font.lfWeight = FW_BOLD;
         font.lfPitchAndFamily = VARIABLE_PITCH | FF_SWISS;
-        strcpy(font.lfFaceName, "MS Sans Serif");
-        m_boldFont.Attach(CreateFontIndirect(&font));
+        lstrcpynA(font.lfFaceName, "MS Sans Serif", sizeof(font.lfFaceName));
+        HFONT hBold = CreateFontIndirect(&font);
+        if (hBold != NULL) {
+            m_boldFont.Attach(hBold);
+        }
         m_smallFont.CreatePointFont(80, "MS Sans Serif");
     }
     if (m_boldFont.GetSafeHandle() == NULL) {

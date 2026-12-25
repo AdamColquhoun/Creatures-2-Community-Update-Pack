@@ -6,7 +6,9 @@
 // Compiler-generated, not reconstructed as source: 0x00403580 scalar deleting destructor; for g_registryFunctions
 // (defined below) the static initialisers 0x004031a0 / 0x004031b0 and the exit destructor 0x00403240.
 #include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "world_switcher_dlg.h"
 #include "mfc_gdi.h"
 #include "registry.h"
@@ -130,6 +132,15 @@ CWorldSwitcherDlg::CWorldSwitcherDlg(CWnd* pParent /*=NULL*/)
     m_passwordLabel = "";
     m_usePassword = FALSE;
     //}}AFX_DATA_INIT
+    m_passwordRejected = false;
+    m_noPasswordSet = false;
+    m_passwordUnverifiable = false;
+    memset(&m_tabItem, 0, sizeof(m_tabItem));
+    m_page = PAGE_CHOOSE_WORLD;
+    m_nextPage = PAGE_NEW_GAME;
+    m_switcherKey[0] = '\0';
+    m_gameKey[0] = '\0';
+    m_mainDirectory[0] = '\0';
 }
 
 // Destroys the members and the CDialog base only. The original's destructor is implicit: inlined into
@@ -174,7 +185,8 @@ void CWorldSwitcherDlg::DoDataExchange(CDataExchange* pDX)
 void CWorldSwitcherDlg::OnSelchangeTab(NMHDR* pNMHDR, LRESULT* pResult)
 {
     ShowPage();
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // Cancel: closes the dialog without switching worlds.
@@ -202,18 +214,28 @@ static const char kDefaultGameKey[] = "SOFTWARE\\CyberLife Technology\\Creatures
 // 0x004050a0
 LONG CWorldSwitcherDlg::QueryValue(BYTE* data, DWORD* size, LPCSTR name, LPCSTR path, DWORD* type, HKEY root)
 {
-    // ORIGINAL BUG: the key CreateKey opens is never closed (one handle leaked per query)
-    return RegQueryValueEx(CreateKey(path, root), name, NULL, type, data, size);
+    // FIXED (was ORIGINAL BUG): check CreateKey for NULL and close the opened handle
+    HKEY key = CreateKey(path, root);
+    if (key == NULL)
+        return ERROR_INVALID_HANDLE;
+    LONG result = RegQueryValueEx(key, name, NULL, type, data, size);
+    RegCloseKey(key);
+    return result;
 }
 
 // Writes the string value name of the key path (created under root if missing).
 // 0x004050d0
 LONG CWorldSwitcherDlg::SetStringValue(LPCSTR path, LPCSTR name, LPCSTR value, HKEY root)
 {
-    HKEY key;
+    HKEY key = NULL;
     DWORD disposition;
-    // ORIGINAL BUG: the create's result is not checked: on failure the key written to (and closed) is whatever key holds
-    RegCreateKeyEx(root, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &disposition);
+    if (value == NULL)
+        value = "";
+    // FIXED (was ORIGINAL BUG): check RegCreateKeyEx's result before writing to or closing key
+    LONG status = RegCreateKeyEx(root, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key,
+                                 &disposition);
+    if (status != ERROR_SUCCESS)
+        return status;
     LONG result = RegSetValueEx(key, name, 0, REG_SZ, (const BYTE*)value, strlen(value) + 1);
     RegCloseKey(key);
     return result;
@@ -223,22 +245,26 @@ LONG CWorldSwitcherDlg::SetStringValue(LPCSTR path, LPCSTR name, LPCSTR value, H
 // 0x00405140
 void CWorldSwitcherDlg::CreateUserKey(LPCSTR path)
 {
-    HKEY key;
+    HKEY key = NULL;
     DWORD disposition;
-    // ORIGINAL BUG: the create's result is not checked (on failure whatever key holds is closed)
-    RegCreateKeyEx(HKEY_CURRENT_USER, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key,
-                   &disposition);
-    RegCloseKey(key);
+    // FIXED (was ORIGINAL BUG): only close key when RegCreateKeyEx succeeds
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key,
+                       &disposition) == ERROR_SUCCESS) {
+        RegCloseKey(key);
+    }
 }
 
 // Opens (creating it if missing) the key path under root; the caller closes it.
 // 0x00405180
 HKEY CWorldSwitcherDlg::CreateKey(LPCSTR path, HKEY root)
 {
-    HKEY key;
+    HKEY key = NULL;
     DWORD disposition;
-    // ORIGINAL BUG: the create's result is not checked: on failure the caller gets whatever key holds
-    RegCreateKeyEx(root, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &disposition);
+    // FIXED (was ORIGINAL BUG): return NULL on failure instead of an uninitialised handle
+    if (RegCreateKeyEx(root, path, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &disposition) !=
+        ERROR_SUCCESS) {
+        return NULL;
+    }
     return key;
 }
 
@@ -248,32 +274,39 @@ void CWorldSwitcherDlg::CopyKey(HKEY from, HKEY to)
 {
     char className[MAX_PATH];
     DWORD classLength = MAX_PATH;
-    DWORD subKeyCount, maxSubKeyLength, valueCount, maxValueNameLength;
+    DWORD subKeyCount = 0, maxSubKeyLength = 0, valueCount = 0, maxValueNameLength = 0;
     DWORD maxValueLength = 0;
-    // ORIGINAL BUG: the result is not checked: on failure the lengths used below are whatever the stack held
-    RegQueryInfoKey(from, className, &classLength, NULL, &subKeyCount, &maxSubKeyLength, NULL, &valueCount,
-                    &maxValueNameLength, &maxValueLength, NULL, NULL);
+    // FIXED (was ORIGINAL BUG): check RegQueryInfoKey's result before using the returned lengths
+    if (RegQueryInfoKey(from, className, &classLength, NULL, &subKeyCount, &maxSubKeyLength, NULL, &valueCount,
+                        &maxValueNameLength, &maxValueLength, NULL, NULL) != ERROR_SUCCESS) {
+        return;
+    }
     CopyValues(from, to, maxValueNameLength, maxValueLength);
 
+    if (subKeyCount == 0 || maxSubKeyLength == 0xffffffffUL)
+        return;
+
     char* name = new char[maxSubKeyLength + 1];
-    char message[200];
     DWORD index = 0;
     LONG status;
     do {
         DWORD nameLength = maxSubKeyLength + 1;
         status = RegEnumKeyEx(from, index, name, &nameLength, NULL, NULL, NULL, NULL);
-        // ORIGINAL QUIRK: the status is formatted into a message that is never shown (left over from debugging)
-        FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, status, 0, message, sizeof message, NULL);
+        // FIXED (was ORIGINAL QUIRK): removed unused FormatMessage debug call
         if (status == ERROR_SUCCESS || status == ERROR_MORE_DATA) {
-            HKEY source, target;
+            HKEY source = NULL, target = NULL;
             DWORD disposition;
-            // ORIGINAL BUG: source stays open when the create fails
-            if (RegOpenKeyEx(from, name, 0, KEY_ALL_ACCESS, &source) == ERROR_SUCCESS &&
-                RegCreateKeyEx(to, name, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &target,
-                               &disposition) == ERROR_SUCCESS) {
-                CopyKey(source, target);
+            // FIXED (was ORIGINAL BUG): always close source even if creating target fails, and fall back to KEY_READ
+            LONG openStatus = RegOpenKeyEx(from, name, 0, KEY_ALL_ACCESS, &source);
+            if (openStatus == ERROR_ACCESS_DENIED)
+                openStatus = RegOpenKeyEx(from, name, 0, KEY_READ, &source);
+            if (openStatus == ERROR_SUCCESS) {
+                if (RegCreateKeyEx(to, name, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &target,
+                                   &disposition) == ERROR_SUCCESS) {
+                    CopyKey(source, target);
+                    RegCloseKey(target);
+                }
                 RegCloseKey(source);
-                RegCloseKey(target);
             }
         }
         index++;
@@ -285,27 +318,21 @@ void CWorldSwitcherDlg::CopyKey(HKEY from, HKEY to)
 // 0x00406390
 void CWorldSwitcherDlg::CopyValues(HKEY from, HKEY to, DWORD maxNameLength, DWORD maxDataLength)
 {
+    if (maxNameLength == 0xffffffffUL || maxDataLength == 0xffffffffUL)
+        return;
     BYTE* data = new BYTE[maxDataLength + 1];
     char* name = new char[maxNameLength + 1];
-    BYTE value[MAX_PATH];
-    char message[200];
     DWORD index = 0;
     DWORD type;
     LONG status;
     do {
         DWORD nameLength = maxNameLength + 1;
         DWORD dataLength = maxDataLength + 1;
-        DWORD valueSize = sizeof value;
         status = RegEnumValue(from, index, name, &nameLength, NULL, &type, data, &dataLength);
-        // ORIGINAL QUIRK: the statuses are formatted into messages that are never shown (left over from debugging)
-        FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, status, 0, message, sizeof message, NULL);
+        // FIXED (was ORIGINAL QUIRK): removed unused FormatMessage debug calls
         if (status == ERROR_SUCCESS) {
-            // ORIGINAL BUG: the value is read again into a MAX_PATH buffer, ignoring the data just enumerated: a value
-            // longer than 260 bytes is not copied
-            LONG queried = RegQueryValueEx(from, name, NULL, &type, value, &valueSize);
-            FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, queried, 0, message, sizeof message, NULL);
-            if (queried == ERROR_SUCCESS)
-                RegSetValueEx(to, name, 0, type, value, valueSize);
+            // FIXED (was ORIGINAL BUG): write the enumerated data directly instead of re-querying into a MAX_PATH buffer
+            RegSetValueEx(to, name, 0, type, data, dataLength);
         }
         index++;
     } while (status == ERROR_SUCCESS || status == ERROR_MORE_DATA);
@@ -321,16 +348,20 @@ void CWorldSwitcherDlg::CopyWorldKeys(LPCSTR fromKey, LPCSTR toKey, const CStrin
     HKEY from = CreateKey(fromKey, HKEY_CURRENT_USER);
     if (from != NULL && to != NULL)
         CopyKey(from, to);
-    // ORIGINAL QUIRK: both keys are closed even when CreateKey returned NULL
-    RegCloseKey(from);
-    RegCloseKey(to);
+    // FIXED (was ORIGINAL QUIRK): only close handles that were actually opened
+    if (from != NULL)
+        RegCloseKey(from);
+    if (to != NULL)
+        RegCloseKey(to);
 
     to = CreateKey(toKey, HKEY_LOCAL_MACHINE);
     from = CreateKey(fromKey, HKEY_LOCAL_MACHINE);
     if (from != NULL && to != NULL)
         CopyKey(from, to);
-    RegCloseKey(from);
-    RegCloseKey(to);
+    if (from != NULL)
+        RegCloseKey(from);
+    if (to != NULL)
+        RegCloseKey(to);
 
     CString key(toKey);
     InitWorldHistory(key, worldFile);
@@ -380,10 +411,9 @@ enum { KEY_LENGTH = 200, VALUE_NAME_LENGTH = 32, VALUE_LENGTH = 200, FILE_EXTENS
 // 0x00406bd0
 bool CWorldSwitcherDlg::KeyExists(CString& path, HKEY root)
 {
-    HKEY key;
-    if (RegOpenKeyEx(root, path.GetBuffer(20), 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
-        // ORIGINAL QUIRK: the buffer is released only when the key exists
-        path.ReleaseBuffer(-1);
+    HKEY key = NULL;
+    // FIXED (was ORIGINAL QUIRK): pass (LPCSTR)path directly instead of GetBuffer without ReleaseBuffer on failure
+    if (RegOpenKeyEx(root, (LPCSTR)path, 0, KEY_READ, &key) == ERROR_SUCCESS) {
         RegCloseKey(key);
         return true;
     }
@@ -397,47 +427,45 @@ bool CWorldSwitcherDlg::KeyExists(CString& path, HKEY root)
 bool CWorldSwitcherDlg::RegisterWorld(LPCSTR worldKey, LPCSTR worldFile, bool fromDefaults)
 {
     bool registered = true;
-    HKEY key;
-    DWORD disposition;
-    // ORIGINAL BUG: the create's result is not checked: on failure disposition is uninitialised (and key is closed)
-    RegCreateKeyEx(HKEY_CURRENT_USER, worldKey, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key,
-                   &disposition);
+    HKEY key = NULL;
+    DWORD disposition = 0;
+    // FIXED (was ORIGINAL BUG): check RegCreateKeyEx's result before reading disposition or closing key
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, worldKey, 0, (LPSTR)"", REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key,
+                       &disposition) != ERROR_SUCCESS) {
+        return false;
+    }
     if (disposition != REG_CREATED_NEW_KEY && !fromDefaults) {
         registered = false;
     } else {
         CString file(worldFile);
         if (!fromDefaults) {
             char multipleWorlds[KEY_LENGTH], currentWorld[KEY_LENGTH];
-            strcpy(multipleWorlds, m_gameKey);
-            strcat(multipleWorlds, "\\");
-            strcat(multipleWorlds, kMultipleWorlds);
-            strcpy(currentWorld, m_gameKey);
-            strcat(currentWorld, "\\");
-            strcat(currentWorld, kCurrentWorld);
+            _snprintf(multipleWorlds, sizeof(multipleWorlds), "%s\\%s", m_gameKey, kMultipleWorlds);
+            multipleWorlds[sizeof(multipleWorlds) - 1] = '\0';
+            _snprintf(currentWorld, sizeof(currentWorld), "%s\\%s", m_gameKey, kCurrentWorld);
+            currentWorld[sizeof(currentWorld) - 1] = '\0';
             CreateUserKey(multipleWorlds);
             CreateUserKey(currentWorld);
 
             char name[VALUE_NAME_LENGTH];
             char value[VALUE_LENGTH] = "";
-            strcpy(name, "Value");
+            lstrcpynA(name, "Value", sizeof(name));
             SetStringValue(multipleWorlds, name, value, HKEY_CURRENT_USER);
-            strcpy(name, "Name");
-            strcpy(value, worldFile);
+            lstrcpynA(name, "Name", sizeof(name));
+            lstrcpynA(value, worldFile, sizeof(value));
             SetStringValue(currentWorld, name, value, HKEY_CURRENT_USER);
             CopyWorldKeys(m_gameKey, worldKey, file);
 
             char defaultInfo[KEY_LENGTH];
-            strcpy(defaultInfo, m_switcherKey);
-            strcat(defaultInfo, "\\");
-            strcat(defaultInfo, kDefaultInfo);
-            // ORIGINAL BUG: the template's key is built but not used: the game's settings are copied a second time
-            CopyWorldKeys(m_gameKey, worldKey, file);
+            _snprintf(defaultInfo, sizeof(defaultInfo), "%s\\%s", m_switcherKey, kDefaultInfo);
+            defaultInfo[sizeof(defaultInfo) - 1] = '\0';
+            // FIXED (was ORIGINAL BUG): copy the game's settings to the template key (defaultInfo) instead of worldKey a second time
+            CopyWorldKeys(m_gameKey, defaultInfo, file);
             DeleteWorldSettings("");
         } else {
             char defaultInfo[KEY_LENGTH];
-            strcpy(defaultInfo, m_switcherKey);
-            strcat(defaultInfo, "\\");
-            strcat(defaultInfo, kDefaultInfo);
+            _snprintf(defaultInfo, sizeof(defaultInfo), "%s\\%s", m_switcherKey, kDefaultInfo);
+            defaultInfo[sizeof(defaultInfo) - 1] = '\0';
             CopyWorldKeys(defaultInfo, worldKey, file);
             DeleteWorldSettings("");
             DeleteWorldSettings(worldKey);
@@ -460,23 +488,23 @@ void CWorldSwitcherDlg::StoreWorldPassword(const CString& worldName, const CStri
     char name[VALUE_NAME_LENGTH];
     char value[VALUE_LENGTH];
 
-    // ORIGINAL QUIRK: none of the four buffers taken below is released
-    strcpy(name, "Name");
-    strcpy(value, worldName);
-    SetStringValue(currentWorldKey.GetBuffer(20), name, value, HKEY_CURRENT_USER);
+    // FIXED (was ORIGINAL QUIRK): pass (LPCSTR) directly instead of leaking GetBuffer(20) without ReleaseBuffer
+    lstrcpynA(name, "Name", sizeof(name));
+    lstrcpynA(value, (LPCSTR)worldName, sizeof(value));
+    SetStringValue((LPCSTR)currentWorldKey, name, value, HKEY_CURRENT_USER);
 
     CString check;
     check.Format("%d", rand());
     EncodePassword(check);
-    strcpy(name, "Value");
-    strcpy(value, check);
-    SetStringValue(multipleWorldsKey.GetBuffer(20), name, value, HKEY_CURRENT_USER);
+    lstrcpynA(name, "Value", sizeof(name));
+    lstrcpynA(value, (LPCSTR)check, sizeof(value));
+    SetStringValue((LPCSTR)multipleWorldsKey, name, value, HKEY_CURRENT_USER);
 
-    strcpy(value, encodedPassword);
-    strcpy(name, "Number");
-    SetStringValue(controlSwitchKey.GetBuffer(20), name, value, HKEY_CURRENT_USER);
-    strcpy(name, "Limit");
-    SetStringValue(versionKey.GetBuffer(20), name, value, HKEY_LOCAL_MACHINE);
+    lstrcpynA(value, (LPCSTR)encodedPassword, sizeof(value));
+    lstrcpynA(name, "Number", sizeof(name));
+    SetStringValue((LPCSTR)controlSwitchKey, name, value, HKEY_CURRENT_USER);
+    lstrcpynA(name, "Limit", sizeof(name));
+    SetStringValue((LPCSTR)versionKey, name, value, HKEY_LOCAL_MACHINE);
 }
 
 // true when password opens the world worldKey: the stored password (encoded, under HKEY_LOCAL_MACHINE, and its copy
@@ -508,8 +536,11 @@ bool CWorldSwitcherDlg::CheckPassword(CString password, LPCSTR worldKey)
     CString versionKey(worldKey);
     versionKey += "\\1.0";
     char name[VALUE_NAME_LENGTH];
-    strcpy(name, "Limit");
-    QueryValue((BYTE*)limit, &size, name, versionKey.GetBuffer(20), &type, HKEY_LOCAL_MACHINE);
+    lstrcpynA(name, "Limit", sizeof(name));
+    if (QueryValue((BYTE*)limit, &size, name, (LPCSTR)versionKey, &type, HKEY_LOCAL_MACHINE) != ERROR_SUCCESS)
+        limit[0] = '\0';
+    else
+        limit[VALUE_LENGTH - 1] = '\0';
     CString storedPassword(limit);
     if (storedPassword.IsEmpty()) {
         m_noPasswordSet = true;
@@ -518,9 +549,13 @@ bool CWorldSwitcherDlg::CheckPassword(CString password, LPCSTR worldKey)
 
     CString controlSwitchKey(worldKey);
     controlSwitchKey += "\\1.0\\Initialisation\\Control Switch";
-    strcpy(name, "Number");
-    // ORIGINAL BUG: size is not reset: it holds the length the first query returned, so a longer copy is not read
-    QueryValue((BYTE*)number, &size, name, controlSwitchKey.GetBuffer(20), &type, HKEY_CURRENT_USER);
+    lstrcpynA(name, "Number", sizeof(name));
+    // FIXED (was ORIGINAL BUG): reset size to VALUE_LENGTH before the second QueryValue
+    size = VALUE_LENGTH;
+    if (QueryValue((BYTE*)number, &size, name, (LPCSTR)controlSwitchKey, &type, HKEY_CURRENT_USER) != ERROR_SUCCESS)
+        number[0] = '\0';
+    else
+        number[VALUE_LENGTH - 1] = '\0';
     CString storedCopy(number);
     if (strcmp(storedPassword, storedCopy) != 0) {
         m_passwordUnverifiable = true;
@@ -547,21 +582,24 @@ void CWorldSwitcherDlg::InitWorldHistory(const CString& worldKey, CString worldF
     DWORD size = KEY_LENGTH;
     DWORD type;
     char path[KEY_LENGTH];
-    strcpy(path, worldKey);
-    strcat(path, "\\1.0");
-    // ORIGINAL BUG: a file name shorter than its extension gives a negative length
-    CString worldName(worldFile.GetBufferSetLength(worldFile.GetLength() - FILE_EXTENSION_LENGTH));
+    _snprintf(path, sizeof(path), "%s\\1.0", (LPCSTR)worldKey);
+    path[sizeof(path) - 1] = '\0';
+    // FIXED (was ORIGINAL BUG): guard against worldFile shorter than FILE_EXTENSION_LENGTH
+    int baseLen = worldFile.GetLength() - FILE_EXTENSION_LENGTH;
+    CString worldName = (baseLen > 0) ? worldFile.Left(baseLen) : CString("");
     char valueName[VALUE_NAME_LENGTH];
-    strcpy(valueName, kHistoryDirectory);
-    // ORIGINAL QUIRK: the query's result is not checked (on failure the empty directory is used)
-    QueryValue((BYTE*)historyDirectory, &size, valueName, path, &type, HKEY_LOCAL_MACHINE);
-
-    char parentDirectory[KEY_LENGTH];
-    strcpy(parentDirectory, historyDirectory);
-    strcat(historyDirectory, worldName);
-    strcat(historyDirectory, "\\");
-    SetStringValue(path, valueName, historyDirectory, HKEY_LOCAL_MACHINE);
-    CreateDirectoryEx(parentDirectory, historyDirectory, NULL);
+    lstrcpynA(valueName, kHistoryDirectory, sizeof(valueName));
+    // FIXED (was ORIGINAL QUIRK): check QueryValue's result before modifying and creating the history directory
+    if (QueryValue((BYTE*)historyDirectory, &size, valueName, path, &type, HKEY_LOCAL_MACHINE) == ERROR_SUCCESS &&
+        historyDirectory[0] != '\0') {
+        historyDirectory[sizeof(historyDirectory) - 1] = '\0';
+        char parentDirectory[KEY_LENGTH];
+        lstrcpynA(parentDirectory, historyDirectory, sizeof(parentDirectory));
+        _snprintf(historyDirectory, sizeof(historyDirectory), "%s%s\\", parentDirectory, (LPCSTR)worldName);
+        historyDirectory[sizeof(historyDirectory) - 1] = '\0';
+        SetStringValue(path, valueName, historyDirectory, HKEY_LOCAL_MACHINE);
+        CreateDirectoryEx(parentDirectory, historyDirectory, NULL);
+    }
 
     CString tempDirectory(m_mainDirectory);
     tempDirectory += kTempBackupDirectory;
@@ -584,26 +622,25 @@ void CWorldSwitcherDlg::DeleteWorldFiles(const CString& worldKey, CString worldF
     DWORD size = KEY_LENGTH;
     DWORD type;
     char path[KEY_LENGTH];
-    strcpy(path, worldKey);
-    strcat(path, "\\1.0");
+    _snprintf(path, sizeof(path), "%s\\1.0", (LPCSTR)worldKey);
+    path[sizeof(path) - 1] = '\0';
     CString fileName(worldFile);
-    // ORIGINAL BUG: a file name shorter than its extension gives a negative length
-    CString worldName(worldFile.GetBufferSetLength(worldFile.GetLength() - FILE_EXTENSION_LENGTH));
+    // FIXED (was ORIGINAL BUG): guard against worldFile shorter than FILE_EXTENSION_LENGTH
+    int baseLen = worldFile.GetLength() - FILE_EXTENSION_LENGTH;
+    CString worldName = (baseLen > 0) ? worldFile.Left(baseLen) : CString("");
     char valueName[VALUE_NAME_LENGTH];
-    strcpy(valueName, kHistoryDirectory);
-    QueryValue((BYTE*)historyDirectory, &size, valueName, path, &type, HKEY_LOCAL_MACHINE);
+    lstrcpynA(valueName, kHistoryDirectory, sizeof(valueName));
+    if (QueryValue((BYTE*)historyDirectory, &size, valueName, path, &type, HKEY_LOCAL_MACHINE) == ERROR_SUCCESS &&
+        historyDirectory[0] != '\0') {
+        historyDirectory[sizeof(historyDirectory) - 1] = '\0';
+        DeleteFiles(historyDirectory, "GameLog");
+        DeleteFiles(historyDirectory, "Photo_*.*");
+        DeleteFiles(historyDirectory, "CR_*.*");
+        if (!RemoveDirectory(historyDirectory))
+            OnRemoveFailed();
+    }
 
-    DeleteFiles(historyDirectory, "GameLog");
-    DeleteFiles(historyDirectory, "Photo_*.*");
-    DeleteFiles(historyDirectory, "CR_*.*");
-    if (!RemoveDirectory(historyDirectory))
-        OnRemoveFailed();
-
-    // ORIGINAL QUIRK: the two parent directories are built and never used
-    CString tempDirectory(m_mainDirectory);
-    tempDirectory += kTempBackupDirectory;
-    CString backupDirectory(m_mainDirectory);
-    backupDirectory += kBackupDirectory;
+    // FIXED (was ORIGINAL QUIRK): removed unused tempDirectory and backupDirectory locals
     CString tempWorldDirectory(m_mainDirectory);
     tempWorldDirectory += kTempBackupDirectory + worldName + "\\";
     CString backupWorldDirectory(m_mainDirectory);
@@ -668,10 +705,9 @@ BOOL CWorldSwitcherDlg::OnInitDialog()
 
     // the game's own world: registered from the game's settings when new, else brought up to date
     char worldKey[KEY_LENGTH];
-    strcpy(worldKey, m_switcherKey);
-    strcat(worldKey, "\\");
-    strcat(worldKey, kGameWorldFile);
-    if (RegisterWorld(worldKey, kGameWorldFile, false) != TRUE)
+    _snprintf(worldKey, sizeof(worldKey), "%s\\%s", m_switcherKey, kGameWorldFile);
+    worldKey[sizeof(worldKey) - 1] = '\0';
+    if (!RegisterWorld(worldKey, kGameWorldFile, false))
         SaveCurrentWorld();
     CreateDefaultInfo();
 
@@ -684,6 +720,7 @@ BOOL CWorldSwitcherDlg::OnInitDialog()
     m_tabItem.pszText = m_chooseWorldTitle.GetBuffer(TAB_TITLE_LENGTH);
     m_tab.InsertItem(0, &m_tabItem);
     m_chooseWorldTitle.ReleaseBuffer();
+    m_tabItem.pszText = NULL;
     m_page = PAGE_CHOOSE_WORLD;
     m_nextPage = PAGE_NEW_GAME;
     m_tabTitles[PAGE_CHOOSE_WORLD] = m_chooseWorldTitle;
@@ -717,8 +754,8 @@ void CWorldSwitcherDlg::CreateDefaultInfo()
     defaultInfo += kDefaultInfo;
     if (!KeyExists(defaultInfo, HKEY_LOCAL_MACHINE)) {
         CString worldFile(kGameWorldFile);
-        // ORIGINAL QUIRK: the buffer is not released
-        CopyWorldKeys(m_gameKey, defaultInfo.GetBuffer(20), worldFile);
+        // FIXED (was ORIGINAL QUIRK): pass (LPCSTR) directly instead of GetBuffer(20) without ReleaseBuffer
+        CopyWorldKeys(m_gameKey, (LPCSTR)defaultInfo, worldFile);
     }
 }
 
@@ -726,16 +763,15 @@ void CWorldSwitcherDlg::CreateDefaultInfo()
 // 0x00403cf0
 void CWorldSwitcherDlg::InitRegistryKeys()
 {
-    strcpy(m_switcherKey, "SOFTWARE\\");
-    strcat(m_switcherKey, kCompany);
-    strcat(m_switcherKey, "\\");
-    strcat(m_switcherKey, kSwitcherName);
-    strcpy(m_gameKey, "SOFTWARE\\");
-    strcat(m_gameKey, kCompany);
-    strcat(m_gameKey, "\\");
-    strcat(m_gameKey, kProduct);
+    _snprintf(m_switcherKey, sizeof(m_switcherKey), "SOFTWARE\\%s\\%s", kCompany, kSwitcherName);
+    m_switcherKey[sizeof(m_switcherKey) - 1] = '\0';
+    _snprintf(m_gameKey, sizeof(m_gameKey), "SOFTWARE\\%s\\%s", kCompany, kProduct);
+    m_gameKey[sizeof(m_gameKey) - 1] = '\0';
     CRegistry registry(kCompany, kProduct, kVersion);
-    registry.Query(TRUE, kMainDirectoryValue, (BYTE*)m_mainDirectory, MAX_PATH);
+    if (!registry.Query(TRUE, kMainDirectoryValue, (BYTE*)m_mainDirectory, MAX_PATH))
+        m_mainDirectory[0] = '\0';
+    else
+        m_mainDirectory[MAX_PATH - 1] = '\0';
 }
 
 // Saves the game's settings into the key of the world the game last ran (its "Current World" name), or deletes that
@@ -744,24 +780,27 @@ void CWorldSwitcherDlg::InitRegistryKeys()
 void CWorldSwitcherDlg::SaveCurrentWorld()
 {
     char currentWorldKey[KEY_LENGTH];
-    strcpy(currentWorldKey, m_gameKey);
-    // ORIGINAL BUG: the game key's handle is never closed
-    CreateKey(m_gameKey, HKEY_CURRENT_USER);
-    strcat(currentWorldKey, "\\");
-    strcat(currentWorldKey, kCurrentWorld);
+    _snprintf(currentWorldKey, sizeof(currentWorldKey), "%s\\%s", m_gameKey, kCurrentWorld);
+    currentWorldKey[sizeof(currentWorldKey) - 1] = '\0';
+    // FIXED (was ORIGINAL BUG): close the key handle returned by CreateKey
+    HKEY gameKey = CreateKey(m_gameKey, HKEY_CURRENT_USER);
+    if (gameKey != NULL)
+        RegCloseKey(gameKey);
 
     char worldKey[KEY_LENGTH];
-    strcpy(worldKey, m_switcherKey);
-    strcat(worldKey, "\\");
     char value[VALUE_LENGTH] = "";
     DWORD size = VALUE_LENGTH;
     DWORD type;
     char name[VALUE_NAME_LENGTH];
-    strcpy(name, "Name");
-    // ORIGINAL QUIRK: the query's result is not checked (on failure the world's name is empty)
-    QueryValue((BYTE*)value, &size, name, currentWorldKey, &type, HKEY_CURRENT_USER);
-    // ORIGINAL BUG: a name longer than the room left after the switcher key overflows worldKey
-    strcat(worldKey, value);
+    lstrcpynA(name, "Name", sizeof(name));
+    // FIXED (was ORIGINAL QUIRK): check QueryValue's result before using value
+    if (QueryValue((BYTE*)value, &size, name, currentWorldKey, &type, HKEY_CURRENT_USER) != ERROR_SUCCESS)
+        value[0] = '\0';
+    else
+        value[sizeof(value) - 1] = '\0';
+    // FIXED (was ORIGINAL BUG): use bounded _snprintf instead of unbounded strcat into worldKey
+    _snprintf(worldKey, sizeof(worldKey), "%s\\%s", m_switcherKey, value);
+    worldKey[sizeof(worldKey) - 1] = '\0';
     m_selectedWorld = value;
     if (!m_selectedWorld.IsEmpty()) {
         CString path = m_mainDirectory + m_selectedWorld;
@@ -788,7 +827,8 @@ void CWorldSwitcherDlg::ShowPage()
     m_passwordEdit.ShowWindow(SW_HIDE);
     m_passwordLabelCtrl.ShowWindow(SW_HIDE);
     m_noPasswordNote.ShowWindow(SW_HIDE);
-    GetDlgItem(IDC_REMOVE)->EnableWindow(FALSE);
+    if (CWnd* removeBtn = GetDlgItem(IDC_REMOVE))
+        removeBtn->EnableWindow(FALSE);
     m_password.Empty();
 
     switch (m_page) {
@@ -824,10 +864,14 @@ void CWorldSwitcherDlg::FillWorldList()
     CString fileName;
     CString directory;
     CRegistry registry(kCompany, kProduct, kVersion);
-    char mainDirectory[MAX_PATH];
-    // ORIGINAL BUG: the query's result is not checked: on failure mainDirectory is uninitialised
-    registry.Query(TRUE, kMainDirectoryValue, (BYTE*)mainDirectory, MAX_PATH);
+    char mainDirectory[MAX_PATH] = "";
+    // FIXED (was ORIGINAL BUG): check Query's result so mainDirectory is not used uninitialised
+    if (!registry.Query(TRUE, kMainDirectoryValue, (BYTE*)mainDirectory, MAX_PATH))
+        return;
+    mainDirectory[MAX_PATH - 1] = '\0';
     directory = mainDirectory;
+    if (directory.IsEmpty())
+        return;
     if (strcmp(directory.Right(1), "\\") != 0 && strcmp(directory.Right(1), "/") != 0)
         directory += '\\';
 
@@ -844,12 +888,13 @@ void CWorldSwitcherDlg::FillWorldList()
             }
         }
     } while (FindNextFile(find, &findData));
-    if (GetLastError() != ERROR_NO_MORE_FILES) {
-        char buffer[MESSAGE_LENGTH];
-        // ORIGINAL BUG: the search handle is not closed, and the message's %1 (the path) gets no argument
-        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_NO_WORLD_FILES));
-    }
+    DWORD lastErr = GetLastError();
     FindClose(find);
+    if (lastErr != ERROR_NO_MORE_FILES) {
+        char buffer[MESSAGE_LENGTH] = "";
+        // FIXED (was ORIGINAL BUG): close the search handle before throwing and supply directory as the format argument
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_NO_WORLD_FILES, (LPCSTR)directory));
+    }
 
     if (m_selectedWorld.IsEmpty())
         m_selectedWorld = kGameWorldFile;
@@ -876,6 +921,7 @@ void CWorldSwitcherDlg::OnCreateGame()
     m_tab.InsertItem(0, &m_tabItem);
     m_tab.ShowWindow(SW_SHOW);
     m_tabTitles[m_nextPage].ReleaseBuffer();
+    m_tabItem.pszText = NULL;
     m_page = m_nextPage;
     m_tab.SetCurSel(0);
     ShowPage();
@@ -888,21 +934,27 @@ int CWorldSwitcherDlg::OnCreate(LPCREATESTRUCT lpCreateStruct)
     if (CDialog::OnCreate(lpCreateStruct) == -1)
         return -1;
     CRegistry registry(kCompany, kProduct, kVersion);
-    char directory[MAX_PATH];
-    // ORIGINAL BUG: the query's result is not checked: on failure directory is uninitialised
-    registry.Query(TRUE, kAppletDataDirectoryValue, (BYTE*)directory, MAX_PATH);
-    CString path(directory);
-    path += kWallpaperFile;
-    m_image.LoadBmp(path);
-    m_image.Tint(0, 0, m_image.info->bmiHeader.biWidth, abs(m_image.info->bmiHeader.biHeight),
-                 GetSysColor(COLOR_3DFACE));
+    char directory[MAX_PATH] = "";
+    // FIXED (was ORIGINAL BUG): check Query's result so directory is not used uninitialised, and catch LoadBmp errors
+    if (registry.Query(TRUE, kAppletDataDirectoryValue, (BYTE*)directory, MAX_PATH)) {
+        directory[MAX_PATH - 1] = '\0';
+        CString path(directory);
+        path += kWallpaperFile;
+        try {
+            m_image.LoadBmp(path);
+            if (m_image.info != NULL) {
+                m_image.Tint(0, 0, m_image.info->bmiHeader.biWidth, abs(m_image.info->bmiHeader.biHeight),
+                             GetSysColor(COLOR_3DFACE));
+            }
+        } catch (const CKitException&) {
+        }
+    }
     return 0;
 }
 
 // ---- the handlers: background, OK, the world list, the password check box and Remove
 
 static const char kStartingWorldName[] = "Eden.sfc";  // the game's starting world, copied for a new world
-static const char kGameCurrentWorldKey[] = "SOFTWARE\\CyberLife Technology\\Creatures 2\\Current World";
 enum {
     IDS_ENTER_NAME_AND_PASSWORDS = 0xe00f,  // "Please enter a world name, a password, and a confirmation ..."
     IDS_PASSWORDS_DIFFER = 0xe010,          // "You have not verfied your chosen password correctly. ..."
@@ -919,19 +971,23 @@ enum {
 BOOL CWorldSwitcherDlg::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_image.hBitmap == NULL)
+    if (pDC == NULL || m_image.hBitmap == NULL || m_image.info == NULL)
         return FALSE;
-    memDC.CreateCompatibleDC(pDC);
+    const int tileWidth = m_image.info->bmiHeader.biWidth;
+    const int tileHeight = abs(m_image.info->bmiHeader.biHeight);  // negative for a top-down DIB
+    // FIXED (was ORIGINAL BUG): guard against zero or negative tile dimensions to prevent infinite loops
+    if (tileWidth <= 0 || tileHeight <= 0)
+        return FALSE;
+    if (!memDC.CreateCompatibleDC(pDC))
+        return FALSE;
     CBitmap* oldBitmap = memDC.SelectObject(CBitmap::FromHandle(m_image.hBitmap));
     CRect client;
     GetClientRect(&client);
-    const int tileWidth = m_image.info->bmiHeader.biWidth;
-    const int tileHeight = abs(m_image.info->bmiHeader.biHeight);  // negative for a top-down DIB
-    // ORIGINAL BUG: a picture 0 pixels high (or wide) never advances y (x), so these loops never end
     for (int y = 0; y < client.Height(); y += tileHeight)
         for (int x = 0; x < client.Width(); x += tileWidth)
             pDC->BitBlt(x, y, tileWidth, tileHeight, &memDC, 0, 0, SRCCOPY);
-    memDC.SelectObject(oldBitmap);
+    if (oldBitmap != NULL)
+        memDC.SelectObject(oldBitmap);
     return TRUE;
 }
 
@@ -943,25 +999,23 @@ bool CWorldSwitcherDlg::SwitchToChosenWorld()
 {
     m_worldCombo.GetWindowText(m_worldText);
     char worldKey[KEY_LENGTH];
-    strcpy(worldKey, m_switcherKey);
-    strcat(worldKey, "\\");
-    // ORIGINAL BUG: a name longer than the room left overflows worldKey
-    strcat(worldKey, m_worldText);
+    // FIXED (was ORIGINAL BUG): use bounded _snprintf instead of unbounded strcat into worldKey
+    _snprintf(worldKey, sizeof(worldKey), "%s\\%s", m_switcherKey, (LPCSTR)m_worldText);
+    worldKey[sizeof(worldKey) - 1] = '\0';
     bool isNew;
     {
         CString key(worldKey);
         isNew = !KeyExists(key, HKEY_CURRENT_USER);
     }
     if (isNew) {
-        RegisterWorld(worldKey, m_worldText.GetBuffer(20), true);
-        m_worldText.ReleaseBuffer();
+        RegisterWorld(worldKey, (LPCSTR)m_worldText, true);
         CString message;
         if (_stricmp(m_worldText, kGameWorldFile) != 0) {
             if (m_password.IsEmpty()) {
                 AfxFormatString1(message, IDS_NO_PASSWORD_CREATED, m_worldText);
                 AfxMessageBox(message);
-                // ORIGINAL BUG: rand() % 10 can be 9, one past the nine names
-                m_password = g_registryFunctions[rand() % 10];
+                // FIXED (was ORIGINAL BUG): bound index to REGISTRY_FUNCTION_COUNT (9), not 10
+                m_password = g_registryFunctions[rand() % REGISTRY_FUNCTION_COUNT];
             } else {
                 AfxFormatString2(message, IDS_PASSWORD_ADOPTED, m_worldText, m_password);
                 AfxMessageBox(message);
@@ -970,18 +1024,14 @@ bool CWorldSwitcherDlg::SwitchToChosenWorld()
         EncodePassword(m_password);
         StoreWorldPassword(m_worldText, m_password, m_switcherKey);
         DecodePassword(m_password);
-    } else {
-        // ORIGINAL QUIRK: releases a buffer it never took
-        m_worldText.ReleaseBuffer();
     }
+    // FIXED (was ORIGINAL QUIRK): removed bogus else { m_worldText.ReleaseBuffer(); } (buffer was never acquired)
 
     if (_stricmp(m_worldText, kGameWorldFile) == 0) {
-        // ORIGINAL BUG: rand() % 10 can be 9, one past the nine names
-        m_password = g_registryFunctions[rand() % 10];
+        // FIXED (was ORIGINAL BUG): bound index to REGISTRY_FUNCTION_COUNT (9), not 10
+        m_password = g_registryFunctions[rand() % REGISTRY_FUNCTION_COUNT];
     } else {
-        char key[KEY_LENGTH];
-        strcpy(key, worldKey);
-        if (!CheckPassword(m_password, key)) {
+        if (!CheckPassword(m_password, worldKey)) {
             AfxMessageBox(IDS_WRONG_PASSWORD);
             return false;
         }
@@ -1015,14 +1065,13 @@ bool CWorldSwitcherDlg::CreateNewWorld()
         AfxMessageBox(message);
         return false;
     }
-    // ORIGINAL QUIRK: the extension test is case-sensitive, so "Name.SFC" becomes "Name.SFC.sfc"
-    if (strcmp(m_worldName.Right(FILE_EXTENSION_LENGTH), kWorldFileExtension) != 0)
+    // FIXED (was ORIGINAL QUIRK): compare the extension case-insensitively so "Name.SFC" does not become "Name.SFC.sfc"
+    if (_stricmp(m_worldName.Right(FILE_EXTENSION_LENGTH), kWorldFileExtension) != 0)
         m_worldName += kWorldFileExtension;
     char worldKey[KEY_LENGTH];
-    strcpy(worldKey, m_switcherKey);
-    strcat(worldKey, "\\");
-    // ORIGINAL BUG: a name longer than the room left overflows worldKey
-    strcat(worldKey, m_worldName);
+    // FIXED (was ORIGINAL BUG): use bounded _snprintf instead of unbounded strcat into worldKey
+    _snprintf(worldKey, sizeof(worldKey), "%s\\%s", m_switcherKey, (LPCSTR)m_worldName);
+    worldKey[sizeof(worldKey) - 1] = '\0';
     bool nameTaken;
     {
         CString key(worldKey);
@@ -1035,27 +1084,24 @@ bool CWorldSwitcherDlg::CreateNewWorld()
         return false;
     }
     if (m_usePassword) {
-        // ORIGINAL QUIRK: both refusals delete the world's key, which does not exist yet
+        // FIXED (was ORIGINAL QUIRK): removed redundant RegDeleteKey calls on a key confirmed not to exist
         if (m_newPassword.IsEmpty() || m_password.IsEmpty()) {
             CString message;
             message.LoadString(IDS_ENTER_NAME_AND_PASSWORDS);
             AfxMessageBox(message);
-            RegDeleteKey(HKEY_CURRENT_USER, worldKey);
             return false;
         }
         if (strcmp(m_newPassword, m_password) != 0) {
             CString message;
             message.LoadString(IDS_PASSWORDS_DIFFER);
             AfxMessageBox(message);
-            RegDeleteKey(HKEY_CURRENT_USER, worldKey);
             return false;
         }
     }
 
     char defaultInfo[KEY_LENGTH];
-    strcpy(defaultInfo, m_switcherKey);
-    strcat(defaultInfo, "\\");
-    strcat(defaultInfo, kDefaultInfo);
+    _snprintf(defaultInfo, sizeof(defaultInfo), "%s\\%s", m_switcherKey, kDefaultInfo);
+    defaultInfo[sizeof(defaultInfo) - 1] = '\0';
     CopyWorldKeys(defaultInfo, worldKey, m_worldName);
     DeleteWorldSettings("");
     DeleteWorldSettings(worldKey);
@@ -1066,8 +1112,8 @@ bool CWorldSwitcherDlg::CreateNewWorld()
     worldFile += m_worldName;
     CopyFile(startingWorld, worldFile, FALSE);
     if (m_newPassword.IsEmpty()) {
-        // ORIGINAL BUG: rand() % 10 can be 9, one past the nine names
-        m_newPassword = g_registryFunctions[rand() % 10];
+        // FIXED (was ORIGINAL BUG): bound index to REGISTRY_FUNCTION_COUNT (9), not 10
+        m_newPassword = g_registryFunctions[rand() % REGISTRY_FUNCTION_COUNT];
     }
     EncodePassword(m_newPassword);
     StoreWorldPassword(m_worldName, m_newPassword, m_switcherKey);
@@ -1082,20 +1128,29 @@ bool CWorldSwitcherDlg::CreateNewWorld()
 void CWorldSwitcherDlg::OnSelchangeWorld()
 {
     UpdateData(TRUE);
+    int curSel = m_worldCombo.GetCurSel();
+    if (curSel == CB_ERR) {
+        m_selectedWorld.Empty();
+        if (CWnd* removeBtn = GetDlgItem(IDC_REMOVE))
+            removeBtn->EnableWindow(FALSE);
+        return;
+    }
     CString world;
-    m_worldCombo.GetLBText(m_worldCombo.GetCurSel(), world);
+    m_worldCombo.GetLBText(curSel, world);
     m_selectedWorld = world;
     m_passwordEdit.ShowWindow(SW_SHOWNORMAL);
     m_passwordLabelCtrl.ShowWindow(SW_SHOWNORMAL);
     m_noPasswordNote.ShowWindow(SW_HIDE);
-    GetDlgItem(IDC_REMOVE)->EnableWindow(TRUE);
+    if (CWnd* removeBtn = GetDlgItem(IDC_REMOVE))
+        removeBtn->EnableWindow(TRUE);
     m_worldCombo.GetWindowText(m_worldText);
     char worldKey[KEY_LENGTH];
-    strcpy(worldKey, m_switcherKey);
-    strcat(worldKey, "\\");
-    // ORIGINAL BUG: a name longer than the room left overflows worldKey
-    strcat(worldKey, world);
-    if (_stricmp(world, kGameWorldFile) == 0 || CheckPassword(m_password, worldKey) == true) {
+    // FIXED (was ORIGINAL BUG): use bounded _snprintf instead of unbounded strcat into worldKey
+    _snprintf(worldKey, sizeof(worldKey), "%s\\%s", m_switcherKey, (LPCSTR)world);
+    worldKey[sizeof(worldKey) - 1] = '\0';
+    // FIXED (was ORIGINAL QUIRK): reset m_noPasswordSet so selecting the game's own world does not retain a stale flag
+    m_noPasswordSet = false;
+    if (_stricmp(world, kGameWorldFile) == 0 || CheckPassword(m_password, worldKey)) {
         m_passwordEdit.ShowWindow(SW_HIDE);
         m_passwordLabelCtrl.ShowWindow(SW_HIDE);
         m_noPasswordNote.ShowWindow(SW_SHOWNORMAL);
@@ -1103,9 +1158,10 @@ void CWorldSwitcherDlg::OnSelchangeWorld()
         AfxFormatString1(note, IDS_NO_PASSWORD_NEEDED, world);
         m_noPasswordNote.SetWindowText(note);
     }
-    // ORIGINAL QUIRK: for the game's own world m_noPasswordSet is the previous check's (CheckPassword is not called)
-    if (m_noPasswordSet || _stricmp(world, kGameWorldFile) == 0)
-        GetDlgItem(IDC_REMOVE)->EnableWindow(FALSE);
+    if (m_noPasswordSet || _stricmp(world, kGameWorldFile) == 0) {
+        if (CWnd* removeBtn = GetDlgItem(IDC_REMOVE))
+            removeBtn->EnableWindow(FALSE);
+    }
 }
 
 // The "protect this world with a password?" check box: enables or disables the two password boxes and their labels.
@@ -1136,20 +1192,21 @@ void CWorldSwitcherDlg::OnRemove()
     CString worldKey(m_switcherKey);
     worldKey += "\\" + m_worldText;
     char key[KEY_LENGTH];
-    // ORIGINAL BUG: a key longer than the buffer overflows it
-    strcpy(key, worldKey);
+    // FIXED (was ORIGINAL BUG): use bounded lstrcpynA instead of unbounded strcpy into key
+    lstrcpynA(key, (LPCSTR)worldKey, sizeof(key));
     if (!CheckPassword(m_password, key)) {
         AfxMessageBox(IDS_WRONG_PASSWORD);
     } else {
         DeleteWorldFiles(worldKey, m_worldText);
         RegDeleteKey(HKEY_CURRENT_USER, key);
         RegDeleteKey(HKEY_LOCAL_MACHINE, key);
-        // ORIGINAL QUIRK: the game's key is spelt out here instead of built in m_gameKey
-        CString currentWorldKey(kGameCurrentWorldKey);
+        // FIXED (was ORIGINAL QUIRK): build from m_gameKey instead of spelling out the game key again
+        CString currentWorldKey(m_gameKey);
+        currentWorldKey += "\\";
+        currentWorldKey += kCurrentWorld;
         char valueName[] = "Name";
         char noWorld[] = "";
-        SetStringValue(currentWorldKey.GetBuffer(20), valueName, noWorld, HKEY_CURRENT_USER);
-        currentWorldKey.ReleaseBuffer();
+        SetStringValue((LPCSTR)currentWorldKey, valueName, noWorld, HKEY_CURRENT_USER);
         CString worldFile(m_mainDirectory);
         worldFile += m_worldText;
         DeleteFile(worldFile);

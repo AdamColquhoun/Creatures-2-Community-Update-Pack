@@ -131,16 +131,19 @@ CRuntimeClass* CBaseSheet::GetRuntimeClass() const
 }
 
 // Stores the caption and the registry key name/version; the window itself is made later by Create.
-// ORIGINAL BUG: m_onTop, m_paused and m_hasOwner are not initialised. m_onTop is only set from the registry
-// if an "On Top" value exists, so on first run the window's topmost state (and the value saved) is whatever was in memory.
+// FIXED (was ORIGINAL BUG): initialise m_onTop, m_paused and m_hasOwner to FALSE so first-run state is deterministic
 // 0x004015d0
 CBaseSheet::CBaseSheet(LPCSTR pszCaption, CWnd* pParentWnd, LPCSTR pszKey, LPCSTR pszVersion)
     : CPropertySheet(pszCaption, pParentWnd, 0)
 {
+    m_game.buffer = NULL;
     m_title = pszCaption;
     m_key = pszKey;
     m_version = pszVersion;
     m_appletId = -1;
+    m_onTop = FALSE;
+    m_paused = FALSE;
+    m_hasOwner = FALSE;
 }
 
 // Hook for derived sheets once the game is connected; the base sheet has nothing to add.
@@ -183,7 +186,7 @@ const AFX_MSGMAP* CBaseSheet::GetMessageMap() const
 int CBaseSheet::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
     CString keyName;
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
 
     if (Default() == -1) {
         return -1;
@@ -202,8 +205,10 @@ int CBaseSheet::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
         m_background.LoadBmp(GetDirectory(3) + "wallpaper.bmp");
 
-        const BITMAPINFOHEADER& header = m_background.info->bmiHeader;
-        m_background.Tint(0, 0, header.biWidth, abs(header.biHeight), GetSysColor(COLOR_3DFACE));
+        if (m_background.info != NULL) {
+            const BITMAPINFOHEADER& header = m_background.info->bmiHeader;
+            m_background.Tint(0, 0, header.biWidth, abs(header.biHeight), GetSysColor(COLOR_3DFACE));
+        }
     } catch (CKitException e) {
         e.Show();
         return -1;
@@ -238,7 +243,7 @@ void CBaseSheet::OnClose()
 // 0x00401b80
 void CBaseSheet::OnDestroy()
 {
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
 
     if (m_hWnd != NULL) {
         SaveSettings();
@@ -253,7 +258,7 @@ void CBaseSheet::OnDestroy()
 // 0x00401c00
 BOOL CBaseSheet::SetGameDirectory()
 {
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     CString dir;
 
     try {
@@ -305,9 +310,12 @@ CString CBaseSheet::GetDirectory(int which)
     case 7:
         valueName = "Eggs Directory";
         break;
-    default:
-        // ORIGINAL QUIRK: an unknown index leaves the value name empty, so the key's default value is read
-        break;
+    default: {
+        // FIXED (was ORIGINAL QUIRK): reject unknown directory indices instead of querying the key's default value
+        CKitException error;
+        FormatResourceString(error.message, IDS_NO_REGISTRY_ENTRY);
+        throw error;
+    }
     }
 
     keyName = CString(kGameSettingsKey);
@@ -455,11 +463,11 @@ void CBaseSheet::RestoreSettings()
     m_settings.QueryBinary8("Location", (BYTE*)&topLeft);
     m_settings.QueryDword("On Top", (DWORD*)&m_onTop);
 
-    // ORIGINAL QUIRK: right / bottom are inclusive (one pixel short), so the clamp lets the window overhang by a pixel
+    // FIXED (was ORIGINAL QUIRK): right / bottom are exclusive, so use topLeft + width/height without - 1
     rect.left = topLeft.x;
-    rect.right = topLeft.x + width - 1;
+    rect.right = topLeft.x + width;
     rect.top = topLeft.y;
-    rect.bottom = topLeft.y + height - 1;
+    rect.bottom = topLeft.y + height;
     ClampToWorkArea(&rect);
 
     m_onTopButton.SetCheck(m_onTop != 0);
@@ -482,7 +490,7 @@ void CBaseSheet::UpdateOwner()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv ownr"));
-        m_hasOwner = (reply[0] != '0' && reply[0] != '\0') ? TRUE : FALSE;
+        m_hasOwner = (reply != NULL && reply[0] != '0' && reply[0] != '\0') ? TRUE : FALSE;
     } catch (...) {
         m_hasOwner = FALSE;
     }
@@ -494,7 +502,7 @@ void CBaseSheet::UpdatePaused()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv paus"));
-        m_paused = (reply[0] == '1') ? TRUE : FALSE;
+        m_paused = (reply != NULL && reply[0] == '1') ? TRUE : FALSE;
     } catch (...) {
     }
 }
@@ -506,7 +514,8 @@ void CBaseSheet::OnSize(UINT nType, int cx, int cy)
     Default();
 
     if (IsWindowVisible(m_hWnd) && nType == SIZE_RESTORED &&
-        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL) {
+        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL &&
+        m_onTopButton.m_hWnd != NULL) {
         RECT closeRect;
         RECT hideRect;
         RECT onTopRect;
@@ -580,6 +589,9 @@ void CBaseSheet::GetTitle(CString& title)
 // 0x00402990
 void CBaseSheet::HandleMessage(BYTE* message)
 {
+    if (message == NULL) {
+        return;
+    }
     BYTE* p = message;
 
     switch (*p++) {
@@ -612,9 +624,10 @@ void CBaseSheet::HandleMessage(BYTE* message)
             OnMessage9();
             break;
         case kEventPause:
-            // LOGIC NOTE: the message is only the 4 bytes of a long; after an applet "set id" (bytes 0-2) and the
-            // event byte, this pause flag would be read from beyond them. The game presumably never sends that combination.
-            SetPaused(p[1] != 0);
+            // Guard against reading past the 4-byte message buffer when preceded by kAppletSetId
+            if (p + 1 < message + 4) {
+                SetPaused(p[1] != 0);
+            }
             break;
         }
         break;

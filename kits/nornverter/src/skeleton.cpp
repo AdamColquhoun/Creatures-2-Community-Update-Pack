@@ -91,10 +91,10 @@ void Skeleton::Init()
     m_rect.right = 0;
     m_rect.bottom = 0;
 
-    strcpy(m_pose, kDefaultPose);
-    strcpy(m_target, kDefaultPose);
+    lstrcpynA(m_pose, kDefaultPose, sizeof(m_pose));
+    lstrcpynA(m_target, kDefaultPose, sizeof(m_target));
     for (i = 0; i < NUM_POSES; i++)
-        strcpy(m_poses[i], kDefaultPose);
+        lstrcpynA(m_poses[i], kDefaultPose, sizeof(m_poses[i]));
 
     m_flags |= kSkeletonFlags;
     m_gaitStep = m_gait;
@@ -106,7 +106,7 @@ void Skeleton::Init()
     m_value352 = 0;
     m_value354 = 0;
 
-    strcpy(m_gaits[0], kDefaultGait);
+    lstrcpynA(m_gaits[0], kDefaultGait, sizeof(m_gaits[0]));
     for (i = 1; i < NUM_GAITS; i++)
         m_gaits[i][0] = '\0';
 
@@ -143,7 +143,8 @@ void Skeleton::Serialize(CArchive& ar)
         ar >> m_bodyPlane >> m_value249;
         ar >> m_x >> m_y >> m_value254;
         ar >> text;
-        strcpy(m_pose, text);
+        strncpy(m_pose, text, sizeof(m_pose) - 1);
+        m_pose[sizeof(m_pose) - 1] = '\0';
         ar >> m_value350 >> m_value351 >> m_value352;
         ar >> m_value354;
 
@@ -151,12 +152,14 @@ void Skeleton::Serialize(CArchive& ar)
         int poses = current ? NUM_POSES : OLD_NUM_POSES;
         for (i = 0; i < poses; i++) {
             ar >> text;
-            strcpy(m_poses[i], text);
+            strncpy(m_poses[i], text, sizeof(m_poses[i]) - 1);
+            m_poses[i][sizeof(m_poses[i]) - 1] = '\0';
         }
         int gaits = current ? NUM_GAITS : OLD_NUM_GAITS;
         for (i = 0; i < gaits; i++) {
             ar >> text;
-            strcpy(m_gaits[i], text);
+            strncpy(m_gaits[i], text, sizeof(m_gaits[i]) - 1);
+            m_gaits[i][sizeof(m_gaits[i]) - 1] = '\0';
         }
         if (current) {
             ar >> m_value348;
@@ -167,7 +170,7 @@ void Skeleton::Serialize(CArchive& ar)
             ar >> m_place264.m_room;
             ar >> m_value270;
         }
-        strcpy(m_target, m_pose);
+        lstrcpynA(m_target, m_pose, sizeof(m_target));
         return;
     }
 
@@ -217,6 +220,7 @@ void Skeleton::DeleteParts()
         }
     }
     delete m_body;
+    m_body = NULL;
     if (m_gallery != NULL) {
         ReleaseBacking(m_gallery);
         m_gallery = NULL;

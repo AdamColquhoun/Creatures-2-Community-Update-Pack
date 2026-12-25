@@ -79,6 +79,10 @@ void MusicLayer::Update(float volume, float time, float rate, float value)
 
     for (int i = m_records.m_nSize - 1; i >= 0; --i) {
         MusicLayer::ControlledSound* record = (MusicLayer::ControlledSound*)m_records.m_pData[i];
+        if (record == NULL) {
+            m_records.RemoveAt(i, 1);
+            continue;
+        }
         if (g_soundManager->IsFinished(record->m_handle) == 0) {
             float recordVolume;
             float recordPan;
@@ -89,15 +93,17 @@ void MusicLayer::Update(float volume, float time, float rate, float value)
             g_soundManager->SetLevels(record->m_handle, attenuation, pan);
         } else {
             m_records.RemoveAt(i, 1);
-            if (record != NULL) {
-                record->Release();
-                operator delete(record);
-            }
+            record->Release();
+            operator delete(record);
         }
     }
 
     for (int i = m_blocks.m_nSize - 1; i >= 0; --i) {
         MusicLayer::QueuedSound* block = (MusicLayer::QueuedSound*)m_blocks.m_pData[i];
+        if (block == NULL) {
+            m_blocks.RemoveAt(i, 1);
+            continue;
+        }
         float blockVolume;
         float blockPan;
         float blockTime;
@@ -107,13 +113,13 @@ void MusicLayer::Update(float volume, float time, float rate, float value)
         if ((double)blockTime <= (double)kLookahead + (double)time) {
             int pan = PanToValue(blockPan);
             int attenuation = VolumeToAttenuation((float)((double)blockVolume * m_volume * volume));
-            int handle;
-            g_soundManager->Play(block->m_sound - kSoundIdBase, &handle, attenuation, pan, 0);  // ORIGINAL BUG: the result is ignored; if Play fails before setting it, `handle` is uninitialised and is recorded as if it were a real sound
-            AddRecord(handle, block->m_volume, block->m_pan);
-            m_blocks.RemoveAt(i, 1);
-            if (block != NULL) {
-                operator delete(block);
+            // FIXED (was ORIGINAL BUG): initialize handle and only call AddRecord when Play succeeds (returns 0).
+            int handle = -1;
+            if (g_soundManager->Play(block->m_sound - kSoundIdBase, &handle, attenuation, pan, 0) == 0) {
+                AddRecord(handle, block->m_volume, block->m_pan);
             }
+            m_blocks.RemoveAt(i, 1);
+            operator delete(block);
         }
     }
 }
@@ -193,10 +199,12 @@ void MusicLayer::PlaySound(float volume, float time, float rate, int sound, floa
     if (sound != -1) {
         int id = sound - 0x1000000;  // wave index + 0xff000000: the sound manager's id range for waves inside Music.mng
         if (effect == -1) {
-            int handle;
+            // FIXED (was ORIGINAL BUG): initialize handle and only call AddRecord when Play succeeds (returns 0).
+            int handle = -1;
             int attenuation = VolumeToAttenuation((float)((double)volume * m_volume));
-            g_soundManager->Play(id, &handle, attenuation, 0, 0);  // ORIGINAL BUG: result ignored; on failure `handle` may be left uninitialised (see Update)
-            AddRecord(handle, 0x3f800000, 0);  // 1.0f (0x3f800000): full volume, centre pan
+            if (g_soundManager->Play(id, &handle, attenuation, 0, 0) == 0) {
+                AddRecord(handle, 0x3f800000, 0);  // 1.0f (0x3f800000): full volume, centre pan
+            }
             return;
         }
         MusicEffect* fx = (MusicEffect*)g_musicPool.m_pData[effect];
@@ -207,13 +215,14 @@ void MusicLayer::PlaySound(float volume, float time, float rate, int sound, floa
             fx->Next(&fxVolume, &fxPan, &delay);
             int pan = PanToValue(fxPan);
             int attenuation = VolumeToAttenuation((float)((double)fxVolume * m_volume * volume));
-            int handle;
-            g_soundManager->Play(id, &handle, attenuation, pan, 0);
-            int volumeBits;
-            int panBits;
-            memcpy(&volumeBits, &fxVolume, 4);
-            memcpy(&panBits, &fxPan, 4);
-            AddRecord(handle, volumeBits, panBits);
+            int handle = -1;
+            if (g_soundManager->Play(id, &handle, attenuation, pan, 0) == 0) {
+                int volumeBits;
+                int panBits;
+                memcpy(&volumeBits, &fxVolume, 4);
+                memcpy(&panBits, &fxPan, 4);
+                AddRecord(handle, volumeBits, panBits);
+            }
             float start = (float)((double)delay + time);
             if (fx->Next(&fxVolume, &fxPan, &delay)) {
                 do {
@@ -248,13 +257,13 @@ void MusicLayer::AddBlock(int sound, float volume, float pan, float time)
 {
     MusicLayer::QueuedSound* block = (MusicLayer::QueuedSound*)operator new(sizeof(MusicLayer::QueuedSound));
     if (block == NULL) {
-        m_blocks.SetAtGrow(m_blocks.m_nSize, NULL);  // ORIGINAL BUG: out of memory leaves a NULL entry that Update later dereferences
+        // FIXED (was ORIGINAL BUG): do not append a NULL entry to m_blocks on allocation failure.
         return;
     }
     block->m_sound = sound;
-    *(float*)&block->m_volume = volume;
-    *(float*)&block->m_pan = pan;
-    *(float*)&block->m_time = time;
+    memcpy(&block->m_volume, &volume, sizeof(volume));
+    memcpy(&block->m_pan, &pan, sizeof(pan));
+    memcpy(&block->m_time, &time, sizeof(time));
     m_blocks.SetAtGrow(m_blocks.m_nSize, block);
     return;
 }

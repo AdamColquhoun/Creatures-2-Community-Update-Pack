@@ -9,6 +9,7 @@
 #include <string.h>
 #include <math.h>
 #include "genome.h"
+#include "official_genome_fix.h"
 #include "random.h"
 #include "file_path.h"
 #include "game_log.h"
@@ -133,20 +134,22 @@ CGenome::CGenome(DWORD fileId, int gender, BYTE stage)
         CFileStatus status;
         file.GetStatus(status);
         DWORD magic;
-        if (file.Read(&magic, sizeof(magic)) == sizeof(magic) && magic == s_genomeMagic) {
-            m_data = (BYTE*)operator new(status.m_size - sizeof(magic));
-            m_length = file.Read(m_data, status.m_size - sizeof(magic));
+        if (status.m_size >= (LONG)sizeof(magic) &&
+            file.Read(&magic, sizeof(magic)) == sizeof(magic) && magic == s_genomeMagic) {
+            UINT bodySize = (UINT)(status.m_size - sizeof(magic));
+            m_data = (BYTE*)operator new(bodySize);
+            m_length = (int)file.Read(m_data, bodySize);
         } else {
             AfxThrowFileException(CFileException::generic, -1, MakeFilePath(m_fileId, "gen", kGeneticsDir));
         }
         file.Close();
+        UpgradeFaultyStockGenome(m_fileId, m_data, m_length);
         Rewind();
     }
 }
 
 // Saves or loads the genome inside a world or creature file: length, file id, gender, stage, then the gene bytes.
-// ORIGINAL QUIRK: loading does not free an existing m_data first. Harmless in practice because genomes are only
-// loaded into newly created objects.
+// FIXED (was ORIGINAL QUIRK): free any existing m_data buffer before allocating the loaded one.
 // 0x00420e10
 void CGenome::Serialize(CArchive& ar)
 {
@@ -159,12 +162,20 @@ void CGenome::Serialize(CArchive& ar)
             ar << (BYTE)m_data[i];
         }
     } else {
+        operator delete(m_data);
+        m_data = NULL;
+        m_cursor = NULL;
         ar >> (DWORD&)m_length;
         ar >> (DWORD&)m_fileId;
         ar >> (DWORD&)m_gender;
         ar >> (BYTE&)m_stage;
+        if (m_length < 0) {
+            m_length = 0;
+        }
         m_data = (BYTE*)operator new(m_length);
         m_cursor = m_data;
+        m_mark = m_data;
+        m_atEnd = 0;
         for (int i = 0; i < m_length; i++) {
             ar >> (BYTE&)m_data[i];
         }
@@ -186,15 +197,19 @@ DWORD __cdecl CGenome::Breed(DWORD mumId, DWORD dadId, UINT mumScale, UINT mumAg
     child.m_data = (BYTE*)operator new(longest + kCrossoverSlack);
     child.m_length = 0;
     if (dadId == 0) {
-        memcpy(child.m_data, mum.m_data, mum.m_length);
-        child.m_length = mum.m_length;
+        if (mum.m_data != NULL && mum.m_length > 0) {
+            memcpy(child.m_data, mum.m_data, mum.m_length);
+            child.m_length = mum.m_length;
+        }
     } else {
         child.Cross(&mum, &dad, mumScale, mumAge, dadScale, dadAge);
     }
     // the first gene (the genus gene) records both parents
     child.Rewind();
-    *(DWORD*)(child.m_cursor + kGenusGeneMum) = mumId;
-    *(DWORD*)(child.m_cursor + kGenusGeneDad) = dadId;
+    if (child.m_cursor != NULL && child.m_length >= kGenusGeneDad + (int)sizeof(DWORD)) {
+        *(DWORD*)(child.m_cursor + kGenusGeneMum) = mumId;
+        *(DWORD*)(child.m_cursor + kGenusGeneDad) = dadId;
+    }
     child.Save();
     return child.m_fileId;
 }
@@ -205,7 +220,9 @@ void CGenome::Save()
 {
     CFile file(MakeFilePath(m_fileId, "gen", kGeneticsDir), CFile::modeCreate | CFile::modeWrite);
     file.Write(&s_genomeMagic, sizeof(s_genomeMagic));
-    file.Write(m_data, m_length);
+    if (m_data != NULL && m_length > 0) {
+        file.Write(m_data, m_length);
+    }
     file.Close();
 }
 
@@ -216,6 +233,14 @@ void CGenome::Save()
 // 0x004211f0
 void CGenome::Cross(CGenome* mum, CGenome* dad, UINT mumScale, UINT mumAge, UINT dadScale, UINT dadAge)
 {
+    if (mum == NULL || dad == NULL || mum->m_data == NULL || dad->m_data == NULL ||
+        mum->m_length < 4 || dad->m_length < 4 || m_data == NULL) {
+        if (m_data != NULL) {
+            Rewind();
+            WriteEndMarker();
+        }
+        return;
+    }
     UINT lastId = 0;
     mum->Rewind();
     dad->Rewind();
@@ -235,7 +260,7 @@ void CGenome::Cross(CGenome* mum, CGenome* dad, UINT mumScale, UINT mumAge, UINT
     for (;;) {
         int count = RandomRange(91) + 10;  // a run of 10 .. 100 genes
         for (int k = 0; k < count; k++) {
-            if (*(DWORD*)src->m_cursor == GENE_END)
+            if (src->m_cursor + 4 > src->m_data + src->m_length || *(DWORD*)src->m_cursor == GENE_END)
                 break;
             lastId = src->GetGeneId();
             if (fromMum)
@@ -243,24 +268,24 @@ void CGenome::Cross(CGenome* mum, CGenome* dad, UINT mumScale, UINT mumAge, UINT
             else
                 CopyGene(src, dadScale, dadAge);
         }
-        if (*(DWORD*)src->m_cursor == GENE_END)
+        if (src->m_cursor + 4 > src->m_data + src->m_length || *(DWORD*)src->m_cursor == GENE_END)
             break;
         if (!other->FindGene(src->GetGeneId()))
             continue;
         if (lastId == src->GetGeneId())
             continue;
         CGenome* prev = src;  // the crossover point: carry on in the other parent
-        // ORIGINAL BUG: fromMum is never flipped here, so after the first crossover the genes taken from the other
-        // parent are still copied with the first parent's mutation scale and age (and the duplicate branch below
-        // uses the wrong parent's values too). Whenever the two parents' settings differ, about half of the child's
-        // genes mutate at the wrong rate.
+        // FIXED (was ORIGINAL BUG): flip fromMum when swapping parents so subsequent copied genes (and any duplicated
+        // gene below) use the matching parent's mutation scale and age.
         src = other;
         other = prev;
+        fromMum = !fromMum;
         if (RandomRange(81) != 0)
             continue;
         int kind = RandomRange(2) + 1;
         if (kind == 1) {  // duplicate the gene of the parent just left
-            if (!(prev->m_cursor[kGeneFlags] & kGeneFlagDuplicate))
+            if (prev->m_cursor + kGeneFlags >= prev->m_data + prev->m_length ||
+                !(prev->m_cursor[kGeneFlags] & kGeneFlagDuplicate))
                 continue;
             // LOGIC NOTE: the generation is raised in the parent's in-memory copy (never saved), so the duplicate
             // carries generation + 1 while the copy taken next from the other parent keeps its own generation.
@@ -270,7 +295,8 @@ void CGenome::Cross(CGenome* mum, CGenome* dad, UINT mumScale, UINT mumAge, UINT
             else
                 CopyGene(prev, mumScale, mumAge);
         } else if (kind == 2) {  // skip a gene of the new parent (kind is always 1 or 2, so this test always passes)
-            if (!(src->m_cursor[kGeneFlags] & kGeneFlagCut))
+            if (src->m_cursor + kGeneFlags >= src->m_data + src->m_length ||
+                !(src->m_cursor[kGeneFlags] & kGeneFlagCut))
                 continue;
             if (!src->NextGene())
                 break;
@@ -283,6 +309,9 @@ void CGenome::Cross(CGenome* mum, CGenome* dad, UINT mumScale, UINT mumAge, UINT
 // 0x004213d0
 void CGenome::WriteEndMarker()
 {
+    if (m_cursor == NULL || m_data == NULL) {
+        return;
+    }
     *(DWORD*)m_cursor = GENE_END;
     m_cursor = m_cursor + 4;
     m_length = (int)(m_cursor - m_data);
@@ -290,11 +319,18 @@ void CGenome::WriteEndMarker()
 
 // Moves the cursor to the start of the next gene's "gene" marker (searching from one byte past the current position).
 // Returns FALSE, with the cursor just inside the "gend" marker, when there are no more genes.
-// LOGIC NOTE: there is no length check; a buffer without "gend" would be scanned past its end.
 // 0x004213f0
 BOOL CGenome::NextGene()
 {
+    if (m_data == NULL || m_cursor == NULL || m_length < 4) {
+        return 0;
+    }
+    BYTE* end = m_data + m_length;
     BYTE* start = m_cursor;
+    if (start + 5 > end) {
+        m_cursor = end;
+        return 0;
+    }
     m_cursor = start + 1;
     int word = *(int*)(start + 1);
     m_cursor = start + 2;
@@ -304,6 +340,9 @@ BOOL CGenome::NextGene()
         }
         if (word == GENE_START) {
             break;
+        }
+        if (m_cursor + 4 > end) {
+            return 0;
         }
         word = *(int*)m_cursor;
         m_cursor = m_cursor + 1;
@@ -316,6 +355,9 @@ BOOL CGenome::NextGene()
 // 0x00421430
 UINT CGenome::GetGeneId() const
 {
+    if (m_data == NULL || m_cursor == NULL || m_cursor + 7 > m_data + m_length) {
+        return 0;
+    }
     BYTE* p = m_cursor;
     return ((UINT)p[4] << 16) | ((UINT)p[5] << 8) | (UINT)p[6];
 }
@@ -327,6 +369,9 @@ UINT CGenome::GetGeneId() const
 BOOL CGenome::FindGene(UINT id)
 {
     Rewind();
+    if (m_data == NULL || m_length < 7) {
+        return 0;
+    }
     UINT found = GetGeneId();
     for (;;) {
         if (id == found) {
@@ -345,6 +390,14 @@ BOOL CGenome::FindGene(UINT id)
 // 0x00421490
 void CGenome::CopyGene(CGenome* src, UINT mutationScale, UINT mutationAge)
 {
+    if (src == NULL || src->m_data == NULL || src->m_cursor == NULL || m_cursor == NULL) {
+        return;
+    }
+    BYTE* srcEnd = src->m_data + src->m_length;
+    if (src->m_cursor + kGeneMutability >= srcEnd) {
+        src->m_cursor = srcEnd;
+        return;
+    }
     UINT mutability = src->m_cursor[kGeneMutability];
     UINT mutable_ = src->m_cursor[kGeneFlags] & kGeneFlagMutable;
     // the marker, type, subtype, id and generation are copied as they are
@@ -352,7 +405,7 @@ void CGenome::CopyGene(CGenome* src, UINT mutationScale, UINT mutationAge)
         *m_cursor++ = *src->m_cursor++;
     CopyByte(src, mutable_, mutability, mutationScale, mutationAge);  // the switch-on time
     *m_cursor++ = *src->m_cursor++;                                    // the flags never mutate
-    while (*(int*)src->m_cursor != GENE_START && *(int*)src->m_cursor != GENE_END)
+    while (src->m_cursor + 4 <= srcEnd && *(int*)src->m_cursor != GENE_START && *(int*)src->m_cursor != GENE_END)
         CopyByte(src, mutable_, mutability, mutationScale, mutationAge);
 }
 
@@ -402,8 +455,9 @@ BOOL CGenome::FileIdInUse()
 {
     char path[260];
     CFileStatus status;
-    strcpy(path, MakeFilePath(m_fileId, "gen", 3));  // 3: kGeneticsDir
-    return CFile::GetStatus(path, status) | reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Exists(m_fileId);
+    lstrcpynA(path, MakeFilePath(m_fileId, "gen", 3), sizeof(path));  // 3: kGeneticsDir
+    BOOL inLog = g_doc != NULL ? reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Exists(m_fileId) : FALSE;
+    return CFile::GetStatus(path, status) | inLog;
 }
 
 // Moves the cursor back to the first gene and clears the scan state.
@@ -435,8 +489,15 @@ void CGenome::RestoreCursor()
 // 0x004217f0
 UINT CGenome::ReadRange(int min, int max)
 {
+    if (m_data == NULL || m_cursor == NULL || m_cursor >= m_data + m_length) {
+        m_atEnd = 1;
+        return (UINT)min;
+    }
     UINT value = (UINT)(unsigned char)*m_cursor;
     m_cursor = m_cursor + 1;
+    if (max < min) {
+        return (UINT)min;
+    }
     if ((int)value < min || max < (int)value) {
         value = (UINT)((int)value % ((max - min) + 1) + min);
     }
@@ -447,6 +508,10 @@ UINT CGenome::ReadRange(int min, int max)
 // 0x00421820
 DWORD CGenome::ReadDword()
 {
+    if (m_data == NULL || m_cursor == NULL || m_cursor + 4 > m_data + m_length) {
+        m_atEnd = 1;
+        return 0;
+    }
     DWORD value = *(DWORD*)m_cursor;
     m_cursor = m_cursor + 4;
     return value;
@@ -457,6 +522,15 @@ DWORD CGenome::ReadDword()
 // 0x00421830
 BOOL CGenome::SkipToGene()
 {
+    if (m_data == NULL || m_cursor == NULL || m_length < 4) {
+        m_atEnd = 1;
+        return 0;
+    }
+    BYTE* end = m_data + m_length;
+    if (m_cursor + 4 > end) {
+        m_atEnd = 1;
+        return 0;
+    }
     BYTE* here;
     int word = *(int*)m_cursor;
     m_atEnd = (word == GENE_END);
@@ -468,6 +542,10 @@ BOOL CGenome::SkipToGene()
         m_cursor = here + 1;
         if (word == GENE_START) {
             break;
+        }
+        if (m_cursor + 4 > end) {
+            m_atEnd = 1;
+            return 0;
         }
         word = *(int*)m_cursor;
         m_atEnd = (word == GENE_END);
@@ -547,6 +625,9 @@ BOOL CGenome::CheckCondition(BYTE value, int condition) const
 // 0x00421a10
 BYTE CGenome::PrevByte() const
 {
+    if (m_data == NULL || m_cursor == NULL || m_cursor < m_data + 4) {
+        return 0;
+    }
     return m_cursor[-4];
 }
 
@@ -554,6 +635,9 @@ BYTE CGenome::PrevByte() const
 // 0x00421a20
 BYTE CGenome::PrevByte2() const
 {
+    if (m_data == NULL || m_cursor == NULL || m_cursor < m_data + 4) {
+        return 0;
+    }
     return m_cursor[-4];
 }
 

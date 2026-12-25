@@ -36,7 +36,9 @@ int MusicSectionItem::Load(MusicTokenizer* tokenizer, MusicManager* manager, Mus
     tokenizer->Next();
     while (tokenizer->m_type != kTokenCloseBrace) {
         MusicAssignment* link = new MusicAssignment;
-        if (link->Load(tokenizer, manager, track, layer) != 0) {  // ORIGINAL BUG: the failed link is never deleted (a small leak, only for a broken script)
+        // FIXED (was ORIGINAL BUG): delete link if MusicAssignment::Load fails to prevent leaking it.
+        if (link->Load(tokenizer, manager, track, layer) != 0) {
+            delete link;
             return 1;
         }
         if (m_first == NULL) {

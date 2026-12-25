@@ -102,12 +102,15 @@ void CMedicineShelf::SetMedicines(MedicineCabinet* cabinet)
         // ORIGINAL QUIRK: the first random number after seeding is thrown away
         rand();
         if (m_shelfCount == 0) {
+            int bgWidth = (m_background != NULL && m_background->IsValid()) ? m_background->info->bmiHeader.biWidth : 0;
+            int bgHeight = (m_background != NULL && m_background->IsValid()) ? abs(m_background->info->bmiHeader.biHeight) : 0;
             for (int i = 0; i < medicines.GetSize(); i++) {
                 const Sprite& sprite = medicines[i]->m_sprite;
-                const BITMAPINFOHEADER& picture = m_background->info->bmiHeader;
                 CPoint& position = m_positions[i];
-                position.x = rand() * (picture.biWidth - sprite.width) / kRandMax;
-                position.y = rand() * (abs(picture.biHeight) - sprite.height) / kRandMax;
+                int maxX = bgWidth - sprite.width;
+                int maxY = bgHeight - sprite.height;
+                position.x = maxX > 0 ? rand() * maxX / kRandMax : 0;
+                position.y = maxY > 0 ? rand() * maxY / kRandMax : 0;
             }
         } else {
             int shelf = 0;  // counts on past the last shelf: the next round starts again at the first
@@ -138,6 +141,12 @@ void CMedicineShelf::SetMedicines(MedicineCabinet* cabinet)
 // 0x00405340: the medicine's picture in client coordinates
 void CMedicineShelf::GetItemRect(int index, LPRECT rect)
 {
+    if (rect == NULL)
+        return;
+    if (m_cabinet == NULL || index < 0 || index >= m_positions.GetSize() || index >= m_cabinet->m_medicines.GetSize()) {
+        rect->left = rect->top = rect->right = rect->bottom = 0;
+        return;
+    }
     const CPoint& position = m_positions[index];
     const Sprite& sprite = m_cabinet->m_medicines[index]->m_sprite;
     rect->left = position.x;
@@ -150,7 +159,7 @@ void CMedicineShelf::GetItemRect(int index, LPRECT rect)
 // 0x00405380
 Medicine* CMedicineShelf::GetSelection()
 {
-    if (m_selected == kNone)
+    if (m_cabinet == NULL || m_selected < 0 || m_selected >= m_cabinet->m_medicines.GetSize())
         return NULL;
     return m_cabinet->m_medicines[m_selected];
 }
@@ -159,7 +168,7 @@ Medicine* CMedicineShelf::GetSelection()
 // 0x004053a0
 void CMedicineShelf::UseSelected(GameLink* game)
 {
-    if (m_selected == kNone)
+    if (game == NULL || m_cabinet == NULL || m_selected < 0 || m_selected >= m_cabinet->m_medicines.GetSize())
         return;
     m_cabinet->m_medicines[m_selected]->Use(game, TRUE);
     m_selected = kNone;
@@ -188,7 +197,7 @@ void CMedicineShelf::OnPaint()
         if (minutes == 0 && seconds <= kSecondsShownPlain)
             text.Format("%d", seconds);
         else
-            text.Format("%02d:%02d", minutes, seconds);
+            text.Format("%02ld:%02d", minutes, seconds);
         dc.SetTextColor(kTimeColour);
         dc.SetBkMode(TRANSPARENT);
         dc.TextOut(rect.left, rect.top, text);
@@ -199,6 +208,8 @@ void CMedicineShelf::OnPaint()
 // 0x00405560: the background, every other medicine faded, the selected one opaque in a red box, the highlighted one opaque
 void CMedicineShelf::Render()
 {
+    if (m_background == NULL || !m_background->IsValid() || !m_buffer.IsValid())
+        return;
     m_background->BlitTo(&m_buffer, 0, 0, 0, 0, -1, -1);
     if (m_cabinet == NULL)
         return;
@@ -211,20 +222,22 @@ void CMedicineShelf::Render()
         BYTE alpha = medicine->IsAvailable() ? kAvailableAlpha : kUnavailableAlpha;
         medicine->m_sprite.DrawBlended(&m_buffer, position.x, position.y, alpha);
     }
-    if (m_selected != kNone) {
+    if (m_selected >= 0 && m_selected < medicines.GetSize() && m_selected < m_positions.GetSize()) {
         Medicine* medicine = medicines[m_selected];
         CPoint position = m_positions[m_selected];
         RECT box;
         GetItemRect(m_selected, &box);
-        int right = box.right - 1;
-        int bottom = box.bottom - 1;
-        m_buffer.DrawLine(box.left, box.top, right, box.top, kSelectionColour);
-        m_buffer.DrawLine(right, box.top, right, bottom, kSelectionColour);
-        m_buffer.DrawLine(right, bottom, box.left, bottom, kSelectionColour);
-        m_buffer.DrawLine(box.left, bottom, box.left, box.top, kSelectionColour);
+        if (box.right > box.left && box.bottom > box.top) {
+            int right = box.right - 1;
+            int bottom = box.bottom - 1;
+            m_buffer.DrawLine(box.left, box.top, right, box.top, kSelectionColour);
+            m_buffer.DrawLine(right, box.top, right, bottom, kSelectionColour);
+            m_buffer.DrawLine(right, bottom, box.left, bottom, kSelectionColour);
+            m_buffer.DrawLine(box.left, bottom, box.left, box.top, kSelectionColour);
+        }
         medicine->m_sprite.Draw(&m_buffer, position.x, position.y);
     }
-    if (m_hover != kNone) {
+    if (m_hover >= 0 && m_hover < medicines.GetSize() && m_hover < m_positions.GetSize()) {
         const CPoint& position = m_positions[m_hover];
         medicines[m_hover]->m_sprite.Draw(&m_buffer, position.x, position.y);
     }
@@ -236,11 +249,14 @@ int CMedicineShelf::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
     if (CWnd::OnCreate(lpCreateStruct) == -1)
         return -1;
+    if (m_background == NULL || !m_background->IsValid())
+        return -1;
     try
     {
         int width = m_background->info->bmiHeader.biWidth;
-        // ORIGINAL BUG: the buffer's height is the background's width (a square buffer)
-        m_buffer.Create(width, width, kDib24Bit);
+        int height = abs(m_background->info->bmiHeader.biHeight);
+        // FIXED (was ORIGINAL BUG): use the background's actual height instead of width
+        m_buffer.Create(width, height, kDib24Bit);
         m_background->BlitTo(&m_buffer, 0, 0, 0, 0, -1, -1);
         m_timerId = SetTimer(kRepaintTimer, kRepaintPeriod, NULL);
         return 0;
@@ -272,13 +288,15 @@ BOOL CMedicineShelf::Create(Dib* background, const RECT& rect, CWnd* pParentWnd,
 BOOL CMedicineShelf::PreCreateWindow(CREATESTRUCT& cs)
 {
     cs.dwExStyle |= WS_EX_STATICEDGE;
-    const BITMAPINFOHEADER& picture = m_background->info->bmiHeader;
-    CRect frame(0, 0, picture.biWidth, abs(picture.biHeight));
-    ::AdjustWindowRectEx(&frame, cs.style, FALSE, cs.dwExStyle);
-    cs.x += (cs.cx - frame.Width()) / 2;
-    cs.cx = frame.Width();
-    cs.y += (cs.cy - frame.Height()) / 2;
-    cs.cy = frame.Height();
+    if (m_background != NULL && m_background->IsValid()) {
+        const BITMAPINFOHEADER& picture = m_background->info->bmiHeader;
+        CRect frame(0, 0, picture.biWidth, abs(picture.biHeight));
+        ::AdjustWindowRectEx(&frame, cs.style, FALSE, cs.dwExStyle);
+        cs.x += (cs.cx - frame.Width()) / 2;
+        cs.cx = frame.Width();
+        cs.y += (cs.cy - frame.Height()) / 2;
+        cs.cy = frame.Height();
+    }
     return CWnd::PreCreateWindow(cs);
 }
 
@@ -348,9 +366,9 @@ void CMedicineShelf::TrackMouse(CPoint point)
         if (m_hover != kNone) {
             GetItemRect(m_hover, &rect);
             InvalidateRect(&rect, TRUE);
-            // ORIGINAL BUG: rendered before m_hover is cleared: the medicine left stays highlighted in the buffer
-            Render();
+            // FIXED (was ORIGINAL BUG): clear m_hover before rendering so the medicine leaves its highlighted state
             m_hover = kNone;
+            Render();
             UpdateWindow();
         }
         return;
@@ -390,7 +408,7 @@ void CMedicineShelf::AddShelf(int y, int left, int rightMargin, int gap)
         rightMargin = kDefaultMargin;
     if (gap == kDefault)
         gap = kDefaultGap;
-    if (m_shelfCount >= kMaxShelves)
+    if (m_shelfCount >= kMaxShelves || m_background == NULL || !m_background->IsValid())
         return;
     Shelf& shelf = m_shelves[m_shelfCount++];
     shelf.y = y;

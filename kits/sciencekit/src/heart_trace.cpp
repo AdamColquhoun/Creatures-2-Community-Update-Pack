@@ -25,7 +25,8 @@ static float s_beatShape[kBeatLength] = {1.0f, 0.0f, -1.0f, 0.0f, 0.5f, 0.0f, -0
 // 0x004063a0
 HeartTrace::HeartTrace()
 {
-    // m_width and m_height stay unset until SetSize
+    m_width = 0;
+    m_height = 0;
     m_samples = NULL;
     m_newest = 0;
     m_phase = kIdlePhase;
@@ -45,12 +46,21 @@ HeartTrace::~HeartTrace()
 // 0x004063d0
 void HeartTrace::SetSize(int width, int height)
 {
+    // FIXED (was ORIGINAL BUG): free any previous sample buffer and reset m_newest so a second call does not leak or read past the end
+    if (m_samples != NULL)
+    {
+        delete[] m_samples;
+        m_samples = NULL;
+    }
     m_width = width;
     m_height = height;
-    // ORIGINAL BUG: a second call leaks the previous buffer and keeps m_newest, which may now be past the end
-    m_samples = new int[width];
-    for (int i = 0; i < m_width; i++)
-        m_samples[i] = 0;
+    m_newest = 0;
+    if (width > 0)
+    {
+        m_samples = new int[width];
+        for (int i = 0; i < m_width; i++)
+            m_samples[i] = 0;
+    }
 }
 
 // Draws the trace into a picture at (x, y).
@@ -58,6 +68,10 @@ void HeartTrace::SetSize(int width, int height)
 // from the one on its left is joined to it by a line; the others are single pixels.
 void HeartTrace::Draw(Dib* dib, int x, int y)
 {
+    if (m_samples == NULL || m_width <= 0 || dib == NULL || !dib->IsValid())
+        return;
+    int dibWidth = dib->info->bmiHeader.biWidth;
+    int dibHeight = abs(dib->info->bmiHeader.biHeight);
     for (int i = 0; i < m_width; i++)
     {
         int age = m_newest - i;
@@ -71,11 +85,27 @@ void HeartTrace::Draw(Dib* dib, int x, int y)
         }
         else
         {
-            // ORIGINAL QUIRK: written as a 24-bit BGR pixel whatever the Dib's format
-            BYTE* pixel = dib->origin + (y + middle + m_samples[i]) * dib->pitch + (x + i) * dib->bytesPerPixel;
-            pixel[0] = 0;
-            pixel[1] = green;
-            pixel[2] = 0;
+            int px = x + i;
+            int py = y + middle + m_samples[i];
+            if (px >= 0 && px < dibWidth && py >= 0 && py < dibHeight)
+            {
+                // FIXED (was ORIGINAL QUIRK): write the pixel in the Dib's actual format (24-bit BGR, RGB565, or RGB555)
+                BYTE* pixel = dib->origin + py * dib->pitch + px * dib->bytesPerPixel;
+                if (dib->format == 6)
+                {
+                    pixel[0] = 0;
+                    pixel[1] = green;
+                    pixel[2] = 0;
+                }
+                else if (dib->format == 5)
+                {
+                    *(WORD*)pixel = (WORD)((green & 0xfc) << 3);
+                }
+                else if (dib->format == 4)
+                {
+                    *(WORD*)pixel = (WORD)((green & 0xf8) << 2);
+                }
+            }
         }
     }
 }
@@ -84,9 +114,12 @@ void HeartTrace::Draw(Dib* dib, int x, int y)
 // 0x004064f0: scrolls the trace by one sample
 void HeartTrace::Step()
 {
-    m_phase++;
-    m_newest = (m_newest + 1) % m_width;
+    if (m_samples == NULL || m_width <= 0)
+        return;
     if (m_phase < kBeatLength)
+        m_phase++;
+    m_newest = (m_newest + 1) % m_width;
+    if (m_phase >= 0 && m_phase < kBeatLength)
         m_samples[m_newest] = (int)(m_height / 2 * s_beatShape[m_phase]);
     else
         m_samples[m_newest] = 0;

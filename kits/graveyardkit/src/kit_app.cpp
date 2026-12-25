@@ -93,9 +93,11 @@ BOOL CGraveyardKitApp::InitInstance()
     title.LoadString(IDS_KIT_NAME);
 
     m_pSheet = new CGraveyardSheet(title, NULL);
+    // FIXED (was ORIGINAL BUG): check `new` result before dereferencing m_pSheet.
+    if (m_pSheet == NULL) {
+        return FALSE;
+    }
     m_pMainWnd = m_pSheet;
-    // ORIGINAL BUG: the result of `new` is not checked: when it fails, Create is called on NULL
-    // (in practice MFC 4.2's operator new throws CMemoryException instead of returning NULL, so this cannot happen).
     return m_pSheet->Create(NULL, SHEET_STYLE, 0);
 }
 
@@ -123,8 +125,8 @@ BOOL CGraveyardKitApp::RegisterTool()
     CString keyName;
 
     try {
-        // ORIGINAL QUIRK: the key name goes through a temporary CString
-        keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
+        // FIXED (was ORIGINAL QUIRK): assign keyName directly without constructing a temporary CString.
+        keyName = "Software\\CyberLife Technology\\Creatures 2\\1.0";
         key.Open(HKEY_CURRENT_USER, keyName);
 
         CString value;
@@ -149,7 +151,10 @@ void CGraveyardKitApp::WinHelp(DWORD dwData, UINT nCmd)
 {
     try {
         CString helpFile;
-        FindLocalisedFile(".\\", "Help", ".chm", helpFile);  // ORIGINAL QUIRK: result ignored; if no file is found the last tried name is opened
+        // FIXED (was ORIGINAL QUIRK): return without invoking HtmlHelpA if no help file exists.
+        if (!FindLocalisedFile(".\\", "Help", ".chm", helpFile)) {
+            return;
+        }
 
         HWND hWnd;
         CWinThread* pThread = AfxGetThread();

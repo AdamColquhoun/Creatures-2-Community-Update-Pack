@@ -33,6 +33,8 @@ void SpriteFile::Clear()
 // 0x0040b8b0: deletes image `index` and closes the gap (no bounds check)
 void SpriteFile::RemoveAt(int index)
 {
+    if (index < 0 || index >= images.GetSize())
+        return;
     delete images[index];
     images.RemoveAt(index);
 }
@@ -55,47 +57,61 @@ struct S16Entry {
 // 0x0040b910
 void SpriteFile::Load(LPCSTR path)
 {
+    Clear();
     BYTE* buffer = NULL;
     char text[512];
     try {
         CFile file(path, CFile::modeRead);  // inside the try: open failures reach the CFileException handler
         CFileStatus status;
 
-        if (!file.GetStatus(status))
+        if (!file.GetStatus(status) || status.m_size < (LONG)sizeof(S16Header))
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
 
-        buffer = new BYTE[status.m_size];
-        if (file.Read(buffer, status.m_size) != (UINT)status.m_size)
+        DWORD fileSize = (DWORD)status.m_size;
+        buffer = new BYTE[fileSize];
+        if (file.Read(buffer, fileSize) != fileSize)
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
         file.Close();
 
         const S16Header* header = (const S16Header*)buffer;
-        const S16Entry* entries = (const S16Entry*)(buffer + sizeof(S16Header));
         int count = header->count;
+        // FIXED (was ORIGINAL BUG): validate header, entry table, and each sprite's offset and pixel size against fileSize before reading.
+        DWORD tableSize = sizeof(S16Header) + (DWORD)count * sizeof(S16Entry);
+        if (tableSize > fileSize)
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+
+        const S16Entry* entries = (const S16Entry*)(buffer + sizeof(S16Header));
+        for (int i = 0; i < count; i++) {
+            DWORD offset = entries[i].offset;
+            ULONGLONG pixelBytes = (ULONGLONG)entries[i].width * (ULONGLONG)entries[i].height * sizeof(WORD);
+            if (offset > fileSize || pixelBytes > (ULONGLONG)(fileSize - offset))
+                throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
 
         images.SetSize(count);
         for (int i = 0; i < count; i++) {
-            // ORIGINAL BUG: the image count, offsets and sizes are not checked against the file size, so a
-            // truncated or corrupt album reads past the end of `buffer` (garbage photos or a crash).
             Sprite* sprite = new Sprite;
+            images[i] = sprite;
             sprite->Create((const WORD*)(buffer + entries[i].offset), entries[i].width, entries[i].height,
                            header->flags & 1, TRUE);
-            images[i] = sprite;
         }
 
         delete[] buffer;
     }
     catch (CFileException* e) {
+        Clear();
         delete[] buffer;
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
     }
     catch (CMemoryException* e) {
+        Clear();
         delete[] buffer;
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
     }
     catch (CKitException e) {
+        Clear();
         delete[] buffer;
         throw e;
     }
@@ -111,7 +127,7 @@ void SpriteFile::Save(LPCSTR path)
     try {
         CFile file(path, CFile::modeCreate | CFile::modeWrite);
         DWORD flags = 0;
-        if (images.GetSize() > 0 && images[0]->rgb565 == TRUE)
+        if (images.GetSize() > 0 && images[0] != NULL && images[0]->rgb565 == TRUE)
             flags = S16_FLAG_RGB565;
         file.Write(&flags, sizeof(flags));
         WORD count = (WORD)images.GetSize();
@@ -119,15 +135,17 @@ void SpriteFile::Save(LPCSTR path)
 
         DWORD offset = sizeof(S16Header) + images.GetSize() * sizeof(S16Entry);
         for (int i = 0; i < images.GetSize(); i++) {
-            WORD imageWidth = (WORD)images[i]->width;
-            WORD imageHeight = (WORD)images[i]->height;
+            WORD imageWidth = (images[i] != NULL && images[i]->pixels != NULL && images[i]->width > 0) ? (WORD)images[i]->width : 0;
+            WORD imageHeight = (images[i] != NULL && images[i]->pixels != NULL && images[i]->height > 0) ? (WORD)images[i]->height : 0;
             file.Write(&offset, sizeof(offset));
             file.Write(&imageWidth, sizeof(imageWidth));
             file.Write(&imageHeight, sizeof(imageHeight));
-            offset += imageWidth * imageHeight * sizeof(WORD);
+            offset += (DWORD)imageWidth * (DWORD)imageHeight * sizeof(WORD);
         }
-        for (int i = 0; i < images.GetSize(); i++)
-            file.Write(images[i]->pixels, images[i]->width * images[i]->height * sizeof(WORD));
+        for (int i = 0; i < images.GetSize(); i++) {
+            if (images[i] != NULL && images[i]->pixels != NULL && images[i]->width > 0 && images[i]->height > 0)
+                file.Write(images[i]->pixels, (UINT)images[i]->width * (UINT)images[i]->height * sizeof(WORD));
+        }
     }
     catch (CFileException* e) {
         e->Delete();

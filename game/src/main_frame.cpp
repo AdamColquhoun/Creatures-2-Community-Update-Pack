@@ -15,6 +15,7 @@
 #include "object.h"
 #include "macro.h"
 #include "registry.h"
+#include "reg_key.h"
 #include "file_path.h"
 #include "pointer_tool.h"
 #include "sound_manager.h"
@@ -109,6 +110,8 @@ static const AFX_MSGMAP_ENTRY CMainFrame_messageEntries[] = {
     {WM_COMMAND, 0, 0x80f4, 0x80f4, 0x0c, (AFX_PMSG)&CMainFrame::OnLinkOnlineSupport},
     {WM_COMMAND, 0, 0x80f2, 0x80f2, 0x0c, (AFX_PMSG)&CMainFrame::OnLinkProductNews},
     {WM_COMMAND, 0, 0x8040, 0x8040, 0x0c, (AFX_PMSG)&CMainFrame::OnLinkHomePage},
+    {WM_COMMAND, 0, 0x811a, 0x811a, 0x0c, (AFX_PMSG)&CMainFrame::OnLinkLifeKit1Help},
+    {WM_COMMAND, (UINT)-1, 0x811a, 0x811a, 0x2c, (AFX_PMSG)(void (CCmdTarget::*)(CCmdUI*))&CMainFrame::OnUpdateLinkLifeKit1Help},
     {WM_COMMAND, 0, 0xe143, 0xe143, 0x0c, (AFX_PMSG)&CWnd::OnHelpFinder},  // ID_HELP_FINDER .. ID_DEFAULT_HELP: CWnd::OnHelpFinder
     {WM_COMMAND, 0, 0xe146, 0xe146, 0x0c, (AFX_PMSG)&CWnd::OnHelpFinder},
     {WM_COMMAND, 0, 0xe145, 0xe145, 0x0c, (AFX_PMSG)&CWnd::OnHelpFinder},
@@ -235,8 +238,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     m_speechBar.SetButtonInfo(6, 0x809f, TBBS_BUTTON, 1);
     m_speechBar.LoadButtonText(IDS_SPEECHBAR_TEXTS);
     m_speechBar.m_imageSize = imageSize;
-    // ORIGINAL QUIRK: the sizes are calculated twice in a row
-    m_speechBar.CalcSizes();
+    // FIXED (was ORIGINAL QUIRK): removed redundant second CalcSizes() call.
     m_speechBar.CalcSizes();
     m_speechBar.EnableDocking(CBRS_ORIENT_HORZ);
     DockControlBar(&m_speechBar, 0, NULL);
@@ -247,8 +249,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     g_kitToolBar = &m_kitBar;
     LoadKits();
     m_kitBar.m_imageSize = imageSize;
-    // ORIGINAL QUIRK: the sizes are calculated twice in a row
-    m_kitBar.CalcSizes();
+    // FIXED (was ORIGINAL QUIRK): removed redundant second CalcSizes() call.
     m_kitBar.CalcSizes();
     m_kitBar.EnableDocking(CBRS_ALIGN_ANY);
     DockControlBarLeftOf(&m_kitBar, &m_pointerBar);
@@ -281,11 +282,9 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     int green = 0 - GetGValue(face);
     int blue = 0x11 - GetBValue(face);
     // The intended bar colour is RGB(0xbb, 0, 0x11), a deep red, built as face + (target - face) per channel.
-    // ORIGINAL BUG: the green channel starts from the face colour's red component (GetRValue for GetGValue), so it
-    // comes out as red - green of the face instead of 0. On the usual grey face (equal channels) the result is still
-    // correct; on a coloured Windows scheme the health bar takes a wrong (or wrapped) green value.
-    COLORREF full = RGB(GetRValue(face) + red, GetRValue(face) + green, GetBValue(face) + blue);
-    COLORREF half = RGB(GetRValue(face) + red / 2, GetRValue(face) + green / 2, GetBValue(face) + blue / 2);
+    // FIXED (was ORIGINAL BUG): use GetGValue(face) instead of GetRValue(face) for the green channel.
+    COLORREF full = RGB(GetRValue(face) + red, GetGValue(face) + green, GetBValue(face) + blue);
+    COLORREF half = RGB(GetRValue(face) + red / 2, GetGValue(face) + green / 2, GetBValue(face) + blue / 2);
     CPane healthPane(4, 4, FALSE, 4, 0, face, full, full, half);
     healthPane.SetItemText(healthPane.AddItem(), ID_INDICATOR_HEALTH);
     healthPane.SetItemFrames(healthPane.AddItem(), 6, TRUE, FALSE, 2, 1, 0xe8, 0xc7, 0xac, 0xad, 0xab, 0xaa);
@@ -297,9 +296,11 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     if (((SFCApp*)g_app)->m_privilege == 0) {
         // an ordinary player: remove the three developer menus (always at position 1, so the same call three times)
         CMenu* menu = CMenu::FromHandle(::GetMenu(m_hWnd));
-        ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
-        ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
-        ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
+        if (menu != NULL) {
+            ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
+            ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
+            ::RemoveMenu(menu->m_hMenu, 1, MF_BYPOSITION);
+        }
     }
     LoadBarState("Control");  // the toolbars' positions saved by OnClose
     RecalcLayout(TRUE);
@@ -327,7 +328,11 @@ void CMainFrame::GetMessageString(UINT nID, CString& rMessage) const
 // 0x0042e250
 void CMainFrame::SetKitFlag(const char* name, BYTE flag)
 {
-    for (int index = 0; index < m_kitCount; index++) {
+    if (name == NULL) {
+        return;
+    }
+    int limit = m_kitCount < 20 ? m_kitCount : 20;
+    for (int index = 0; index < limit; index++) {
         if (strcmp(m_kits[index].m_name, name) == 0) {
             m_kits[index].m_flag = flag;
             return;
@@ -340,16 +345,21 @@ void CMainFrame::SetKitFlag(const char* name, BYTE flag)
 // 0x0042e2d0
 void CMainFrame::OnKit(UINT nID)
 {
-    int kit = nID - ID_KIT_FIRST;
+    int kit = (int)(nID - ID_KIT_FIRST);
+    if (kit < 0 || kit >= 20) {
+        return;
+    }
     if (m_kits[kit].m_driver.m_lpDispatch == NULL) {
         OpenKit(NULL, 0, kit);
-        if (kit == 3) {
+        if (kit == 3 && g_doc != NULL) {
             reinterpret_cast<SFCDoc*>(g_doc)->SendKitEvents();
         }
     } else {
         CloseKit(kit);
     }
-    InvalidateRect(g_kitToolBar->m_hWnd, NULL, FALSE);
+    if (g_kitToolBar != NULL) {
+        InvalidateRect(g_kitToolBar->m_hWnd, NULL, FALSE);
+    }
 }
 
 // Closes every kit slot, all 20 whether used or not (CloseKit ignores closed ones).
@@ -368,7 +378,11 @@ void CMainFrame::CloseAllKits()
 void CMainFrame::OnUpdateKit(CCmdUI* pCmdUI)
 {
     // ID_KIT_FIRST == 0x806f (src/main_frame.h); the original subtracts 0x806f from CCmdUI::m_nID (at +4).
-    int index = pCmdUI->m_nID - ID_KIT_FIRST;
+    int index = (int)(pCmdUI->m_nID - ID_KIT_FIRST);
+    if (index < 0 || index >= 20) {
+        pCmdUI->Enable(FALSE);
+        return;
+    }
 
     // m_kits starts at this+0xc4 with a 0xb8-byte KitSlot stride; the load at
     // this + 0x174 + index * 0xb8 is m_kits[index] + 0xb0, i.e. the driver's
@@ -390,8 +404,11 @@ void CMainFrame::OnUpdateKit(CCmdUI* pCmdUI)
 // 0x0042e3a0
 BOOL CMainFrame::CanOpenKit(int kit)
 {
+    if (kit < 0 || kit >= 20) {
+        return FALSE;
+    }
     BOOL open = m_kits[kit].m_driver.m_lpDispatch != NULL;
-    DWORD maxKits;
+    DWORD maxKits = 3;
     g_registry.GetDword(TRUE, "MaxKits", &maxKits, 3);
     if (m_openKits >= (int)maxKits && !open) {
         return FALSE;
@@ -424,16 +441,20 @@ BOOL CMainFrame::CanOpenKit(int kit)
         ok &= creatures != 0;
     }
     if (requirements & KIT_REQ_CREATURE_44E4_CLEAR) {
-        // ORIGINAL BUG: ok is only and-ed with TRUE when such a creature is found, so this requirement never fails
+        // FIXED (was ORIGINAL BUG): track whether any living creature (m_value44e4 == 0) was found and AND ok with it
+        // so the requirement actually fails when no living creature exists.
+        BOOL hasLiving = FALSE;
         for (int i = 0; i < creatures; i++) {
-            if (((Creature*)g_creatureList[i])->m_value44e4 == 0) {
-                ok &= TRUE;
+            Creature* c = (Creature*)g_creatureList[i];
+            if (c != NULL && c->m_value44e4 == 0) {
+                hasLiving = TRUE;
                 break;
             }
         }
+        ok &= hasLiving;
     }
     if (requirements & KIT_REQ_TOOL_STATE) {
-        return ok & ((SFCDoc*)g_doc)->m_tools[kit].m_value04;
+        return g_doc != NULL ? (ok & ((SFCDoc*)g_doc)->m_tools[kit].m_value04) : FALSE;
     }
     return ok;
 }
@@ -442,7 +463,7 @@ BOOL CMainFrame::CanOpenKit(int kit)
 // 0x0042e500
 BOOL CMainFrame::OnQueryNewPalette()
 {
-    return g_mainView->OnQueryNewPalette();
+    return g_mainView != NULL ? g_mainView->OnQueryNewPalette() : FALSE;
 }
 
 // Another window changed the system palette: the world view adapts its colours, unless the change was our own.
@@ -450,7 +471,7 @@ BOOL CMainFrame::OnQueryNewPalette()
 void CMainFrame::OnPaletteChanged(CWnd* pFocusWnd)
 {
     CFrameWnd::OnPaletteChanged(pFocusWnd);
-    if (pFocusWnd != this) {
+    if (pFocusWnd != this && g_mainView != NULL) {
         g_mainView->OnPaletteChanged(pFocusWnd);
     }
 }
@@ -486,7 +507,9 @@ void CMainFrame::OnClose()
     }
     g_registry.SetDword(FALSE, "Wnd: ToolbarLabels", m_mainBar.m_showText);
     SaveBarState("Control");
-    g_mainView->m_camera->m_ready = FALSE;  // appears to stop the view drawing while the game shuts down
+    if (g_mainView != NULL && g_mainView->m_camera != NULL) {
+        g_mainView->m_camera->m_ready = FALSE;  // appears to stop the view drawing while the game shuts down
+    }
     CFrameWnd::OnClose();
 }
 
@@ -527,7 +550,9 @@ void CMainFrame::Wake()
 // 0x0042e6a0
 void CMainFrame::OnTeachWords()
 {
-    reinterpret_cast<Creature*>(g_macroTarget)->LearnAllWords();
+    if (g_macroTarget != NULL) {
+        reinterpret_cast<Creature*>(g_macroTarget)->LearnAllWords();
+    }
 }
 
 // Enables "teach words" only while a creature is selected and g_value481e34 is clear.
@@ -552,10 +577,10 @@ void CMainFrame::ActivateFrame(int nCmdShow)
     if (g_firstActivation != 0) {
         g_firstActivation = 0;
 
-        DWORD minimized;
-        DWORD maximized;
-        RECT normal;
-        DWORD labels;
+        DWORD minimized = 0;
+        DWORD maximized = 0;
+        RECT normal = {0, 0, 0, 0};
+        DWORD labels = 0;
 
         g_registry.GetDword(FALSE, "Wnd: Minimized", &minimized, 0);
         g_registry.GetDword(FALSE, "Wnd: Maximized", &maximized, 0);
@@ -595,7 +620,9 @@ restoreMaximized:
     }
 
     UpdateCreatureMenu();
-    reinterpret_cast<SFCDoc*>(g_doc)->ResetSpeechBar();
+    if (g_doc != NULL) {
+        reinterpret_cast<SFCDoc*>(g_doc)->ResetSpeechBar();
+    }
     CFrameWnd::ActivateFrame(nCmdShow);
 }
 
@@ -613,13 +640,13 @@ BOOL CMainFrame::UpdateCreatureMenu()
     g_creatureList.SetSize(0, -1);
     for (int n = 0; n < g_creatures.GetSize(); n++) {
         Creature* creature = reinterpret_cast<Creature*>(g_creatures.GetAt(n));
-        if (creature->IsNorn() && (creature->m_value1f5 & 1) != 0) {
+        if (creature != NULL && creature->IsNorn() && (creature->m_value1f5 & 1) != 0) {
             g_creatureList.SetAtGrow(g_creatureList.GetSize(), creature);
         }
     }
 
     CMenu* menu = CMenu::FromHandle(::GetMenu(frame->m_hWnd));
-    UINT item = 0;
+    int item = 0;
     if (menu == NULL) {
         return FALSE;
     }
@@ -627,13 +654,15 @@ BOOL CMainFrame::UpdateCreatureMenu()
     CString title;
     title.LoadString(IDS_NORNS_MENU);
 
-    if (GetMenuItemCount(menu->m_hMenu) == 0) {
+    int rootCount = GetMenuItemCount(menu->m_hMenu);
+    if (rootCount <= 0) {
         return FALSE;
     }
     // find the Norns menu on the menu bar by its (translated) title
     for (;;) {
         char text[64];
-        GetMenuStringA(menu->m_hMenu, item, text, 0x3f, MF_BYPOSITION);
+        text[0] = '\0';
+        GetMenuStringA(menu->m_hMenu, (UINT)item, text, sizeof(text), MF_BYPOSITION);
         if (strcmp(text, (LPCSTR)title) == 0) {
             menu = CMenu::FromHandle(GetSubMenu(menu->m_hMenu, item));
             if (menu == NULL) {
@@ -642,12 +671,12 @@ BOOL CMainFrame::UpdateCreatureMenu()
             break;
         }
         item++;
-        if (!(item < (UINT)GetMenuItemCount(menu->m_hMenu))) {
+        if (item >= rootCount) {
             return FALSE;
         }
     }
 
-    UINT count = GetMenuItemCount(menu->m_hMenu);
+    int count = GetMenuItemCount(menu->m_hMenu);
     // empty it down to its first item, which is then reused for the first creature (or the placeholder)
     while (count >= 2) {
         if (!DeleteMenu(menu->m_hMenu, 1, MF_BYPOSITION)) {
@@ -656,8 +685,12 @@ BOOL CMainFrame::UpdateCreatureMenu()
         count = GetMenuItemCount(menu->m_hMenu);
     }
 
-    InvalidateRect(g_mainToolBar->m_hWnd, NULL, FALSE);
-    InvalidateRect(g_kitToolBar->m_hWnd, NULL, FALSE);
+    if (g_mainToolBar != NULL) {
+        InvalidateRect(g_mainToolBar->m_hWnd, NULL, FALSE);
+    }
+    if (g_kitToolBar != NULL) {
+        InvalidateRect(g_kitToolBar->m_hWnd, NULL, FALSE);
+    }
 
     if (g_creatureList.GetSize() == 0) {
         CString empty;
@@ -676,29 +709,31 @@ BOOL CMainFrame::UpdateCreatureMenu()
                 CString name((LPCSTR)creature->m_register.m_name);
                 CString label;
                 if (creature->m_value44e4 == 0) {
-                    char locale[4];
+                    char locale[4] = {0};
+                    BOOL isSpanish = FALSE;
                     if (GetLocaleInfoA(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, locale, sizeof(locale)) != 0) {
-                        // Spanish ("es...") puts the genus first ("Norn Hembra"); other languages put the sex first
-                        if (tolower((int)locale[0]) == 'e' && tolower((int)locale[1]) == 's') {
-                            CString genusName;
-                            WordList list(IDS_GENUS_NAMES, 0);
-                            list.GetItem((BYTE)creature->GetClassifier().m_ids - 1, genusName);
-                            CString sexName;
-                            sexName.LoadString(creature->m_value44d9 == 1 ? IDS_FEMALE : IDS_MALE);
-                            CString spaced = genusName + " ";
-                            CString joined = spaced + sexName;
-                            label = joined;
-                        } else {
-                            label.LoadString(creature->m_value44d9 == 1 ? IDS_FEMALE : IDS_MALE);
-                            CString genusName;
-                            WordList list(IDS_GENUS_NAMES, 0);
-                            list.GetItem((BYTE)creature->GetClassifier().m_ids - 1, genusName);
-                            CString spaced = " " + genusName;
-                            label += spaced;
-                        }
+                        isSpanish = (tolower((unsigned char)locale[0]) == 'e' && tolower((unsigned char)locale[1]) == 's');
                     }
-                    // ORIGINAL QUIRK: if Windows gives no language abbreviation the label stays empty and the menu
-                    // shows ""
+                    // FIXED (was ORIGINAL QUIRK): fall back to default sex+genus order when GetLocaleInfoA fails
+                    // instead of leaving `label` empty.
+                    // Spanish ("es...") puts the genus first ("Norn Hembra"); other languages put the sex first
+                    if (isSpanish) {
+                        CString genusName;
+                        WordList list(IDS_GENUS_NAMES, 0);
+                        list.GetItem((BYTE)creature->GetClassifier().m_ids - 1, genusName);
+                        CString sexName;
+                        sexName.LoadString(creature->m_value44d9 == 1 ? IDS_FEMALE : IDS_MALE);
+                        CString spaced = genusName + " ";
+                        CString joined = spaced + sexName;
+                        label = joined;
+                    } else {
+                        label.LoadString(creature->m_value44d9 == 1 ? IDS_FEMALE : IDS_MALE);
+                        CString genusName;
+                        WordList list(IDS_GENUS_NAMES, 0);
+                        list.GetItem((BYTE)creature->GetClassifier().m_ids - 1, genusName);
+                        CString spaced = " " + genusName;
+                        label += spaced;
+                    }
                 } else {
                     label.LoadString(IDS_DEAD);
                 }
@@ -732,7 +767,7 @@ void CMainFrame::UpdateTitle()
     CString title("Creatures 2");
     if (g_macroTarget != NULL) {
         char name[256];
-        strcpy(name, (LPCSTR)reinterpret_cast<Creature*>(g_macroTarget)->m_register.m_name);
+        lstrcpynA(name, (LPCSTR)reinterpret_cast<Creature*>(g_macroTarget)->m_register.m_name, sizeof(name));
         title += " - ";
         title += name;
     }
@@ -757,9 +792,11 @@ void CMainFrame::LocaliseMenus()
     int localised = 0;
     CString text;
 
-    if (::GetMenuItemCount(pMenu->m_hMenu) != 0) {
+    int menuItemCount = ::GetMenuItemCount(pMenu->m_hMenu);
+    if (menuItemCount > 0) {
         do {
             char* buffer = label.GetBuffer(0x100);
+            buffer[0] = '\0';
             ::GetMenuStringA(pMenu->m_hMenu, position, buffer, 0x100, MF_BYPOSITION);
             label.ReleaseBuffer(-1);
 
@@ -778,14 +815,16 @@ void CMainFrame::LocaliseMenus()
                 ::ModifyMenuA(pMenu->m_hMenu, position, MF_BYPOSITION, 0, text);
                 HMENU hSub = ::GetSubMenu(pMenu->m_hMenu, position);
                 CMenu* pSub = CMenu::FromHandle(hSub);
-                ::RemoveMenu(pSub->m_hMenu, 0, MF_BYPOSITION);
+                if (pSub != NULL) {
+                    ::RemoveMenu(pSub->m_hMenu, 0, MF_BYPOSITION);
+                }
                 localised++;
             }
             if (localised == 3) {
                 break;
             }
             position++;
-        } while (position < (UINT)::GetMenuItemCount(pMenu->m_hMenu));
+        } while ((int)position < menuItemCount);
 
         if (localised > 2) {
             return;
@@ -921,12 +960,10 @@ void CMainFrame::OnUpdateFullScreen(CCmdUI* pCmdUI)
 // 0x0042f4b0
 void CMainFrame::OnFullScreen()
 {
-    // ORIGINAL QUIRK: s_menu is set on the first call and never used; m_menu is what gets put back
-    static CMenu* s_menu = CMenu::FromHandle(::GetMenu(m_hWnd));
-
+    // FIXED (was ORIGINAL QUIRK): removed unused static `s_menu`.
     WINDOWPLACEMENT placement;
-    // ORIGINAL QUIRK: placement.length is never set, although the Windows documentation asks for it before
-    // GetWindowPlacement; Windows fills the structure anyway
+    // FIXED (was ORIGINAL QUIRK): set placement.length before calling GetWindowPlacement.
+    placement.length = sizeof(WINDOWPLACEMENT);
     GetWindowPlacement(&placement);
 
     if (m_fullScreen == 0) {
@@ -935,8 +972,10 @@ void CMainFrame::OnFullScreen()
             ModifyStyle(0, WS_BORDER, 0);
         }
         ::SetMenu(m_hWnd, NULL);
-        ::ShowScrollBar(g_mainView->m_hWnd, SB_HORZ, FALSE);
-        ::ShowScrollBar(g_mainView->m_hWnd, SB_VERT, FALSE);
+        if (g_mainView != NULL) {
+            ::ShowScrollBar(g_mainView->m_hWnd, SB_HORZ, FALSE);
+            ::ShowScrollBar(g_mainView->m_hWnd, SB_VERT, FALSE);
+        }
         ActivateFrame(g_restoreShowCmd);
         m_fullScreen = 1;
         g_restoreShowCmd = placement.showCmd;
@@ -945,8 +984,10 @@ void CMainFrame::OnFullScreen()
 
     ModifyStyle(0, WS_CAPTION, 0);
     ::SetMenu(m_hWnd, m_menu.GetSafeHmenu());
-    ::ShowScrollBar(g_mainView->m_hWnd, SB_HORZ, TRUE);
-    ::ShowScrollBar(g_mainView->m_hWnd, SB_VERT, TRUE);
+    if (g_mainView != NULL) {
+        ::ShowScrollBar(g_mainView->m_hWnd, SB_HORZ, TRUE);
+        ::ShowScrollBar(g_mainView->m_hWnd, SB_VERT, TRUE);
+    }
     ActivateFrame(g_restoreShowCmd);
     m_fullScreen = 0;
     g_restoreShowCmd = placement.showCmd;
@@ -957,6 +998,9 @@ void CMainFrame::OnFullScreen()
 // 0x0042f5f0
 BOOL CMainFrame::OnToolTipText(UINT id, NMHDR* pNMHDR, LRESULT* pResult)
 {
+    if (g_mainView == NULL) {
+        return CFrameWnd::OnToolTipText(id, pNMHDR, pResult);
+    }
     RECT viewRect;
     POINT cursor;
 
@@ -1024,6 +1068,20 @@ void CMainFrame::OnLinkOnlineSupport()
 void CMainFrame::OnLinkProductNews()
 {
     reinterpret_cast<SFCApp*>(g_app)->OpenLink(1);
+}
+
+// Help menu: Life Kit #1 Help (link 5, added in official CyberLife v1.0.38 update).
+void CMainFrame::OnLinkLifeKit1Help()
+{
+    reinterpret_cast<SFCApp*>(g_app)->OpenLink(5);
+}
+
+// Enables the Life Kit #1 Help menu command when the Current World registry key exists (official v1.0.38).
+void CMainFrame::OnUpdateLinkLifeKit1Help(CCmdUI* pCmdUI)
+{
+    RegKey regKey;
+    CString path("SOFTWARE\\CyberLife Technology\\Creatures 2\\Current World");
+    pCmdUI->Enable(regKey.Exists(path, HKEY_CURRENT_USER) ? TRUE : FALSE);
 }
 
 // Notes that a menu is open (m_inMenu), so that other code can tell.

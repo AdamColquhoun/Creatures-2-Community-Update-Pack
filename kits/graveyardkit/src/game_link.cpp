@@ -29,11 +29,20 @@ BOOL GameLink::Macro(short type, LPCSTR macro, BSTR* reply)
 // 0x00407ca0
 BOOL GameLink::Connect()
 {
+    if (buffer != NULL) {
+        SysFreeString(buffer);
+        buffer = NULL;
+    }
     buffer = SysAllocStringByteLen(NULL, sizeof(g_macroReply));
     if (buffer == NULL) {
         return FALSE;
     }
-    return CreateDispatch("SFC2.OLE", NULL);
+    if (!CreateDispatch("SFC2.OLE", NULL)) {
+        SysFreeString(buffer);
+        buffer = NULL;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 // Detaches from the game and frees the reply buffer.
@@ -66,19 +75,43 @@ LPCSTR GameLink::SendMacro(LPCSTR macro)
 // 0x00407d90
 LPCSTR GameLink::SendMacroOnce(LPCSTR macro)
 {
-    // ORIGINAL BUG: when Macro fails or throws, `reply` is never freed, leaking one BSTR per failure.
+    if (macro == NULL) {
+        macro = "";
+    }
+    // FIXED (was ORIGINAL BUG): always free `reply` on failure/exception paths (and NUL-terminate g_macroReply).
     BSTR reply = SysAllocString(L"");
     g_macroReply[0] = '\0';
     try {
         if (Macro(1, macro, &reply)) {
-            wcstombs(g_macroReply, reply, sizeof(g_macroReply));
-            SysFreeString(reply);
+            if (reply != NULL) {
+                size_t len = wcstombs(g_macroReply, reply, sizeof(g_macroReply) - 1);
+                g_macroReply[len == (size_t)-1 ? 0 : len] = '\0';
+                SysFreeString(reply);
+                reply = NULL;
+            }
             return g_macroReply;
+        }
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
         }
         char text[512];
         throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro));
     }
+    catch (CException* e) {
+        e->Delete();
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
+        char text2[512];
+        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro));
+    }
     catch (...) {
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
         // LOGIC NOTE: this catch-all also catches the throw above, so every failure, including
         // exceptions from InvokeHelper, is rethrown as the same message (string 0x18cd).
         char text2[512];

@@ -150,7 +150,19 @@ const AFX_INTERFACEMAP* CGraveyardKitAutoProxy::GetInterfaceMap() const
 // 0x00408290
 BOOL CGraveyardKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
-    long value = message->lVal;  // only the low 4 bytes of the VARIANT are read; its type is not checked
-    ((CGraveyardKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    if (message == NULL)
+        return FALSE;
+    long value;
+    if (message->vt == VT_I4) {
+        value = message->lVal;
+    } else if (message->vt == (VT_I4 | VT_BYREF) && message->plVal != NULL) {
+        value = *message->plVal;
+    } else {
+        return FALSE;
+    }
+    CGraveyardKitApp* app = (CGraveyardKitApp*)AfxGetApp();
+    if (app == NULL || app->m_pSheet == NULL)
+        return FALSE;
+    app->m_pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }

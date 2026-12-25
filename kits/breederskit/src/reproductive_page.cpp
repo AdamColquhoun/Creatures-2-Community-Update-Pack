@@ -11,6 +11,7 @@
 // without a row). CChemicalTable::GetName 0x0040ab40 is a comdat emitted in this object (chemical_table.cpp's row).
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 #include "reproductive_page.h"
 #include "breeders_sheet.h"
 #include "kit.h"
@@ -137,6 +138,25 @@ CReproductivePage::CReproductivePage() : CBasePage(IDD_REPRODUCTIVE, 0)
     m_sheet = NULL;
     m_timerId = 0;
     m_samplePeriod = kDefaultSamplePeriod;
+    m_showingPregnant = FALSE;
+    m_gender = 0;
+    m_genus = 0;
+    m_pregnancyStage = -1;
+    m_oestrogen = 0;
+    m_sexDrive = 0;
+    m_gonadotrophin = 0;
+    m_progesterone = 0;
+    m_testosterone = 0;
+    m_lh = 0;
+    m_arousalPotential = 0;
+    m_previousProgesterone = -1;
+    m_fertile = 0;
+    m_pregnantLocus = 0;
+    m_ovulate = 0;
+    m_receptive = 0;
+    memset(m_fertilityHistory, 0, sizeof(m_fertilityHistory));
+    m_fertilityIndex = -1;
+    m_sampleCount = 0;
 }
 
 // Nothing to do: the members clean themselves up.
@@ -183,6 +203,8 @@ BOOL CReproductivePage::OnInitDialog()
 {
     CString directory;
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         SetBackground(m_sheet->m_background.hBitmap);
@@ -238,7 +260,7 @@ BOOL CReproductivePage::OnInitDialog()
 // 0x0040ab70: a page shown while no sampling runs looks at the creature again (only with a creature selected)
 BOOL CReproductivePage::OnSetActive()
 {
-    if (m_timerId == 0 && m_sheet->m_hasOwner)
+    if (m_sheet != NULL && m_timerId == 0 && m_sheet->m_hasOwner)
         OnCreatureChanged();
     return CBasePage::OnSetActive();
 }
@@ -254,7 +276,7 @@ BOOL CReproductivePage::OnKillActive()
 // 0x0040aba0
 void CReproductivePage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timerId && !m_sheet->m_paused)
+    if (nIDEvent == m_timerId && m_sheet != NULL && !m_sheet->m_paused)
         Update();
     CBasePage::OnTimer(nIDEvent);
 }
@@ -279,10 +301,10 @@ void CReproductivePage::EnableTimer(BOOL enable)
 void CReproductivePage::Update()
 {
     CString macro;
-    CString unused;  // ORIGINAL QUIRK: a second CString is constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     try
     {
-        if (m_sheet->m_paused || !m_sheet->m_hasOwner)
+        if (m_sheet == NULL || m_sheet->m_paused || !m_sheet->m_hasOwner)
             return;
         macro.Format(kSampleMacro, kSexDrive, kOestrogen, kGonadotrophin, kProgesterone, kTestosterone, kLH,
                      kArousalPotential);
@@ -362,16 +384,16 @@ void CReproductivePage::UpdateFertility()
 // on it whenever the stage grows; when it ends, the normal picture comes back with the bar
 void CReproductivePage::UpdatePregnancy()
 {
-    if (m_gender != kFemale)
+    if (m_gender != kFemale || !m_picture.IsValid())
         return;
     if (m_pregnantLocus == 0) {
         if (!m_showingPregnant)
             return;
-        if (m_genus == kNorn)
+        if (m_genus == kNorn && m_female.IsValid())
             m_female.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        else if (m_genus == kGrendel)
+        else if (m_genus == kGrendel && m_grendel.IsValid())
             m_grendel.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        if (m_genus == kEttin)
+        else if (m_genus == kEttin && m_ettin.IsValid())
             m_ettin.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
         m_showingPregnant = FALSE;
         m_creatureView.InvalidateRect(NULL, TRUE);
@@ -380,11 +402,11 @@ void CReproductivePage::UpdatePregnancy()
         return;
     }
     if (!m_showingPregnant) {
-        if (m_genus == kNorn)
+        if (m_genus == kNorn && m_pregnant.IsValid())
             m_pregnant.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        else if (m_genus == kGrendel)
+        else if (m_genus == kGrendel && m_pregnantGrendel.IsValid())
             m_pregnantGrendel.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        if (m_genus == kEttin)
+        else if (m_genus == kEttin && m_pregnantEttin.IsValid())
             m_pregnantEttin.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
         m_showingPregnant = TRUE;
         m_pregnancyStage = -1;
@@ -399,15 +421,17 @@ void CReproductivePage::UpdatePregnancy()
         stage = kPregnancyStages - 1;
     if (stage > m_pregnancyStage) {
         // the stage sprites cover each other: the pregnant picture is drawn again under the new one
-        if (m_genus == kNorn)
+        if (m_genus == kNorn && m_pregnant.IsValid())
             m_pregnant.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        else if (m_genus == kGrendel)
+        else if (m_genus == kGrendel && m_pregnantGrendel.IsValid())
             m_pregnantGrendel.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        if (m_genus == kEttin)
+        else if (m_genus == kEttin && m_pregnantEttin.IsValid())
             m_pregnantEttin.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
         m_pregnancyStage = stage;
-        // ORIGINAL BUG: the sprite count of Reproductive.s16 is never checked (a missing or short file is read past its end)
-        m_sprites.images[kFirstStageSprite + stage]->Draw(&m_picture, kStageX, kStageY);
+        // FIXED (was ORIGINAL BUG): bounds-check sprite index against m_sprites.images before drawing
+        int spriteIndex = kFirstStageSprite + stage;
+        if (spriteIndex >= 0 && spriteIndex < m_sprites.images.GetSize() && m_sprites.images[spriteIndex] != NULL)
+            m_sprites.images[spriteIndex]->Draw(&m_picture, kStageX, kStageY);
         m_creatureView.InvalidateRect(NULL, TRUE);
     }
 }
@@ -419,6 +443,8 @@ void CReproductivePage::UpdateAge()
 {
     CString text;
     LPCSTR reply = m_sheet->m_game.SendMacro(kAgeMacro);
+    if (!IsReplyValid(reply))
+        return;
     int lifeStage = ReadReplyInt(&reply);
     int minutes = ReadReplyInt(&reply);
     int hours = minutes / kMinutesPerHour;
@@ -447,22 +473,27 @@ void CReproductivePage::UpdateAge()
 // sample; with none, clears the picture and stops the sampling.
 void CReproductivePage::OnCreatureChanged()
 {
-    if (m_hWnd == NULL)
+    if (m_hWnd == NULL || m_sheet == NULL)
         return;
     try
     {
         m_fertilityIndex = -1;
         m_pregnancyStage = -1;
-        // ORIGINAL BUG: the sprite count of Reproductive.s16 is never checked (a failed load leaves no sprite at all)
-        m_sprites.images[kIconBackgroundSprite]->DrawOpaque(&m_genderPicture, 0, 0);
+        // FIXED (was ORIGINAL BUG): bounds-check sprite indices against m_sprites.images and check Dib validity
+        if (m_genderPicture.IsValid() && kIconBackgroundSprite < m_sprites.images.GetSize() &&
+            m_sprites.images[kIconBackgroundSprite] != NULL)
+            m_sprites.images[kIconBackgroundSprite]->DrawOpaque(&m_genderPicture, 0, 0);
         if (!m_sheet->m_hasOwner) {
             m_fertilityBar.ShowWindow(SW_SHOW);
             m_fertilityLabel.ShowWindow(SW_SHOW);
-            m_picture.FillRect(0, 0, m_picture.info->bmiHeader.biWidth, abs(m_picture.info->bmiHeader.biHeight), 0);
+            if (m_picture.IsValid())
+                m_picture.FillRect(0, 0, m_picture.info->bmiHeader.biWidth, abs(m_picture.info->bmiHeader.biHeight), 0);
             EnableTimer(FALSE);
             return;
         }
         LPCSTR reply = m_sheet->m_game.SendMacro(kGenderMacro);
+        if (!IsReplyValid(reply))
+            return;
         m_gender = ReadReplyInt(&reply);
         m_genus = ReadReplyInt(&reply);
         m_sampleCount = 0;
@@ -478,8 +509,9 @@ void CReproductivePage::OnCreatureChanged()
             m_graph.SetTrace(2, &m_gonadotrophinTrace);
             m_graph.SetTrace(3, &m_progesteroneTrace);
             m_graph.SetTrace(4, NULL);
-            m_sprites.images[kMaleSprite]->Draw(&m_genderPicture, 0, 0);
-            if (m_genus == kNorn)
+            if (m_genderPicture.IsValid() && kMaleSprite < m_sprites.images.GetSize() && m_sprites.images[kMaleSprite] != NULL)
+                m_sprites.images[kMaleSprite]->Draw(&m_genderPicture, 0, 0);
+            if (m_genus == kNorn && m_picture.IsValid() && m_male.IsValid())
                 m_male.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
         } else {
             // ORIGINAL QUIRK: any gender other than male (also an unknown one) is shown as a female
@@ -488,16 +520,17 @@ void CReproductivePage::OnCreatureChanged()
             m_graph.SetTrace(2, &m_gonadotrophinTrace);
             m_graph.SetTrace(3, &m_progesteroneTrace);
             m_graph.SetTrace(4, &m_lhTrace);
-            m_sprites.images[kFemaleSprite]->Draw(&m_genderPicture, 0, 0);
-            if (m_genus == kNorn)
+            if (m_genderPicture.IsValid() && kFemaleSprite < m_sprites.images.GetSize() && m_sprites.images[kFemaleSprite] != NULL)
+                m_sprites.images[kFemaleSprite]->Draw(&m_genderPicture, 0, 0);
+            if (m_genus == kNorn && m_picture.IsValid() && m_female.IsValid())
                 m_female.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
         }
-        // ORIGINAL QUIRK: the view is invalidated before a grendel's / an ettin's picture is drawn (the repaint comes later)
-        m_creatureView.InvalidateRect(NULL, TRUE);
-        if (m_genus == kGrendel)
+        if (m_genus == kGrendel && m_picture.IsValid() && m_grendel.IsValid())
             m_grendel.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
-        if (m_genus == kEttin)
+        if (m_genus == kEttin && m_picture.IsValid() && m_ettin.IsValid())
             m_ettin.BlitTo(&m_picture, 0, 0, 0, 0, -1, -1);
+        // FIXED (was ORIGINAL QUIRK): invalidate m_creatureView after grendel / ettin picture has been blitted
+        m_creatureView.InvalidateRect(NULL, TRUE);
         m_showingPregnant = FALSE;
         m_genderIcon.InvalidateRect(NULL, TRUE);
         m_fertilityBar.ShowWindow(SW_SHOW);

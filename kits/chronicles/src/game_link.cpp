@@ -28,11 +28,20 @@ BOOL GameLink::Macro(short type, LPCSTR macro, BSTR* reply)
 // 0x00406670
 BOOL GameLink::Connect()
 {
+    if (buffer != NULL) {
+        SysFreeString(buffer);
+        buffer = NULL;
+    }
     buffer = SysAllocStringByteLen(NULL, 0x2000);
     if (buffer == NULL) {
         return FALSE;
     }
-    return CreateDispatch("SFC2.OLE", NULL);
+    if (!CreateDispatch("SFC2.OLE", NULL)) {
+        SysFreeString(buffer);
+        buffer = NULL;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 // Releases the game connection and frees the reply buffer.
@@ -66,20 +75,39 @@ LPCSTR GameLink::SendMacro(LPCSTR macro)
 // 0x00406760
 LPCSTR GameLink::SendMacroOnce(LPCSTR macro)
 {
+    if (macro == NULL) {
+        macro = "";
+    }
     BSTR reply = SysAllocString(L"");
     g_macroReply[0] = '\0';
     try {
         if (Macro(1, macro, &reply)) {
-            // ORIGINAL BUG: the BSTR reply is freed only on success, so every failed attempt leaks it (up to 10 per failed macro).
-            wcstombs(g_macroReply, reply, 0x2000);
+            if (reply != NULL) {
+                size_t len = wcstombs(g_macroReply, reply, sizeof(g_macroReply) - 1);
+                g_macroReply[len == (size_t)-1 ? 0 : len] = '\0';
+            }
             SysFreeString(reply);
             return g_macroReply;
         }
+        // FIXED (was ORIGINAL BUG): always free the BSTR reply on failure and on exception
+        SysFreeString(reply);
+        reply = NULL;
         char text[512];
         // RECONSTRUCTION NOTE: the formatted text buffer is thrown as if it were a CKitException (same 512-byte layout).
         throw *(CKitException*)FormatResourceString(text, 0x18cd, macro);
     }
+    catch (CException* e) {
+        e->Delete();
+        if (reply != NULL) {
+            SysFreeString(reply);
+        }
+        char text2[512];
+        throw *(CKitException*)FormatResourceString(text2, 0x18cd, macro);
+    }
     catch (...) {
+        if (reply != NULL) {
+            SysFreeString(reply);
+        }
         char text2[512];
         throw *(CKitException*)FormatResourceString(text2, 0x18cd, macro);
     }

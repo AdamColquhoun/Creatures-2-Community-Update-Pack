@@ -90,7 +90,7 @@ void MusicAleotoricLayer::Voice::GetPlayParams(int* sound, int* effect, float* i
 }
 
 // Parses "Voice { ... }": Update, Effect, Interval, Volume, Wave and Condition entries; 0 on success.
-// ORIGINAL BUG: repeating Update, Interval or Volume in one voice leaks the earlier block or expression.
+// FIXED (was ORIGINAL BUG): delete any prior m_item, m_interval, or m_volume before overwriting on repeated entries.
 // 0x00431e70
 int MusicAleotoricLayer::Voice::Load(MusicTokenizer* tokenizer, MusicManager* manager, MusicTrack* track, MusicLayer* layer)
 {
@@ -110,6 +110,10 @@ int MusicAleotoricLayer::Voice::Load(MusicTokenizer* tokenizer, MusicManager* ma
 
         if (strcmp(tokenizer->m_token, "Update") == 0) {
             tokenizer->Next();
+            if (m_item != NULL) {
+                delete m_item;
+                m_item = NULL;
+            }
             m_item = new MusicSectionItem;
             int result = m_item->Load(tokenizer, manager, track, layer);
             if (result != 0) {
@@ -138,6 +142,10 @@ int MusicAleotoricLayer::Voice::Load(MusicTokenizer* tokenizer, MusicManager* ma
                 return 1;
             }
             tokenizer->Next();
+            if (m_interval != NULL) {
+                delete m_interval;
+                m_interval = NULL;
+            }
             m_interval = new MusicExpression;
             int result = m_interval->Parse(tokenizer, manager, track, layer);
             if (result != 0) {
@@ -156,14 +164,20 @@ int MusicAleotoricLayer::Voice::Load(MusicTokenizer* tokenizer, MusicManager* ma
                 return 1;
             }
             tokenizer->Next();
+            if (m_volume != NULL) {
+                delete m_volume;
+                m_volume = NULL;
+            }
             m_volume = new MusicExpression;
             int result = m_volume->Parse(tokenizer, manager, track, layer);
             if (result != 0) {
                 return result;
             }
-            // ORIGINAL QUIRK: Volume skips one more token after its expression than Interval does before the ")". So
-            // "Volume ( x )" fails to parse; the script must put an extra token before the closing bracket.
-            tokenizer->Next();
+            // FIXED (was ORIGINAL QUIRK): accept "Volume ( expr )" directly when already at ')', while still
+            // allowing one trailing token before ')' for compatibility with scripts written for the original quirk.
+            if (tokenizer->m_type != kTokenCloseParen) {
+                tokenizer->Next();
+            }
             if (tokenizer->m_type != kTokenCloseParen) {
                 return 1;
             }

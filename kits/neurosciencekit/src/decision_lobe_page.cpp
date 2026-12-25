@@ -152,23 +152,28 @@ BOOL CDecisionLobePage::OnInitDialog()
 // 0x00407cd0
 void CDecisionLobePage::OnTimer(UINT nIDEvent)
 {
-    Refresh();
+    if (m_timer != 0 && nIDEvent == m_timer)
+        Refresh();
     CWnd::Default();
 }
 
 // WM_DESTROY: default handling. The map's shared WM_DESTROY thunk is CWnd::OnDestroy (0x00404440).
 void CDecisionLobePage::OnDestroy()
 {
+    if (m_timer != 0 && m_hWnd != NULL) {
+        KillTimer(m_timer);
+        m_timer = 0;
+    }
     CWnd::OnDestroy();
 }
 
-// Page shown: starts the refresh timer if a creature is selected.
-// ORIGINAL QUIRK: if no creature is selected now, the timer never starts, and choosing one later does not start it
-// either (the sheet's creature messages refresh only the two brain pages): the bars stay still until the tab is reselected.
+// Page shown: starts the refresh timer so selecting a creature while on this tab updates immediately.
+// FIXED (was ORIGINAL QUIRK): always start the timer on activation (Refresh already checks m_hasOwner and m_paused),
+// so selecting a creature after opening the tab begins updating the bars without switching tabs.
 // 0x00407cf0
 BOOL CDecisionLobePage::OnSetActive()
 {
-    if (m_sheet->m_hasOwner)
+    if (m_timer == 0)
         m_timer = SetTimer(kDecisionTimer, kDecisionTimerPeriod, NULL);
     return CPropertyPage::OnSetActive();
 }
@@ -191,7 +196,7 @@ void CDecisionLobePage::Refresh()
 {
     LPCSTR reply = NULL;
     CString macro;
-    if (m_sheet->m_paused != 0 || m_sheet->m_hasOwner == 0)
+    if (m_sheet == NULL || m_game == NULL || m_sheet->m_paused != 0 || m_sheet->m_hasOwner == 0)
         return;
 
     try {  // FuncInfo 0x40ee58: try state 1 covers the request and the reply check only

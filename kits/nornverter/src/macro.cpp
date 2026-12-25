@@ -50,13 +50,13 @@ void Macro::Serialize(CArchive& ar)
     if (ar.IsStoring()) {
         ar << m_deleteFlag << m_field08;
         ar << m_field14;
-        CString script(m_buffer);
+        CString script(m_buffer != NULL ? m_buffer : "");
         ar << script;
-        ar << (DWORD)(m_field10 - m_buffer);
+        ar << ((m_buffer != NULL && m_field10 != NULL) ? (DWORD)(m_field10 - m_buffer) : 0u);
         for (int i = 0; i < NUM_WORDS; i++) {
             ar << m_words[i];
         }
-        ar << (DWORD)(m_cursor - m_words);
+        ar << (m_cursor != NULL ? (DWORD)(m_cursor - m_words) : 0u);
         for (int i = 0; i < NUM_SLOTS; i++) {
             ar << m_slots[i];
         }
@@ -67,7 +67,7 @@ void Macro::Serialize(CArchive& ar)
         ar << m_field208;
         ar << m_field210;
         ar << m_field214;
-        ar << (DWORD)(m_field218 - m_buffer);
+        ar << ((m_buffer != NULL && m_field218 != NULL) ? (DWORD)(m_field218 - m_buffer) : 0u);
         ar << m_field21c;
         ar << m_field22c;
         ar << m_field230;
@@ -79,18 +79,31 @@ void Macro::Serialize(CArchive& ar)
     ar >> m_field14;
     CString script;
     ar >> script;
+    // FIXED (was ORIGINAL BUG): ensure m_field14 is at least script's length (and cannot wrap on + BUFFER_SLACK)
+    // before allocating m_buffer and copying the script.
+    DWORD scriptLen = (DWORD)script.GetLength();
+    if (m_field14 < scriptLen || m_field14 > 0x7ffffff0u) {
+        m_field14 = scriptLen;
+    }
+    if (m_buffer != NULL) {
+        operator delete(m_buffer);
+    }
     m_buffer = (char*)operator new(m_field14 + BUFFER_SLACK);
-    // ORIGINAL BUG: the script's length is not checked against m_field14; a damaged file whose script is longer than
-    // the saved capacity (+ 3) overruns m_buffer.
-    strcpy(m_buffer, script);
+    memcpy(m_buffer, (LPCSTR)script, scriptLen + 1);
     DWORD offset;
     ar >> offset;
+    if (offset > m_field14) {
+        offset = m_field14;
+    }
     m_field10 = m_buffer + offset;
     for (int i = 0; i < NUM_WORDS; i++) {
         ar >> m_words[i];
     }
     DWORD index;
     ar >> index;
+    if (index > NUM_WORDS) {
+        index = NUM_WORDS;
+    }
     m_cursor = m_words + index;
     for (int i = 0; i < NUM_SLOTS; i++) {
         ar >> m_slots[i];
@@ -99,6 +112,9 @@ void Macro::Serialize(CArchive& ar)
     ar >> m_field210;
     ar >> m_field214;
     ar >> offset;
+    if (offset > m_field14) {
+        offset = m_field14;
+    }
     m_field218 = m_buffer + offset;
     ar >> m_field21c;
     if (ar.GetObjectSchema() == 2) {
@@ -114,7 +130,10 @@ Macro::Macro()
 {
     m_field238 = 0;
     m_buffer = NULL;
+    m_field10 = NULL;
     m_field14 = 0;
+    m_cursor = m_words;
+    m_field218 = NULL;
     m_deleteFlag = 0;
     m_field200 = NULL;
     m_field204 = g_macroInitial204;

@@ -59,7 +59,8 @@ AgentSchema::AgentSchema(const CString& path, int capacity)
 {
     m_path = path;
     m_capacity = capacity;
-    // ORIGINAL QUIRK: m_count is left uninitialised (Read and Reset do not count either); nothing reads it
+    // FIXED (was ORIGINAL QUIRK): initialise m_count to 0 and maintain it in Read() and Reset()
+    m_count = 0;
 }
 
 // Deletes every entry.
@@ -83,13 +84,14 @@ void AgentSchema::Load()
 void AgentSchema::Read()
 {
     CStdioFile file;
-    CString unused;  // ORIGINAL QUIRK: a CString local that is never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
 
     if (m_path.IsEmpty())
         return;
     try {
         while (m_entries.GetHeadPosition() != NULL)
             delete m_entries.RemoveHead();
+        m_count = 0;
         if (!file.Open(m_path, CFile::modeRead | CFile::typeText)) {
             LoadDefaults();
             return;
@@ -102,11 +104,12 @@ void AgentSchema::Read()
             int family = ReadReplyInt(&cursor);
             int genus = ReadReplyInt(&cursor);
             int species = ReadReplyInt(&cursor);
-            m_entries.AddTail(new SchemaEntry(name, family, genus, species));
+            Add(name, family, genus, species);
         }
         file.Close();
-    } catch (CException*) {
-        // ORIGINAL QUIRK: the caught exception is not deleted
+    } catch (CException* e) {
+        // FIXED (was ORIGINAL QUIRK): delete the caught MFC exception to avoid leaking it
+        e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatString(buffer, "Error while reading \"%s\"", (LPCSTR)m_path));
     }
@@ -116,6 +119,8 @@ void AgentSchema::Read()
 // 0x00401a10
 void AgentSchema::Write()
 {
+    if (m_path.IsEmpty())
+        return;
     CString line;
 
     try {
@@ -127,8 +132,9 @@ void AgentSchema::Write()
             file.WriteString(line);
         }
         file.Close();
-    } catch (CException*) {
-        // ORIGINAL QUIRK: the caught exception is not deleted
+    } catch (CException* e) {
+        // FIXED (was ORIGINAL QUIRK): delete the caught MFC exception to avoid leaking it
+        e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatString(buffer, "Error while writing file \"%s\"", (LPCSTR)m_path));
     }
@@ -148,7 +154,13 @@ void AgentSchema::LoadDefaults()
 // 0x00401db0
 void AgentSchema::Add(CString name, int family, int genus, int species)
 {
-    m_entries.AddTail(new SchemaEntry(name, family, genus, species));
+    SchemaEntry* entry = new SchemaEntry(name, family, genus, species);
+    try {
+        m_entries.AddTail(entry);
+    } catch (...) {
+        delete entry;
+        throw;
+    }
     ++m_count;
 }
 
@@ -184,5 +196,6 @@ void AgentSchema::Reset()
         m_entries.RemoveAt(current);
         delete entry;
     }
+    m_count = 0;
     Read();
 }

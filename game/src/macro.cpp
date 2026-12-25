@@ -13,8 +13,10 @@
 // Compiler-generated, not reconstructed as source: the dynamic initializer (AFX_CLASSINIT -> AfxClassInit),
 // 0x00422a70 scalar deleting destructor.
 #include <windows.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 #include "macro.h"
 #include "object.h"
 #include "sfc_app.h"
@@ -164,17 +166,30 @@ void Macro::Serialize(CArchive& ar)
     CString script;
     ar >> script;
     // LOGIC NOTE: the four spare bytes match SetScript's allocation.
-    m_buffer = new char[m_field14 + 4];
-    strcpy((char*)m_buffer, script);
-    DWORD offset;
+    DWORD scriptLen = (DWORD)script.GetLength();
+    DWORD allocSize = m_field14 + 4;
+    if (allocSize < scriptLen + 1) {
+        allocSize = scriptLen + 1;
+        m_field14 = scriptLen;
+    }
+    operator delete(m_buffer);
+    m_buffer = operator new(allocSize);
+    memcpy(m_buffer, (LPCSTR)script, scriptLen + 1);
+    DWORD offset = 0;
     ar >> offset;
+    if (offset > scriptLen) {
+        offset = 0;
+    }
     m_field10 = (char*)m_buffer + offset;
     DWORD* words = (DWORD*)m_gap18;
     for (int k = 0; k < 20; k++) {
         ar >> words[k];
     }
-    DWORD index;
+    DWORD index = 0;
     ar >> index;
+    if (index > 20) {
+        index = 0;
+    }
     m_cursor = words + index;
     int count = 100;
     if (!IsVersion2File()) {
@@ -189,6 +204,9 @@ void Macro::Serialize(CArchive& ar)
     ar >> m_field210;
     ar >> m_field214;
     ar >> offset;
+    if (offset > scriptLen) {
+        offset = 0;
+    }
     m_field218 = (DWORD)(UINT_PTR)m_buffer + offset;
     ar >> m_field21c;
     if (ar.GetObjectSchema() == 2) {
@@ -289,8 +307,8 @@ void Macro::Unlink()
         p++;
         i++;
     } while (p < g_macros + 320);
-    // ORIGINAL QUIRK: this can never be NULL here; the compiler kept the test.
-    if (m_deleteFlag != 0 && this != NULL) {
+    // FIXED (was ORIGINAL QUIRK): removed tautological this != NULL check.
+    if (m_deleteFlag != 0) {
         delete this;
     }
 }
@@ -369,11 +387,151 @@ CClassifier CClassifier::FamilyWildcard() const
     return CClassifier(HIBYTE(m_ids), 0, 0, (WORD)m_codes);
 }
 
+static const size_t kDdeOutputCapacity = 0x2000;  // 8 KB reply buffer (DdeTopic::RunMacro, CSfcOLE::RequestCommand, kits)
+static char* g_ddeOutEnd = NULL;
+
+// Remaining bytes (including NUL terminator) from `cursor` to the end of the active DDE reply buffer.
+static size_t DdeRemaining(const char* cursor)
+{
+    if (cursor == NULL || g_ddeOutEnd == NULL || cursor >= g_ddeOutEnd) {
+        return 0;
+    }
+    return (size_t)(g_ddeOutEnd - cursor);
+}
+
+// Appends formatted text into the active DDE reply buffer, advancing `out` and `length` safely.
+static void DdeAppendFormat(char*& out, DWORD& length, const char* fmt, ...)
+{
+    size_t rem = DdeRemaining(out);
+    if (rem <= 1) {
+        if (rem == 1) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    int n = _vsnprintf(out, rem, fmt, args);
+    va_end(args);
+    size_t written;
+    if (n < 0 || (size_t)n >= rem) {
+        out[rem - 1] = '\0';
+        written = rem - 1;
+    } else {
+        written = (size_t)n;
+    }
+    out += written;
+    length += (DWORD)written;
+}
+
+// Appends `len` bytes into the active DDE reply buffer, advancing `out` and `length` safely.
+static void DdeAppendBytes(char*& out, DWORD& length, const char* src, size_t len)
+{
+    if (src == NULL) {
+        return;
+    }
+    size_t rem = DdeRemaining(out);
+    if (rem <= 1) {
+        if (rem == 1) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    if (len >= rem) {
+        len = rem - 1;
+    }
+    memcpy(out, src, len);
+    out[len] = '\0';
+    out += len;
+    length += (DWORD)len;
+}
+
+static void DdeAppendStr(char*& out, DWORD& length, const char* str)
+{
+    if (str != NULL) {
+        DdeAppendBytes(out, length, str, strlen(str));
+    }
+}
+
+static void DdeAppendChar(char*& out, DWORD& length, char ch)
+{
+    size_t rem = DdeRemaining(out);
+    if (rem <= 1) {
+        if (rem == 1) {
+            out[0] = '\0';
+        }
+        return;
+    }
+    *out++ = ch;
+    *out = '\0';
+    length++;
+}
+
+// Cursor helper for DDE commands that build a complete reply from `m_field220` and set `m_field224 = strlen + 1`.
+struct DdeWriter {
+    char* start;
+    char* cur;
+    size_t rem;
+
+    explicit DdeWriter(char* base)
+        : start(base), cur(base), rem(DdeRemaining(base))
+    {
+        if (cur != NULL && rem > 0) {
+            cur[0] = '\0';
+        }
+    }
+
+    void AppendFormat(const char* fmt, ...)
+    {
+        if (cur == NULL || rem <= 1) {
+            return;
+        }
+        va_list args;
+        va_start(args, fmt);
+        int n = _vsnprintf(cur, rem, fmt, args);
+        va_end(args);
+        if (n < 0 || (size_t)n >= rem) {
+            cur[rem - 1] = '\0';
+            cur += rem - 1;
+            rem = 1;
+        } else {
+            cur += n;
+            rem -= (size_t)n;
+        }
+    }
+
+    void AppendStr(const char* str)
+    {
+        if (str == NULL || cur == NULL || rem <= 1) {
+            return;
+        }
+        size_t len = strlen(str);
+        if (len >= rem) {
+            len = rem - 1;
+        }
+        memcpy(cur, str, len);
+        cur += len;
+        *cur = '\0';
+        rem -= len;
+    }
+
+    DWORD TotalLengthWithNul() const
+    {
+        if (start == NULL || rem == 0) {
+            return 0;
+        }
+        return (DWORD)(cur - start) + 1;
+    }
+};
+
 // Copies a script into the macro's own buffer (grown when too small) and makes sure it ends with "endm", so the
 // interpreter always finds an end. An empty script becomes just "endm".
 // 0x00422c30
 void Macro::SetScript(const char* text)
 {
+    if (text == NULL) {
+        text = "";
+    }
     int length = (int)strlen(text);
     int needed = length + (int)sizeof(",endm");
     if ((int)m_field14 < needed) {
@@ -382,14 +540,14 @@ void Macro::SetScript(const char* text)
         m_field14 = needed;
     }
     char* buffer = (char*)m_buffer;
-    strcpy(buffer, text);
-    if (buffer[0] == '\0') {
-        strcpy(buffer, "endm");
+    if (length == 0) {
+        memcpy(buffer, "endm", 5);
         return;
     }
-    // ORIGINAL BUG: a script of 1 .. 3 characters compares the bytes before the buffer with "endm"
-    if (memcmp(buffer + length - 4, "endm", 4) != 0) {
-        strcat(buffer, ",endm");
+    memcpy(buffer, text, (size_t)length + 1);
+    // FIXED (was ORIGINAL BUG): check length >= 4 before comparing the last 4 bytes with "endm".
+    if (length < 4 || memcmp(buffer + length - 4, "endm", 4) != 0) {
+        memcpy(buffer + length, ",endm", 6);
     }
 }
 
@@ -410,17 +568,27 @@ void Macro::Restart()
 // 0x00422960
 int Macro::Run(char* out)
 {
+    if (out == NULL) {
+        return 0;
+    }
     Init();
+    out[0] = '\0';
     m_field220 = out;
+    char* prevEnd = g_ddeOutEnd;
+    g_ddeOutEnd = out + kDdeOutputCapacity;
     m_field08 += 0x10000;
     m_deleteFlag = 0;
     Execute();
+    g_ddeOutEnd = prevEnd;
     if (m_field234 != 0) {
-        strcpy(out, "0000");
+        lstrcpynA(out, "0000", (int)kDdeOutputCapacity);
         m_field224 = sizeof("0000");  // 5: the text and its NUL
     }
     if ((int)m_field224 < 1) {
         return 0;
+    }
+    if (m_field224 > kDdeOutputCapacity) {
+        m_field224 = kDdeOutputCapacity;
     }
     // LOGIC NOTE: most "|"-ended replies count their text without a NUL, so this replaces the final '|' with the NUL;
     // replies counted with strlen + 1 just get their NUL written again.
@@ -535,47 +703,57 @@ UINT Macro::ReadValue()
 {
     char*& cursor = reinterpret_cast<char*&>(m_field10);
     char c = *cursor;
-    // ORIGINAL QUIRK: any character up to '9' starts a number, and the digit loop accepts any character from '0' up
-    // (letters too), so a malformed number is read as digits without complaint. The read position ends one past the
-    // separator.
-    if (c <= '9') {
+    // FIXED (was ORIGINAL QUIRK): only '-' or '0'..'9' starts a number, and the digit loop accepts only '0'..'9'
+    // without advancing past a NUL terminator.
+    if (c == '-' || (c >= '0' && c <= '9')) {
         if (c == '-') {
             cursor++;
-            int value = '0' - *cursor++;  // built up negative
-            while ((c = *cursor++) >= '0') {
+            int value = 0;
+            while ((c = *cursor) >= '0' && c <= '9') {
                 value = value * 10 - (c - '0');
+                cursor++;
+            }
+            if (*cursor != '\0') {
+                cursor++;
             }
             return value;
         }
-        cursor++;
-        int value = c - '0';
-        while ((c = *cursor++) >= '0') {
+        int value = 0;
+        while ((c = *cursor) >= '0' && c <= '9') {
             value = value * 10 + (c - '0');
+            cursor++;
+        }
+        if (*cursor != '\0') {
+            cursor++;
         }
         return value;
     }
     DWORD name = *(DWORD*)m_field10;
     m_field10 = (char*)m_field10 + 5;
     if ((name & 0xffffff) == 0x726176) {  // "var" and a digit
-        return m_slots[(name >> 24) - '0'];
+        int idx = (int)((name >> 24) & 0xff) - '0';
+        return (idx >= 0 && idx < 100) ? m_slots[idx] : 0;
     }
     if ((name & 0xffff) == 0x6176) {  // "va" and two digits
         // (tens digit - '0') * 10 + (units digit - '0')
-        return m_slots[((name >> 16) & 0xff) * 10 + (name >> 24) - '0' * 11];
+        int idx = (int)((name >> 16) & 0xff) * 10 + (int)((name >> 24) & 0xff) - '0' * 11;
+        return (idx >= 0 && idx < 100) ? m_slots[idx] : 0;
     }
     if ((name & 0xffffff) == 0x76626f) {  // "obv" and a digit
         if (m_field20c == NULL) {
             m_field234 = 1;
             return 0;
         }
-        return ((Object*)m_field20c)->m_vars[(name >> 24) - '0'];
+        int idx = (int)((name >> 24) & 0xff) - '0';
+        return (idx >= 0 && idx < 100) ? ((Object*)m_field20c)->m_vars[idx] : 0;
     }
     if ((name & 0xffff) == 0x766f) {  // "ov" and two digits
         if (m_field20c == NULL) {
             m_field234 = 1;
             return 0;
         }
-        return ((Object*)m_field20c)->m_vars[((name >> 16) & 0xff) * 10 + (name >> 24) - '0' * 11];
+        int idx = (int)((name >> 16) & 0xff) * 10 + (int)((name >> 24) & 0xff) - '0' * 11;
+        return (idx >= 0 && idx < 100) ? ((Object*)m_field20c)->m_vars[idx] : 0;
     }
     Object* target = (Object*)m_field20c;
     Creature* creature = (Creature*)m_field20c;
@@ -711,7 +889,7 @@ UINT Macro::ReadValue()
     case 0x76697264: {  // "driv"
         if (target == NULL) { m_field234 = 1; return 0; }
         UINT k = ReadValue();
-        if (m_field20c->m_kind == 4) {
+        if (m_field20c->m_kind == 4 && k < 17) {
             return creature->m_drives[k];
         }
         return 0;
@@ -719,14 +897,14 @@ UINT Macro::ReadValue()
     case 0x6d656863: {  // "chem"
         if (target == NULL) { m_field234 = 1; return 0; }
         UINT k = ReadValue();
-        if (m_field20c->m_kind == 4) {
+        if (m_field20c->m_kind == 4 && creature->m_biochemistry != NULL && k < 256) {
             return creature->m_biochemistry->m_chemicals[k].concentration;
         }
         return 0;
     }
     case 0x6e67726f:  // "orgn"
         if (target == NULL) { m_field234 = 1; return 0; }
-        if (m_field20c->m_kind == 4) {
+        if (m_field20c->m_kind == 4 && creature->m_biochemistry != NULL) {
             return creature->m_biochemistry->m_organCount;
         }
         return 0;
@@ -736,23 +914,32 @@ UINT Macro::ReadValue()
         UINT organ = ReadValue();
         UINT tissue = ReadValue();
         UINT locus = ReadValue();
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL) {
             return 0;
         }
-        return *creature->m_biochemistry->FindLocusAddress(type, (BYTE)organ, (BYTE)tissue, (BYTE)locus);
+        BYTE* addr = creature->m_biochemistry->FindLocusAddress(type, (BYTE)organ, (BYTE)tissue, (BYTE)locus);
+        return addr != NULL ? *addr : 0;
     }
     case 0x6c687570: {  // "puhl"
         if (target == NULL) { m_field234 = 1; return 0; }
         UINT index = ReadValue();
         UINT axis = ReadValue();
-        CPoint* points = ((SimpleObject*)target)->m_outlineA.m_pData;
+        SimpleObject* simple = (SimpleObject*)target;
+        if ((int)(index + 1) < 0 || (int)(index + 1) >= simple->m_outlineA.GetSize()) {
+            return 0;
+        }
+        CPoint* points = simple->m_outlineA.m_pData;
         return axis == 0 ? points[index + 1].x : points[index + 1].y;
     }
     case 0x74707570: {  // "pupt"
         if (target == NULL) { m_field234 = 1; return 0; }
         UINT index = ReadValue();
         UINT axis = ReadValue();
-        CPoint* points = ((SimpleObject*)target)->m_outlineB.m_pData;
+        SimpleObject* simple = (SimpleObject*)target;
+        if ((int)(index + 1) < 0 || (int)(index + 1) >= simple->m_outlineB.GetSize()) {
+            return 0;
+        }
+        CPoint* points = simple->m_outlineB.m_pData;
         return axis == 0 ? points[index + 1].x : points[index + 1].y;
     }
     case 0x6e696172: {  // "rain"
@@ -859,9 +1046,9 @@ UINT Macro::ReadValue()
         if (room == NULL) {
             return 0;
         }
-        BOOL found;
+        BOOL found = FALSE;
         if (name == 0x7673626f) {
-            BYTE permeability;
+            BYTE permeability = 0;
             CPoint centre = target->GetCentre();
             room->GetEdgePermeability(centre.x, centre.y, side, &permeability, NULL);
             return permeability;
@@ -871,7 +1058,7 @@ UINT Macro::ReadValue()
             CPoint centre = target->GetCentre();
             edge = room->GetEdge(centre.x, centre.y, side, &found);
         } else {
-            BYTE permeability;
+            BYTE permeability = 0;
             found = target->m_value1e4;
             CPoint centre = target->GetCentre();
             edge = room->FindWall(centre.x, centre.y, side, target->m_value1e4, &permeability, &found);
@@ -967,10 +1154,8 @@ UINT Macro::ReadValue()
         CPoint centre = target->GetCentre();
         room = g_map->RoomAt(centre.x, centre.y);
         if (room == NULL) return 0;
-        // ORIGINAL BUG: the point passed is CPoint((DWORD)centre.x) (0x00425880): x the low word, y the high word of the x,
-        // so y is 0 for any normal x. The floor is looked up from the top of the world rather than from the target, which can
-        // give the wrong floor where a room has more than one.
-        return room->GetFloorY((short)(centre.x & 0xffff), (short)((DWORD)centre.x >> 16), NULL, NULL);
+        // FIXED (was ORIGINAL BUG): pass centre.x and centre.y to GetFloorY instead of splitting centre.x into two shorts.
+        return room->GetFloorY(centre.x, centre.y, NULL, NULL);
     }
     case 0x6f6e6d72:  // "rmno"
         if (target == NULL) { m_field234 = 1; return 0; }
@@ -980,8 +1165,8 @@ UINT Macro::ReadValue()
     case 0x6d6f6f72: {  // "room": a property of a room slot
         int slot = ReadValue();
         UINT property = ReadValue();
-        // ORIGINAL QUIRK: only the top end is checked; a negative slot reads before m_slots.
-        if (slot > 299) return 0;
+        // FIXED (was ORIGINAL QUIRK): check both lower and upper bounds (0..299) on room slot.
+        if (slot < 0 || slot > 299) return 0;
         room = (CRoom*)g_map->m_slots[slot];
         if (room == NULL) return 0;
         POINT point;
@@ -1011,11 +1196,13 @@ UINT Macro::ReadValue()
     }
     case 0x72617369: {  // "isar"
         UINT slot = ReadValue();
+        if (slot >= 300) return 0;
         return g_map->m_slots[slot] != NULL;
     }
     case 0x236e6d72: {  // "rmn#": a room's door count on a side
         UINT slot = ReadValue();
         UINT side = ReadValue();
+        if (slot >= 300) return 0;
         room = (CRoom*)g_map->m_slots[slot];
         if (room == NULL) return 0;
         return room->GetDoorCount(side);
@@ -1024,18 +1211,19 @@ UINT Macro::ReadValue()
         UINT slot = ReadValue();
         UINT side = ReadValue();
         int index = ReadValue();
+        if (slot >= 300) return (UINT)-1;
         room = (CRoom*)g_map->m_slots[slot];
-        if (room == NULL) return (UINT)-1;
-        // ORIGINAL BUG: GetDoor appends a new door when index is past the end, so reading "rmnd" (and "rmnr") with too big
-        // an index adds a blank door to the room.
+        // FIXED (was ORIGINAL BUG): bounds-check index against GetDoorCount(side) so reading "rmnd" never appends a blank door.
+        if (room == NULL || index < 0 || index >= room->GetDoorCount(side)) return (UINT)-1;
         return room->GetDoor(side, &index)->m_flags;
     }
     case 0x726e6d72: {  // "rmnr"
         UINT slot = ReadValue();
         UINT side = ReadValue();
         int index = ReadValue();
+        if (slot >= 300) return (UINT)-1;
         room = (CRoom*)g_map->m_slots[slot];
-        if (room == NULL) return (UINT)-1;
+        if (room == NULL || index < 0 || index >= room->GetDoorCount(side)) return (UINT)-1;
         return room->GetDoor(side, &index)->m_link;
     }
     case 0x726f6f64: {  // "door"
@@ -1043,8 +1231,11 @@ UINT Macro::ReadValue()
         UINT slot = ReadValue();
         UINT link = ReadValue();
         UINT flags = (UINT)-1;
-        // ORIGINAL BUG: no check that the room slot is in use; an empty slot crashes in FindDoor (NULL this).
-        CDoor* door = ((CRoom*)g_map->m_slots[slot])->FindDoor(side, link);
+        // FIXED (was ORIGINAL BUG): range-check slot and check that the room slot is non-NULL before calling FindDoor.
+        if (slot >= 300) return flags;
+        room = (CRoom*)g_map->m_slots[slot];
+        if (room == NULL) return flags;
+        CDoor* door = room->FindDoor(side, link);
         if (door != NULL) {
             flags = door->m_flags;
         }
@@ -1109,17 +1300,18 @@ UINT Macro::ReadValue()
         return *(int*)(g_app + 0xb48) * 2 / 3;
     case 0x6373756d:  // "musc"
         switch (ReadValue()) {
-        case 0: return FloatToByte(g_musicManager->m_field40);
-        case 1: return FloatToByte(g_musicManager->m_field48);
-        case 2: return FloatToByte(g_musicManager->m_field50);
-        case 3: return doc->m_value1e8 != 0;
+        case 0: return g_musicManager != NULL ? FloatToByte(g_musicManager->m_field40) : 0;
+        case 1: return g_musicManager != NULL ? FloatToByte(g_musicManager->m_field48) : 0;
+        case 2: return g_musicManager != NULL ? FloatToByte(g_musicManager->m_field50) : 0;
+        case 3: return doc != NULL && doc->m_value1e8 != 0;
         }
         return 0;
     case 0x656d6167: {  // "game"
         UINT what = ReadValue();
         UINT index = ReadValue();
-        if (what == 0) return doc->m_tools[index].m_value04;
-        if (what == 1) return doc->m_tools[index].m_value08;
+        if (doc == NULL) return (UINT)-1;
+        if (what == 0) return index < 20 ? doc->m_tools[index].m_value04 : 0;
+        if (what == 1) return index < 20 ? doc->m_tools[index].m_value08 : 0;
         if (what != 2) return (UINT)-1;
         if (index == 0) return doc->m_allNorns;
         if (index == 1) return doc->m_wrapWorld;
@@ -1199,7 +1391,7 @@ UINT Macro::ReadValue()
     }
     case 0x74736978: {  // "xist": whether g_objects has a handle
         UINT handle = ReadValue();
-        Object* found;
+        Object* found = NULL;
         return g_objects.Lookup(handle, found) ? 1 : 0;
     }
     case 0x6c746f74: {  // "totl": the live objects of a classifier (zero parts are wildcards) with m_value1f5 bit 0
@@ -1263,6 +1455,13 @@ UINT Macro::ReadValue()
     return 0;
 }
 
+static inline BYTE ClampRoomByte(int value)
+{
+    if (value < 0) return 0;
+    if (value > 0xff) return 0xff;
+    return (BYTE)value;
+}
+
 // Stores a value into an "lvalue" named by the script: a variable, a field of the target, a property of the
 // target's room, a door, the music, the season or time, or a game setting. The same unchecked casts and indexes as in
 // ReadValue apply.
@@ -1275,11 +1474,17 @@ UINT Macro::ReadValue()
 void Macro::SetValue(DWORD name, int value)
 {
     if ((name & 0xffffff) == 0x726176) {  // "var" and a digit
-        m_slots[(name >> 24) - '0'] = value;
+        int idx = (int)((name >> 24) & 0xff) - '0';
+        if (idx >= 0 && idx < 100) {
+            m_slots[idx] = value;
+        }
         return;
     }
     if ((name & 0xffff) == 0x6176) {  // "va" and two digits
-        m_slots[((name >> 16) & 0xff) * 10 + (name >> 24) - '0' * 11] = value;
+        int idx = (int)((name >> 16) & 0xff) * 10 + (int)((name >> 24) & 0xff) - '0' * 11;
+        if (idx >= 0 && idx < 100) {
+            m_slots[idx] = value;
+        }
         return;
     }
     if ((name & 0xffffff) == 0x76626f) {  // "obv" and a digit
@@ -1287,7 +1492,10 @@ void Macro::SetValue(DWORD name, int value)
             m_field234 = 1;
             return;
         }
-        ((Object*)m_field20c)->m_vars[(name >> 24) - '0'] = value;
+        int idx = (int)((name >> 24) & 0xff) - '0';
+        if (idx >= 0 && idx < 100) {
+            ((Object*)m_field20c)->m_vars[idx] = value;
+        }
         return;
     }
     if ((name & 0xffff) == 0x766f) {  // "ov" and two digits
@@ -1295,7 +1503,10 @@ void Macro::SetValue(DWORD name, int value)
             m_field234 = 1;
             return;
         }
-        ((Object*)m_field20c)->m_vars[((name >> 16) & 0xff) * 10 + (name >> 24) - '0' * 11] = value;
+        int idx = (int)((name >> 16) & 0xff) * 10 + (int)((name >> 24) & 0xff) - '0' * 11;
+        if (idx >= 0 && idx < 100) {
+            ((Object*)m_field20c)->m_vars[idx] = value;
+        }
         return;
     }
     Object* target = (Object*)m_field20c;
@@ -1386,16 +1597,24 @@ void Macro::SetValue(DWORD name, int value)
         UINT level = ReadValue();
         switch (what) {
         case 0:
-            g_musicManager->SetVolume(ByteToFloat((BYTE)level));
+            if (g_musicManager != NULL) {
+                g_musicManager->SetVolume(ByteToFloat((BYTE)level));
+            }
             break;
         case 1:
-            g_musicManager->UpdateMood(ByteToFloat((BYTE)level), g_musicManager->m_field50);
+            if (g_musicManager != NULL) {
+                g_musicManager->UpdateMood(ByteToFloat((BYTE)level), g_musicManager->m_field50);
+            }
             break;
         case 2:
-            g_musicManager->UpdateMood(g_musicManager->m_field48, ByteToFloat((BYTE)level));
+            if (g_musicManager != NULL) {
+                g_musicManager->UpdateMood(g_musicManager->m_field48, ByteToFloat((BYTE)level));
+            }
             break;
         case 3:
-            ((SFCDoc*)g_doc)->m_value1e8 = level;
+            if (g_doc != NULL) {
+                ((SFCDoc*)g_doc)->m_value1e8 = level;
+            }
             break;
         }
         return;
@@ -1404,10 +1623,15 @@ void Macro::SetValue(DWORD name, int value)
         int side = ReadValue();
         int index = ReadValue();
         int flags = ReadValue();
-        room = (CRoom*)g_map->m_slots[value];
-        if (room != NULL) {
-            // LOGIC NOTE: an index past the end adds a new door, which is how a script creates doors.
-            room->GetDoor(side, &index)->m_flags = (BYTE)flags;
+        if (value >= 0 && value < 300) {
+            room = (CRoom*)g_map->m_slots[value];
+            if (room != NULL) {
+                // LOGIC NOTE: an index past the end adds a new door, which is how a script creates doors.
+                CDoor* door = room->GetDoor(side, &index);
+                if (door != NULL) {
+                    door->m_flags = (BYTE)flags;
+                }
+            }
         }
         return;
     }
@@ -1426,12 +1650,19 @@ void Macro::SetValue(DWORD name, int value)
         int index = ReadValue();
         int setting = ReadValue();
         SFCDoc* doc = (SFCDoc*)g_doc;
+        if (doc == NULL) {
+            return;
+        }
         switch (value) {
         case 0:
-            doc->m_tools[index].m_value04 = setting;
+            if (index >= 0 && index < 20) {
+                doc->m_tools[index].m_value04 = setting;
+            }
             break;
         case 1:
-            doc->m_tools[index].m_value08 = setting;
+            if (index >= 0 && index < 20) {
+                doc->m_tools[index].m_value08 = setting;
+            }
             break;
         case 2:
             if (index == 0) {
@@ -1454,8 +1685,8 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            // ORIGINAL QUIRK: byte properties are capped at 255, but a negative value is not raised to 0 and wraps.
-            *room->GetValue8d() = (BYTE)(value < 0xff ? value : 0xff);
+            // FIXED (was ORIGINAL QUIRK): clamp byte room properties to 0..255 instead of only capping at 255.
+            *room->GetValue8d() = ClampRoomByte(value);
         }
         return;
     case 0x657a6973:  // "size"
@@ -1485,9 +1716,12 @@ void Macro::SetValue(DWORD name, int value)
         }
         int px = ReadValue();
         int py = ReadValue();
-        CPoint* points = ((SimpleObject*)target)->m_outlineA.m_pData;
-        points[value + 1].x = px;
-        points[value + 1].y = py;
+        SimpleObject* simple = (SimpleObject*)target;
+        if (value + 1 >= 0 && value + 1 < simple->m_outlineA.GetSize()) {
+            CPoint* points = simple->m_outlineA.m_pData;
+            points[value + 1].x = px;
+            points[value + 1].y = py;
+        }
         return;
     }
     case 0x6e646172:  // "radn"
@@ -1499,7 +1733,7 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            *room->GetValue95() = (BYTE)(value < 0xff ? value : 0xff);
+            *room->GetValue95() = ClampRoomByte(value);
         }
         return;
     case 0x6e612173:  // "s!an"
@@ -1543,7 +1777,7 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            *room->GetValue74() = (BYTE)(value < 0xff ? value : 0xff);
+            *room->GetValue74() = ClampRoomByte(value);
         }
         return;
     case 0x70797472:  // "rtyp"
@@ -1566,9 +1800,14 @@ void Macro::SetValue(DWORD name, int value)
         int side = ReadValue();
         int index = ReadValue();
         int link = ReadValue();
-        room = (CRoom*)g_map->m_slots[value];
-        if (room != NULL) {
-            room->GetDoor(side, &index)->m_link = link;
+        if (value >= 0 && value < 300) {
+            room = (CRoom*)g_map->m_slots[value];
+            if (room != NULL) {
+                CDoor* door = room->GetDoor(side, &index);
+                if (door != NULL) {
+                    door->m_link = link;
+                }
+            }
         }
         return;
     }
@@ -1577,14 +1816,18 @@ void Macro::SetValue(DWORD name, int value)
         int second = ReadValue();
         int flags = ReadValue();
         // Sets the door between two rooms from both sides.
-        // ORIGINAL BUG: neither room slot is checked; an empty slot crashes in FindDoor (NULL this).
-        CDoor* door = ((CRoom*)g_map->m_slots[first])->FindDoor(value, second);
-        if (door != NULL) {
-            door->m_flags = (BYTE)flags;
+        // FIXED (was ORIGINAL BUG): range-check and NULL-check both room slots before calling FindDoor.
+        if (first >= 0 && first < 300 && g_map->m_slots[first] != NULL) {
+            CDoor* door = ((CRoom*)g_map->m_slots[first])->FindDoor(value, second);
+            if (door != NULL) {
+                door->m_flags = (BYTE)flags;
+            }
         }
-        door = ((CRoom*)g_map->m_slots[second])->FindDoor(CRoom::OppositeSide(value), first);
-        if (door != NULL) {
-            door->m_flags = (BYTE)flags;
+        if (second >= 0 && second < 300 && g_map->m_slots[second] != NULL) {
+            CDoor* door = ((CRoom*)g_map->m_slots[second])->FindDoor(CRoom::OppositeSide(value), first);
+            if (door != NULL) {
+                door->m_flags = (BYTE)flags;
+            }
         }
         return;
     }
@@ -1597,7 +1840,7 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            *room->GetValue72() = (BYTE)(value < 0xff ? value : 0xff);
+            *room->GetValue72() = ClampRoomByte(value);
         }
         return;
     case 0x72746e6f:  // "ontr"
@@ -1609,7 +1852,7 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            *room->GetValue71() = (BYTE)(value < 0xff ? value : 0xff);
+            *room->GetValue71() = ClampRoomByte(value);
         }
         return;
     case 0x72747461:  // "attr"
@@ -1636,7 +1879,7 @@ void Macro::SetValue(DWORD name, int value)
         x = target->Slota0();
         room = g_map->RoomAt(x, y);
         if (room != NULL) {
-            *room->GetValue7d() = (BYTE)(value < 0xff ? value : 0xff);
+            *room->GetValue7d() = ClampRoomByte(value);
         }
         return;
     case 0x73756170:  // "paus"
@@ -1656,9 +1899,12 @@ void Macro::SetValue(DWORD name, int value)
         }
         int px = ReadValue();
         int py = ReadValue();
-        CPoint* points = ((SimpleObject*)target)->m_outlineB.m_pData;
-        points[value + 1].x = px;
-        points[value + 1].y = py;
+        SimpleObject* simple = (SimpleObject*)target;
+        if (value + 1 >= 0 && value + 1 < simple->m_outlineB.GetSize()) {
+            CPoint* points = simple->m_outlineB.m_pData;
+            points[value + 1].x = px;
+            points[value + 1].y = py;
+        }
         return;
     }
     case 0x74726874:  // "thrt"
@@ -1733,19 +1979,39 @@ void Macro::SetValue(DWORD name, int value)
     ReportSyntaxError("Lvalue");
 }
 
+// Bounded helper for reading '[' ... ']' text into a fixed-size output buffer without reading past NUL.
+static void ReadBracketedBounded(void*& cursorField, char* out, size_t capacity)
+{
+    char* cursor = (char*)cursorField;
+    if (*cursor == '[') {
+        cursor++;
+    }
+    size_t written = 0;
+    while (*cursor != ']' && *cursor != '\0') {
+        if (capacity > 0 && written + 1 < capacity) {
+            out[written++] = *cursor;
+        }
+        cursor++;
+    }
+    if (capacity > 0) {
+        out[written] = '\0';
+    }
+    if (*cursor == ']') {
+        cursor++;
+        if (*cursor != '\0') {
+            cursor++;
+        }
+    }
+    cursorField = cursor;
+}
+
 // Copies the text between '[' and ']' at the read position into out, and moves past the ']' and its separator.
-// ORIGINAL BUG: there is no length limit and no stop at the end of the script. The callers pass buffers of 32 to 500
-// bytes, so a long bracketed text (e.g. "say$", "sndv", "bbt2", "tool" names, "bbd: word") overruns the stack; a
-// missing ']' reads on past the script.
+// FIXED (was ORIGINAL BUG): stop at NUL as well as ']', cap the default copy length, and use ReadBracketedBounded
+// with the exact buffer size at every caller in this file.
 // 0x00426d20
 void Macro::ReadBracketed(char* out)
 {
-    char* cursor = (char*)m_field10 + 1;
-    while (*cursor != ']') {
-        *out++ = *cursor++;
-    }
-    *out = '\0';
-    m_field10 = cursor + 2;
+    ReadBracketedBounded(m_field10, out, 500);
 }
 
 // The "dde:" commands. Most of them answer an outside program (a kit or the DDE link, through Run): they append
@@ -1792,7 +2058,7 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        ReadBracketed(buffer);
+        ReadBracketedBounded(m_field10, buffer, sizeof(buffer));
         DWORD what = *(DWORD*)m_field10;
         m_field10 = (char*)m_field10 + 5;
         if (what == 0x61746164) {  // "data"
@@ -1809,12 +2075,14 @@ void Macro::RunDdeCommand()
         }
         int width = ReadValue();
         int height = ReadValue();
-        ReadBracketed(name);
-        strcpy(m_field220, "0");
+        ReadBracketedBounded(m_field10, name, sizeof(name));
+        DdeWriter writer(m_field220);
         if (strlen(name) != 0 && width > 0 && height > 0 && SaveScreenSprite(width, height, (Object*)m_field20c, name)) {
-            strcpy(m_field220, "1");
+            writer.AppendStr("1");
+        } else {
+            writer.AppendStr("0");
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x74636970: {  // "pict"
@@ -1827,13 +2095,13 @@ void Macro::RunDdeCommand()
         m_field10 = (char*)m_field10 + 2;
         BYTE height = *(BYTE*)m_field10;
         m_field10 = (char*)m_field10 + 2;
+        DdeWriter writer(m_field220);
         if (!SaveScreenSprite(width, height, (Object*)m_field20c, "temp.s16")) {
-            *m_field220 = 0;
             m_field224 = 0;
             return;
         }
-        strcpy(m_field220, "temp.s16");
-        m_field224 = strlen(m_field220) + 1;
+        writer.AppendStr("temp.s16");
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x62746567:  // "getb"
@@ -1843,23 +2111,21 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        CBrain* brain = creature->m_brain;
-        int count = brain->m_lobeCount;
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_brain == NULL) {
             return;
         }
-        n = sprintf(m_field220, "%d|", count);
-        m_field220 += n;
-        m_field224 += n;
+        CBrain* brain = creature->m_brain;
+        int count = brain->m_lobeCount;
+        if (count < 0) count = 0;
+        else if (count > 16) count = 16;
+        DdeAppendFormat(m_field220, m_field224, "%d|", count);
         for (int k = 0; k < count; k++) {
             Lobe* lobe = &brain->m_lobes[k];
-            n = sprintf(m_field220, "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|", lobe->m_x, lobe->m_y, lobe->m_width, lobe->m_height,
-                        lobe->m_cellRules.m_flags, lobe->m_dendriteCount, lobe->m_dendriteRules[0].m_sourceLobe,
-                        lobe->m_dendriteRules[0].m_minCount, lobe->m_dendriteRules[0].m_maxCount,
-                        lobe->m_dendriteRules[1].m_sourceLobe, lobe->m_dendriteRules[1].m_minCount,
-                        lobe->m_dendriteRules[1].m_maxCount);
-            m_field220 += n;
-            m_field224 += n;
+            DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|", lobe->m_x, lobe->m_y,
+                            lobe->m_width, lobe->m_height, lobe->m_cellRules.m_flags, lobe->m_dendriteCount,
+                            lobe->m_dendriteRules[0].m_sourceLobe, lobe->m_dendriteRules[0].m_minCount,
+                            lobe->m_dendriteRules[0].m_maxCount, lobe->m_dendriteRules[1].m_sourceLobe,
+                            lobe->m_dendriteRules[1].m_minCount, lobe->m_dendriteRules[1].m_maxCount);
         }
         return;
     }
@@ -1868,18 +2134,24 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        if (m_field20c->m_kind != 4) {
-            return;
-        }
         int lobe = ReadValue();
         int cell = ReadValue();
         int type = ReadValue();
-        n = creature->m_brain->DumpDendrites(m_field220, lobe, cell, type);
-        m_field220 += n;
-        m_field224 += n;
-        *m_field220 = '|';
-        m_field220++;
-        m_field224++;
+        if (m_field20c->m_kind != 4 || creature->m_brain == NULL) {
+            return;
+        }
+        CBrain* brain = creature->m_brain;
+        if (lobe < 0 || lobe >= brain->m_lobeCount || lobe >= 16 || type < 0 || type >= 2 ||
+            cell < 0 || cell >= brain->m_lobes[lobe].m_cellCount || brain->m_lobes[lobe].m_cells == NULL) {
+            return;
+        }
+        char dendBuf[1024];
+        n = brain->DumpDendrites(dendBuf, lobe, cell, type);
+        if (n > 0) {
+            if (n > (int)sizeof(dendBuf) - 1) n = (int)sizeof(dendBuf) - 1;
+            DdeAppendBytes(m_field220, m_field224, dendBuf, (size_t)n);
+        }
+        DdeAppendChar(m_field220, m_field224, '|');
         return;
     }
     case 0x6c6c6563: {  // "cell"
@@ -1890,10 +2162,19 @@ void Macro::RunDdeCommand()
         int lobe = ReadValue();
         int cell = ReadValue();
         int type = ReadValue();
-        creature->m_brain->DescribeCell(lobe, cell, type, m_field220);
-        n = strlen(m_field220);
-        m_field220 += n;
-        m_field224 += n;
+        if (m_field20c->m_kind != 4 || creature->m_brain == NULL) {
+            return;
+        }
+        CBrain* brain = creature->m_brain;
+        if (lobe < 0 || lobe >= brain->m_lobeCount || lobe >= 16 || type < 0 || type >= 2 ||
+            cell < 0 || cell >= brain->m_lobes[lobe].m_cellCount || brain->m_lobes[lobe].m_cells == NULL) {
+            return;
+        }
+        char cellBuf[128];
+        cellBuf[0] = '\0';
+        brain->DescribeCell(lobe, cell, type, cellBuf);
+        cellBuf[sizeof(cellBuf) - 1] = '\0';
+        DdeAppendStr(m_field220, m_field224, cellBuf);
         return;
     }
     case 0x75656e6c: {  // "lneu"
@@ -1901,28 +2182,30 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        CBrain* brain = creature->m_brain;
         UINT flags = ReadValue();
-        if (g_macroTarget == NULL) {
+        if (g_macroTarget == NULL || m_field20c->m_kind != 4 || creature->m_brain == NULL) {
             return;
         }
-        n = brain->DumpFiring(m_field220, 0x2000, flags & 1, (flags >> 1) & 1);
-        m_field220 += n;
-        m_field224 += n;
-        *m_field220 = 0;
-        m_field220++;
-        m_field224++;
+        CBrain* brain = creature->m_brain;
+        size_t rem = DdeRemaining(m_field220);
+        if (rem > 1) {
+            int maxDump = (int)(rem - 1);
+            n = brain->DumpFiring(m_field220, maxDump, flags & 1, (flags >> 1) & 1);
+            if (n < 0) n = 0;
+            else if (n > maxDump) n = maxDump;
+            m_field220 += n;
+            m_field224 += (DWORD)n;
+        }
+        DdeAppendChar(m_field220, m_field224, '\0');
     }
     // fall through: the gene counts follow
     case 0x656e6567:  // "gene"
-        if (g_macroTarget == NULL) {
+        if (g_macroTarget == NULL || g_macroTarget->m_kind != 4) {
             return;
         }
         ((Creature*)g_macroTarget)->CountGenes(counts);
         for (int k = 0; k < 14; k++) {
-            n = wsprintfA(m_field220, "%d|", counts[k]);
-            m_field220 += n;
-            m_field224 += n;
+            DdeAppendFormat(m_field220, m_field224, "%d|", counts[k]);
         }
         return;
     case 0x7463616e: {  // "nact"
@@ -1930,14 +2213,14 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_brain == NULL) {
             return;
         }
         CBrain* brain = creature->m_brain;
         int count = brain->m_lobeCount;
-        n = sprintf(m_field220, "%d|", count);
-        m_field220 += n;
-        m_field224 += n;
+        if (count < 0) count = 0;
+        else if (count > 16) count = 16;
+        DdeAppendFormat(m_field220, m_field224, "%d|", count);
         for (int k = 0; k < count; k++) {
             Lobe* lobe = &brain->m_lobes[k];
             int outputs = 0;
@@ -1950,9 +2233,8 @@ void Macro::RunDdeCommand()
                     firing++;
                 }
             }
-            n = sprintf(m_field220, "%d|%d|%d|%d|%d|", lobe->m_cellCount, lobe->m_cellRules.m_flags, firing, states, outputs);
-            m_field220 += n;
-            m_field224 += n;
+            DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|", lobe->m_cellCount, lobe->m_cellRules.m_flags,
+                            firing, states, outputs);
         }
         return;
     }
@@ -1962,31 +2244,22 @@ void Macro::RunDdeCommand()
             return;
         }
         int index = ReadValue();
+        if (index < 0 || index >= 48) {
+            return;
+        }
         Blackboard* board = (Blackboard*)m_field20c;
-        n = wsprintfA(m_field220, "%d|", board->m_wordIds[index]);
-        m_field224 += n;
-        m_field220 += n;
-        strcpy(m_field220, board->m_words[index]);
-        n = strlen(board->m_words[index]);
-        m_field220 += n;
-        *m_field220 = '|';
-        m_field220++;
-        m_field224 += n + 1;
+        DdeAppendFormat(m_field220, m_field224, "%d|", board->m_wordIds[index]);
+        DdeAppendStr(m_field220, m_field224, board->m_words[index]);
+        DdeAppendChar(m_field220, m_field224, '|');
         return;
     }
     case 0x73747570:  // "puts"
-        ReadBracketed(buffer);
-        strcpy(m_field220, buffer);
-        n = strlen(buffer);
-        m_field220 += n;
-        *m_field220 = '|';
-        m_field220++;
-        m_field224 += n + 1;
+        ReadBracketedBounded(m_field10, buffer, sizeof(buffer));
+        DdeAppendStr(m_field220, m_field224, buffer);
+        DdeAppendChar(m_field220, m_field224, '|');
         return;
     case 0x76747570:  // "putv"
-        n = wsprintfA(m_field220, "%d|", ReadValue());
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%d|", (int)ReadValue());
         return;
     case 0x70726373: {  // "scrp"
         int family = ReadValue();
@@ -1995,15 +2268,10 @@ void Macro::RunDdeCommand()
         int event = ReadValue();
         classifier.Assign(CClassifier((BYTE)family, (BYTE)genus, species, event));
         char* text = FindScript(classifier);
-        n = 0;
         if (text != NULL) {
-            strcpy(m_field220, text);
-            n = strlen(text);
-            m_field220 += n;
+            DdeAppendStr(m_field220, m_field224, text);
         }
-        *m_field220 = '|';
-        m_field220++;
-        m_field224 += n + 1;
+        DdeAppendChar(m_field220, m_field224, '|');
         return;
     }
     case 0x73646967: {  // "gids"
@@ -2014,7 +2282,9 @@ void Macro::RunDdeCommand()
             for (int k = 0; k < g_scriptCount; k++) {
                 classifier.Assign(g_scripts[k].m_classifier);
                 int id = classifier.m_ids >> 8;
-                bits[id / 32] |= 1 << (id % 32);
+                if (id >= 0 && id < 0x800 * 32) {
+                    bits[id / 32] |= 1u << (id % 32);
+                }
             }
         } else if (what == 0x796c6d66) {  // "fmly": the genera of a family
             int family = ReadValue();
@@ -2022,7 +2292,9 @@ void Macro::RunDdeCommand()
                 classifier.Assign(g_scripts[k].m_classifier);
                 if ((classifier.m_ids >> 8 & 0xff) == family) {
                     int id = classifier.m_ids & 0xff;
-                    bits[id / 32] |= 1 << (id % 32);
+                    if (id >= 0 && id < 0x800 * 32) {
+                        bits[id / 32] |= 1u << (id % 32);
+                    }
                 }
             }
         } else if (what == 0x73756e67) {  // "gnus": the species of a genus
@@ -2032,7 +2304,9 @@ void Macro::RunDdeCommand()
                 classifier.Assign(g_scripts[k].m_classifier);
                 if ((classifier.m_ids >> 8 & 0xff) == family && (classifier.m_ids & 0xff) == genus) {
                     int id = classifier.m_codes >> 16;
-                    bits[id / 32] |= 1 << (id % 32);
+                    if (id >= 0 && id < 0x800 * 32) {
+                        bits[id / 32] |= 1u << (id % 32);
+                    }
                 }
             }
         } else if (what == 0x73637073) {  // "spcs": the events of a species
@@ -2044,27 +2318,32 @@ void Macro::RunDdeCommand()
                 if ((classifier.m_ids >> 8 & 0xff) == family && (classifier.m_ids & 0xff) == genus &&
                     (int)(classifier.m_codes >> 16) == species) {
                     int id = classifier.m_codes & 0xffff;
-                    bits[id / 32] |= 1 << (id % 32);
+                    if (id >= 0 && id < 0x800 * 32) {
+                        bits[id / 32] |= 1u << (id % 32);
+                    }
                 }
             }
         }
         int id = 0;
         for (int k = 0; k < 0x800; k++) {
             DWORD word = bits[k];
+            if (word == 0) {
+                id += 32;
+                continue;
+            }
             DWORD mask = 1;
             for (int b = 0; b < 32; b++) {
                 if ((word & mask) == mask) {
-                    n = sprintf(m_field220, "%d ", id);
-                    m_field220 += n;
-                    m_field224 += n;
+                    DdeAppendFormat(m_field220, m_field224, "%d ", id);
                 }
                 mask <<= 1;
                 id++;
             }
+            if (DdeRemaining(m_field220) <= 1) {
+                break;
+            }
         }
-        *m_field220 = '|';
-        m_field220++;
-        m_field224++;
+        DdeAppendChar(m_field220, m_field224, '|');
         return;
     }
     default:
@@ -2075,7 +2354,6 @@ void Macro::RunDdeCommand()
     // "getb": the answer to a second token
     DWORD what = *(DWORD*)m_field10;
     m_field10 = (char*)m_field10 + 5;
-    char* out;
     switch (what) {
     case 0x626f766c: {  // "lvob": the objects of a classifier in the rooms whose m_value54c is set ("x|y|&|" each)
         int family = ReadValue();
@@ -2083,8 +2361,7 @@ void Macro::RunDdeCommand()
         int species = ReadValue();
         CClassifier wanted((BYTE)family, (BYTE)genus, species, 0);
         m_field224 = 0;
-        *m_field220 = 0;
-        CString text;
+        DdeWriter writer(m_field220);
         typedef CObjectMap::CAssoc Assoc;
         Assoc* pos = (Assoc*)-(int)(g_objects.m_nCount != 0);
         while (pos != NULL) {
@@ -2128,41 +2405,43 @@ void Macro::RunDdeCommand()
                 if (object->m_value1ec != NULL && object->m_value1ec->IsValue54cSet()) {
                     int y = object->GetCentre().y;
                     int x = object->GetCentre().x;
-                    text.Format("%d|%d|&|", x, y);
-                    strcat(m_field220, text);
+                    writer.AppendFormat("%d|%d|&|", x, y);
                 }
             }
         }
     done:
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
-    case 0x61746164:  // "data": the creature's record
+    case 0x61746164: {  // "data": the creature's record
         if (m_field20c == NULL) {
             m_field234 = 1;
             return;
         }
-        m_field224 = creature->m_register.WriteRecord(m_field220) + 1;
+        CString record;
+        creature->m_register.FormatRecord(record);
+        DdeWriter writer(m_field220);
+        writer.AppendStr((LPCSTR)record);
+        m_field224 = writer.TotalLengthWithNul();
         return;
+    }
     case 0x63667373: {  // "ssfc": the floor points of a room
-        CRoom* room = (CRoom*)g_map->m_slots[ReadValue()];
-        out = m_field220;
+        int slot = ReadValue();
+        CRoom* room = (g_map != NULL && slot >= 0 && slot < 300) ? (CRoom*)g_map->m_slots[slot] : NULL;
+        DdeWriter writer(m_field220);
         if (room == NULL) {
-            sprintf(buffer, "0|");
-            strncpy(out, buffer, strlen(buffer));
+            writer.AppendStr("0|");
         } else {
             int count = room->GetPointCount();
-            sprintf(buffer, "%d|", count);
-            strncpy(out, buffer, strlen(buffer));
-            out += strlen(buffer);
+            writer.AppendFormat("%d|", count);
             for (int k = 0; k < count; k++) {
                 CPoint* point = room->GetPoint(&k);
-                sprintf(buffer, "%d|%d|", point->x, point->y);
-                strncpy(out, buffer, strlen(buffer));
-                out += strlen(buffer);
+                if (point != NULL) {
+                    writer.AppendFormat("%ld|%ld|", point->x, point->y);
+                }
             }
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x636f6962: {  // "bioc": the 256 chemical concentrations
@@ -2170,35 +2449,43 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        out = m_field220;
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL) {
             return;
         }
+        DdeWriter writer(m_field220);
         for (int k = 0; k < 256; k++) {
-            sprintf(buffer, "%d|", creature->m_biochemistry->m_chemicals[k].concentration);
-            strncpy(out, buffer, strlen(buffer));
-            out += strlen(buffer);
+            writer.AppendFormat("%d|", creature->m_biochemistry->m_chemicals[k].concentration);
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
-    case 0x6476766f:  // "ovvd": the status of every creature of g_creatureList, '&' separated
+    case 0x6476766f: {  // "ovvd": the status of every creature of g_creatureList, '&' separated
         m_field224 = 0;
-        *m_field220 = 0;
+        DdeWriter writer(m_field220);
         for (int k = 0; k < g_creatureList.GetSize(); k++) {
-            if (m_field224 != 0) {
-                strcat(m_field220, "&");
-                m_field224++;
+            Creature* c = (Creature*)g_creatureList[k];
+            if (c == NULL) {
+                continue;
             }
-            m_field224 += ((Creature*)g_creatureList[k])->AppendStatus(m_field220);
+            if (k > 0 && writer.cur != writer.start) {
+                writer.AppendStr("&");
+            }
+            char entry[1024];
+            entry[0] = '\0';
+            c->AppendStatus(entry);
+            entry[sizeof(entry) - 1] = '\0';
+            writer.AppendStr(entry);
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
+    }
     case 0x6d697463: {  // "ctim": the creature's age as minutes:seconds
+        if (m_field20c == NULL) {
+            m_field234 = 1;
+            return;
+        }
         int seconds = creature->m_value1a94 / 600;
-        n = wsprintfA(m_field220, "%02d:%02d|", seconds / 60, seconds % 60);
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%02d:%02d|", seconds / 60, seconds % 60);
         return;
     }
     case 0x6d616e63:  // "cnam": the creature's name
@@ -2206,50 +2493,47 @@ void Macro::RunDdeCommand()
             m_field234 = 1;
             return;
         }
-        strcpy(buffer, creature->m_register.m_name);
-        n = wsprintfA(m_field220, "%s|", buffer);
-        m_field224 += n;
-        m_field220 += n;
+        lstrcpynA(buffer, creature->m_register.m_name, sizeof(buffer));
+        DdeAppendFormat(m_field220, m_field224, "%s|", buffer);
         return;
     case 0x6b6e6f6d:  // "monk": the moniker
         if (m_field20c == NULL) {
             m_field234 = 1;
             return;
         }
-        n = wsprintfA(m_field220, "%lx|", creature->m_value218);
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%lx|", (unsigned long)creature->m_value218);
         return;
     case 0x6e67726f: {  // "orgn": the organ count and every organ (the brain first)
         if (m_field20c == NULL) {
             m_field234 = 1;
             return;
         }
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL || creature->m_brain == NULL) {
             return;
         }
         CBiochemistry* biochemistry = creature->m_biochemistry;
-        n = sprintf(m_field220, "%d|", biochemistry->m_organCount + 1);
-        m_field220 += n;
-        m_field224 += n;
+        int organCount = biochemistry->m_organCount;
+        if (organCount < 0) organCount = 0;
+        else if (organCount > 128) organCount = 128;
+        DdeAppendFormat(m_field220, m_field224, "%d|", organCount + 1);
         COrgan* organ = creature->m_brain;
-        n = sprintf(m_field220, "%d|%d|%d|%d|%d|%.6f|%.6f|%.6f|%d|%d|%d|%d|%d|%d|%d|%d|", organ->m_type, organ->m_clockRate,
-                    organ->m_clock, organ->m_ticks, organ->m_lifeForce, (double)organ->m_initialLifeForce,
-                    (double)organ->m_shortTermLifeForce, (double)organ->m_longTermLifeForce, organ->m_damageRate,
-                    organ->m_repairRate, organ->m_injury, organ->m_energyCost, organ->m_atpDamage, organ->m_receptorCount,
-                    organ->m_emitterCount, organ->m_reactionCount);
-        m_field220 += n;
-        m_field224 += n;
-        for (int k = 0; k < biochemistry->m_organCount; k++) {
-            organ = biochemistry->m_organs[k];
-            n = sprintf(m_field220, "%d|%d|%d|%d|%d|%.6f|%.6f|%.6f|%d|%d|%d|%d|%d|%d|%d|%d|", organ->m_type,
-                        organ->m_clockRate, organ->m_clock, organ->m_ticks, organ->m_lifeForce,
+        DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%.6f|%.6f|%.6f|%d|%d|%d|%d|%d|%d|%d|%d|",
+                        organ->m_type, organ->m_clockRate, organ->m_clock, organ->m_ticks, organ->m_lifeForce,
                         (double)organ->m_initialLifeForce, (double)organ->m_shortTermLifeForce,
                         (double)organ->m_longTermLifeForce, organ->m_damageRate, organ->m_repairRate, organ->m_injury,
                         organ->m_energyCost, organ->m_atpDamage, organ->m_receptorCount, organ->m_emitterCount,
                         organ->m_reactionCount);
-            m_field224 += n;
-            m_field220 += n;
+        for (int k = 0; k < organCount; k++) {
+            organ = biochemistry->m_organs[k];
+            if (organ == NULL) {
+                continue;
+            }
+            DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%.6f|%.6f|%.6f|%d|%d|%d|%d|%d|%d|%d|%d|",
+                            organ->m_type, organ->m_clockRate, organ->m_clock, organ->m_ticks, organ->m_lifeForce,
+                            (double)organ->m_initialLifeForce, (double)organ->m_shortTermLifeForce,
+                            (double)organ->m_longTermLifeForce, organ->m_damageRate, organ->m_repairRate,
+                            organ->m_injury, organ->m_energyCost, organ->m_atpDamage, organ->m_receptorCount,
+                            organ->m_emitterCount, organ->m_reactionCount);
         }
         return;
     }
@@ -2259,23 +2543,20 @@ void Macro::RunDdeCommand()
             return;
         }
         UINT index = ReadValue();
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL || index >= 128) {
             return;
         }
         COrgan* organ = index == 0 ? creature->m_brain : creature->m_biochemistry->m_organs[index];
         if (organ == NULL) {
             return;
         }
-        n = sprintf(m_field220, "%d|", organ->m_emitterCount);
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%d|", organ->m_emitterCount);
         for (int k = 0; k < organ->m_emitterCount; k++) {
             Emitter* emitter = &organ->m_emitters[k];
-            n = sprintf(m_field220, "%d|%d|%d|%d|%d|%d|%d|%d|%d|", emitter->organ, emitter->tissue, emitter->locus,
-                        emitter->chemical, emitter->threshold, emitter->rate, emitter->gain, emitter->flags,
-                        *emitter->locusAddress);
-            m_field220 += n;
-            m_field224 += n;
+            int locusVal = emitter->locusAddress != NULL ? *emitter->locusAddress : 0;
+            DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%d|%d|%d|%d|", emitter->organ, emitter->tissue,
+                            emitter->locus, emitter->chemical, emitter->threshold, emitter->rate, emitter->gain,
+                            emitter->flags, locusVal);
         }
         return;
     }
@@ -2285,23 +2566,20 @@ void Macro::RunDdeCommand()
             return;
         }
         UINT index = ReadValue();
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL || index >= 128) {
             return;
         }
         COrgan* organ = index == 0 ? creature->m_brain : creature->m_biochemistry->m_organs[index];
         if (organ == NULL) {
             return;
         }
-        n = sprintf(m_field220, "%d|", organ->m_reactionCount);
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%d|", organ->m_reactionCount);
         for (int k = 0; k < organ->m_reactionCount; k++) {
             Reaction* reaction = &organ->m_reactions[k];
-            n = sprintf(m_field220, "%d|%d|%d|%d|%d|%d|%d|%d|%d|", reaction->reactant1Amount, reaction->reactant1,
-                        reaction->reactant2Amount, reaction->reactant2, reaction->rate, reaction->product1Amount,
-                        reaction->product1, reaction->product2Amount, reaction->product2);
-            m_field220 += n;
-            m_field224 += n;
+            DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%d|%d|%d|%d|", reaction->reactant1Amount,
+                            reaction->reactant1, reaction->reactant2Amount, reaction->reactant2, reaction->rate,
+                            reaction->product1Amount, reaction->product1, reaction->product2Amount,
+                            reaction->product2);
         }
         return;
     }
@@ -2311,36 +2589,35 @@ void Macro::RunDdeCommand()
             return;
         }
         UINT index = ReadValue();
-        if (m_field20c->m_kind != 4) {
+        if (m_field20c->m_kind != 4 || creature->m_biochemistry == NULL || index >= 128) {
             return;
         }
         COrgan* organ = index == 0 ? creature->m_brain : creature->m_biochemistry->m_organs[index];
         if (organ == NULL) {
             return;
         }
-        n = sprintf(m_field220, "%d|", organ->m_receptorCount);
-        m_field220 += n;
-        m_field224 += n;
+        DdeAppendFormat(m_field220, m_field224, "%d|", organ->m_receptorCount);
         for (int g = 0; g < organ->m_receptorGroupCount; g++) {
             int count = organ->m_receptorGroups[g].GetSize();
             for (int k = 0; k < count; k++) {
                 CReceptor* receptor = organ->m_receptorGroups[g][k];
-                // ORIGINAL BUG: the fifth field is a literal "d|" (the % is missing), so settings[4] lands in the next
-                // field, every later value shifts one place and the locus value is never written.
-                n = sprintf(m_field220, "%d|%d|%d|%d|d|%d|%d|%d|", receptor->m_settings[0], receptor->m_settings[1],
-                            receptor->m_settings[2], receptor->m_settings[3], receptor->m_settings[4],
-                            receptor->m_settings[6], receptor->m_settings[7], *receptor->m_locusAddress);
-                m_field220 += n;
-                m_field224 += n;
+                if (receptor == NULL) {
+                    continue;
+                }
+                int locusVal = receptor->m_locusAddress != NULL ? *receptor->m_locusAddress : 0;
+                // FIXED (was ORIGINAL BUG): added missing '%' in fifth format specifier ("%d|").
+                DdeAppendFormat(m_field220, m_field224, "%d|%d|%d|%d|%d|%d|%d|%d|", receptor->m_settings[0],
+                                receptor->m_settings[1], receptor->m_settings[2], receptor->m_settings[3],
+                                receptor->m_settings[4], receptor->m_settings[6], receptor->m_settings[7], locusVal);
             }
         }
         return;
     }
     case 0x726c6c61: {  // "allr": one property of every room slot (0 for an empty slot)
         int property = ReadValue();
-        out = m_field220;
+        DdeWriter writer(m_field220);
         for (int k = 0; k < 300; k++) {
-            CRoom* room = (CRoom*)g_map->m_slots[k];
+            CRoom* room = g_map != NULL ? (CRoom*)g_map->m_slots[k] : NULL;
             int value = 0;
             if (room != NULL) {
                 POINT point;
@@ -2365,65 +2642,68 @@ void Macro::RunDdeCommand()
                 case 17: value = *room->GetValue95(); break;
                 }
             }
-            sprintf(buffer, "%d|", value);
-            strncpy(out, buffer, strlen(buffer));
-            out += strlen(buffer);
+            writer.AppendFormat("%d|", value);
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x74637272: {  // "rrct": the room count, then each room "id|top|left|bottom|right|set|&|"
         m_field224 = 0;
-        *m_field220 = 0;
+        DdeWriter writer(m_field220);
+        if (g_map == NULL) {
+            writer.AppendStr("0|");
+            m_field224 = writer.TotalLengthWithNul();
+            return;
+        }
         int found = 0;
         int count = g_map->m_count;
-        CString text;
-        text.Format("%d|", count);
-        strcat(m_field220, text.GetBuffer(1));
+        writer.AppendFormat("%d|", count);
         for (int k = 0; k < 300; k++) {
             CRoom* room = (CRoom*)g_map->m_slots[k];
             if (room != NULL) {
                 found++;
                 RECT* rect = room->GetRect();
-                text.Format("%d|%d|%d|%d|%d|%d|&|", room->m_id, rect->top, rect->left, rect->bottom, rect->right,
-                            room->IsValue54cSet());
-                strcat(m_field220, text.GetBuffer(1));
+                writer.AppendFormat("%d|%d|%d|%d|%d|%d|&|", room->m_id, rect->top, rect->left, rect->bottom,
+                                    rect->right, room->IsValue54cSet());
             }
             if (found > count) break;
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x7677656e: {  // "newv": the rooms whose m_value54c advances from 1 to 2
         m_field224 = 0;
-        *m_field220 = 0;
-        int count = g_map->m_count;
-        CString text;
-        int found = 0;
-        for (int k = 0; k < 300; k++) {
-            CRoom* room = (CRoom*)g_map->m_slots[k];
-            if (room != NULL) {
-                found++;
-                if (room->AdvanceValue54c()) {
-                    text.Format("%d|", room->m_id);
-                    strcat(m_field220, text.GetBuffer(1));
-                    text.ReleaseBuffer();
+        DdeWriter writer(m_field220);
+        if (g_map != NULL) {
+            int count = g_map->m_count;
+            int found = 0;
+            for (int k = 0; k < 300; k++) {
+                CRoom* room = (CRoom*)g_map->m_slots[k];
+                if (room != NULL) {
+                    found++;
+                    if (room->AdvanceValue54c()) {
+                        writer.AppendFormat("%d|", room->m_id);
+                    }
                 }
+                if (found > count) break;
             }
-            if (found > count) break;
         }
-        m_field224 = strlen(m_field220) + 1;
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     case 0x79747072: {  // "rpty": a room's properties
-        CRoom* room = (CRoom*)g_map->m_slots[ReadValue()];
-        POINT y;
-        POINT x;
-        room->GetPoint80(&y);
-        room->GetPoint80(&x);
-        sprintf(m_field220, "%d|%d|%d|%d|%d|%d|%d|%d|", *room->GetValue74(), *room->GetValue7d(), x.x, y.y,
-                *room->GetValue8d(), *room->GetValue95(), *room->GetValue71(), *room->GetValue72());
-        m_field224 = strlen(m_field220) + 1;
+        int slot = ReadValue();
+        CRoom* room = (g_map != NULL && slot >= 0 && slot < 300) ? (CRoom*)g_map->m_slots[slot] : NULL;
+        DdeWriter writer(m_field220);
+        if (room == NULL) {
+            m_field224 = writer.TotalLengthWithNul();
+            return;
+        }
+        POINT wind;
+        room->GetPoint80(&wind);
+        writer.AppendFormat("%d|%d|%ld|%ld|%d|%d|%d|%d|", *room->GetValue74(), *room->GetValue7d(), wind.x, wind.y,
+                            *room->GetValue8d(), *room->GetValue95(), *room->GetValue71(), *room->GetValue72());
+        m_field224 = writer.TotalLengthWithNul();
         return;
     }
     }
@@ -2890,14 +3170,22 @@ void Macro::Execute()
                 DWORD name = *(DWORD*)cursor;
                 int a = ReadValue();
                 int b = ReadValue();
-                SetValue(name, a / b);
+                if (b == 0 || (a == INT_MIN && b == -1)) {
+                    SetValue(name, 0);
+                } else {
+                    SetValue(name, a / b);
+                }
                 goto cont;
             }
             case 0x76646f6d: {  // "modv"
                 DWORD name = *(DWORD*)cursor;
                 int a = ReadValue();
                 int b = ReadValue();
-                SetValue(name, a % b);
+                if (b == 0 || (a == INT_MIN && b == -1)) {
+                    SetValue(name, 0);
+                } else {
+                    SetValue(name, a % b);
+                }
                 goto cont;
             }
             case 0x76646e61: {  // "andv"
@@ -2924,6 +3212,11 @@ void Macro::Execute()
                 cursor = command + 10;
                 int low = ReadValue();
                 int high = ReadValue();
+                if (high < low) {
+                    int tmp = low;
+                    low = high;
+                    high = tmp;
+                }
                 SetValue(name, low + RandomRange(high + 1 - low));
                 goto cont;
             }
@@ -3022,8 +3315,10 @@ void Macro::Execute()
                 int i = ReadValue();
                 int b = ReadValue();
                 int v = ReadValue();
-                ((CompoundObject*)target)->m_functionMessage[i] = v;
-                ((CompoundObject*)target)->m_functionFlags[i] = (BYTE)b;
+                if (i >= 0 && i < 6) {
+                    ((CompoundObject*)target)->m_functionMessage[i] = v;
+                    ((CompoundObject*)target)->m_functionFlags[i] = (BYTE)b;
+                }
                 goto stay;
             }
             case 0x6773656d: {  // "mesg" writ / wrt+ / shou / sign / tact
@@ -3052,18 +3347,20 @@ void Macro::Execute()
             }
             case 0x67756264: {  // "dbug" v
                 char text[32];
-                wsprintfA(text, "Debug: %d", ReadValue());
+                _snprintf(text, sizeof(text), "Debug: %d", (int)ReadValue());
+                text[sizeof(text) - 1] = '\0';
                 m_field08 += 0x10000;
                 goto stay;
             }
             case 0x76676264: {  // "dbgv" v
                 char text[32];
-                wsprintfA(text, "Debug Value: %d", ReadValue());
+                _snprintf(text, sizeof(text), "Debug Value: %d", (int)ReadValue());
+                text[sizeof(text) - 1] = '\0';
                 goto stay;
             }
             case 0x6d676264: {  // "dbgm" [...]
                 char text[500];
-                ReadBracketed(text);
+                ReadBracketedBounded(m_field10, text, sizeof(text));
                 goto cont;
             }
             case 0x6c646e73:  // "sndl" sound: looping
@@ -3094,10 +3391,11 @@ void Macro::Execute()
             case 0x76646e73: {  // "sndv" [name]
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 char text[32];
-                ReadBracketed(text);
+                memset(text, 0, sizeof(text));
+                ReadBracketedBounded(m_field10, text, sizeof(text));
                 DWORD sound = 0;
                 for (int k = 3; k >= 0; k--) {
-                    sound = sound * 0x100 + text[k];
+                    sound = sound * 0x100 + (BYTE)text[k];
                 }
                 target->PlaySound(sound, 0);
                 go++;
@@ -3203,25 +3501,29 @@ void Macro::Execute()
                 int v90 = ReadValue();
                 int v98 = ReadValue();
                 int v568 = ReadValue();
-                room = (CRoom*)g_map->m_slots[slot];
-                if (room == NULL) {
-                    room = g_map->NewRoom(slot);
+                if (g_map != NULL && slot >= 0 && slot < 300) {
+                    room = (CRoom*)g_map->m_slots[slot];
+                    if (room == NULL) {
+                        room = g_map->NewRoom(slot);
+                    }
+                    if (room != NULL) {
+                        SetRect(room->GetRect(), left, top, right, bottom);
+                        *room->GetType() = type;
+                        *room->GetValue70() = (BYTE)v70;
+                        *room->GetValue71() = (BYTE)v71;
+                        *room->GetValue72() = (BYTE)v72;
+                        *room->GetValue74() = (BYTE)v74;
+                        *room->GetValue7d() = (BYTE)v7d;
+                        *room->GetValue8d() = (BYTE)v8d;
+                        *room->GetValue95() = (BYTE)v95;
+                        *room->GetValue78() = v78;
+                        *room->GetValue88() = v88;
+                        *room->GetValue90() = v90;
+                        *room->GetValue98() = v98;
+                        room->m_value568 = v568;
+                        g_map->ComputeLargestRoomArea();
+                    }
                 }
-                SetRect(room->GetRect(), left, top, right, bottom);
-                *room->GetType() = type;
-                *room->GetValue70() = (BYTE)v70;
-                *room->GetValue71() = (BYTE)v71;
-                *room->GetValue72() = (BYTE)v72;
-                *room->GetValue74() = (BYTE)v74;
-                *room->GetValue7d() = (BYTE)v7d;
-                *room->GetValue8d() = (BYTE)v8d;
-                *room->GetValue95() = (BYTE)v95;
-                *room->GetValue78() = v78;
-                *room->GetValue88() = v88;
-                *room->GetValue90() = v90;
-                *room->GetValue98() = v98;
-                room->m_value568 = v568;
-                g_map->ComputeLargestRoomArea();
                 goto cont;
             }
             case 0x726c6564:  // "delr" slot
@@ -3231,7 +3533,7 @@ void Macro::Execute()
             case 0x6e6c6564: {  // "deln" slot side
                 int slot = ReadValue();
                 int side = ReadValue();
-                if (g_map->m_slots[slot] != NULL) {
+                if (g_map != NULL && slot >= 0 && slot < 300 && g_map->m_slots[slot] != NULL) {
                     ((CRoom*)g_map->m_slots[slot])->ClearDoors(side);
                 }
                 goto cont;
@@ -3239,13 +3541,22 @@ void Macro::Execute()
             case 0x63667373: {  // "ssfc" slot count x y ...
                 int slot = ReadValue();
                 int n = ReadValue();
-                room = (CRoom*)g_map->m_slots[slot];
+                room = (g_map != NULL && slot >= 0 && slot < 300) ? (CRoom*)g_map->m_slots[slot] : NULL;
                 if (room != NULL) {
                     room->ClearPoints();
                     for (int k = 0; k < n; k++) {
+                        int px = ReadValue();
+                        int py = ReadValue();
                         CPoint* point = room->GetPoint(&k);
-                        point->x = ReadValue();
-                        point->y = ReadValue();
+                        if (point != NULL) {
+                            point->x = px;
+                            point->y = py;
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < n; k++) {
+                        ReadValue();
+                        ReadValue();
                     }
                 }
                 go++;
@@ -3256,7 +3567,7 @@ void Macro::Execute()
                 int y = ReadValue();
                 room = g_map->RoomAt(x, y);
                 if (room != NULL) {
-                    ReadBracketed(room->m_name.GetBuffer(500));
+                    ReadBracketedBounded(m_field10, room->m_name.GetBuffer(500), 500);
                     room->m_name.ReleaseBuffer();
                 }
                 goto stay;
@@ -3332,7 +3643,7 @@ void Macro::Execute()
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 int c = ReadValue();
                 int amount = ReadValue();
-                if (m_field20c->m_kind == 4 && c != 0) {
+                if (m_field20c->m_kind == 4 && c > 0 && c < 256 && ((Creature*)target)->m_biochemistry != NULL) {
                     BYTE* level = &((Creature*)target)->m_biochemistry->m_chemicals[c].concentration;
                     int sum = (amount & 0xff) + *level;
                     if (sum > 0xff) sum = 0xff;
@@ -3344,13 +3655,17 @@ void Macro::Execute()
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 int organ = ReadValue();
                 int amount = ReadValue();
-                if (m_field20c->m_kind == 4) {
+                if (m_field20c->m_kind == 4 && ((Creature*)target)->m_biochemistry != NULL) {
                     CBiochemistry* biochemistry = ((Creature*)target)->m_biochemistry;
-                    if (organ < 0 || organ >= biochemistry->m_organCount) {
-                        organ = RandomRange(biochemistry->m_organCount);
+                    if (biochemistry->m_organCount > 0) {
+                        if (organ < 0 || organ >= biochemistry->m_organCount) {
+                            organ = RandomRange(biochemistry->m_organCount);
+                        }
+                        if (organ >= 0 && organ < 128 && biochemistry->m_organs[organ] != NULL) {
+                            COrgan* injured = biochemistry->m_organs[organ];
+                            injured->Injure((int)((double)(amount & 0xff) * injured->m_initialLifeForce * (1.0 / 255.0) * 0.1));
+                        }
                     }
-                    COrgan* injured = biochemistry->m_organs[organ];
-                    injured->Injure((int)((double)(amount & 0xff) * injured->m_initialLifeForce * (1.0 / 255.0) * 0.1));
                 }
                 goto cont;
             }
@@ -3413,6 +3728,7 @@ void Macro::Execute()
                 goto stay;
             }
             case 0x656e6f64:  // "done"
+                if (target == NULL) { m_field234 = 1; goto stop; }
                 if (m_field234 != 0) {
                     Stop();
                 }
@@ -3435,18 +3751,22 @@ void Macro::Execute()
                 int b = ReadValue();
                 int c = ReadValue();
                 int d = ReadValue();
-                RECT* spot = &((CompoundObject*)target)->m_hotspots[i];
-                spot->left = a;
-                spot->top = b;
-                spot->right = c;
-                spot->bottom = d;
+                if (i >= 0 && i < 6) {
+                    RECT* spot = &((CompoundObject*)target)->m_hotspots[i];
+                    spot->left = a;
+                    spot->top = b;
+                    spot->right = c;
+                    spot->bottom = d;
+                }
                 goto cont;
             }
             case 0x626f6e6b: {  // "knob" i v
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 int i = ReadValue();
                 int v = ReadValue();
-                ((CompoundObject*)target)->m_functionHotspot[i] = v;
+                if (i >= 0 && i < 6) {
+                    ((CompoundObject*)target)->m_functionHotspot[i] = v;
+                }
                 goto cont;
             }
             case 0x6e626163: {  // "cabn" a b c d
@@ -3486,7 +3806,7 @@ void Macro::Execute()
             case 0x24796173: {  // "say$" [text]
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 char text[32];
-                ReadBracketed(text);
+                ReadBracketedBounded(m_field10, text, sizeof(text));
                 ((Creature*)target)->Say(text);
                 go = 1;
                 goto tail;
@@ -3509,7 +3829,14 @@ void Macro::Execute()
                 int low = ReadValue();
                 int high = ReadValue();
                 go = 1;
-                ((Creature*)target)->m_senses[0x23 + i * 2] = (BYTE)(RandomRange(high + 1 - low) + low);
+                if (high < low) {
+                    int tmp = low;
+                    low = high;
+                    high = tmp;
+                }
+                if (i >= 0 && (size_t)(0x23 + i * 2) < sizeof(((Creature*)target)->m_senses)) {
+                    ((Creature*)target)->m_senses[0x23 + i * 2] = (BYTE)(RandomRange(high + 1 - low) + low);
+                }
                 goto stay;
             }
             case 0x32737064:  // "dps2" v
@@ -3567,7 +3894,7 @@ void Macro::Execute()
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 char text[32];
                 int i = ReadValue();
-                ReadBracketed(text);
+                ReadBracketedBounded(m_field10, text, sizeof(text));
                 ((CompoundBubble*)target)->SetText(i, text);
                 goto cont;
             }
@@ -3581,7 +3908,7 @@ void Macro::Execute()
             case 0x656c6262: {  // "bble" [text] duration typing a
                 if (target == NULL) { m_field234 = 1; goto stop; }
                 char text[500];
-                ReadBracketed(text);
+                ReadBracketedBounded(m_field10, text, sizeof(text));
                 int duration = ReadValue();
                 int typing = ReadValue();
                 int a = ReadValue();
@@ -3607,9 +3934,9 @@ void Macro::Execute()
                 char name[32];
                 char text[32];
                 char description[436];
-                ReadBracketed(name);
-                ReadBracketed(text);
-                ReadBracketed(description);
+                ReadBracketedBounded(m_field10, name, sizeof(name));
+                ReadBracketedBounded(m_field10, text, sizeof(text));
+                ReadBracketedBounded(m_field10, description, sizeof(description));
                 int image = ReadValue();
                 AddKit(name, text, description, (char)image);
                 ((CMainFrame*)g_mainFrame)->SetKitFlag(name, 1);
@@ -3618,8 +3945,8 @@ void Macro::Execute()
             case 0x63657865: {  // "exec" [...] [...]
                 char a[32];
                 char b[500];
-                ReadBracketed(a);
-                ReadBracketed(b);
+                ReadBracketedBounded(m_field10, a, sizeof(a));
+                ReadBracketedBounded(m_field10, b, sizeof(b));
                 goto tail;
             }
             case 0x74696465:  // "edit"
@@ -3629,19 +3956,21 @@ void Macro::Execute()
                 goto tail;
             case 0x746e7665: {  // "evnt" handle
                 object = (Object*)FindByHandle(ReadValue());
-                ((CEventStatusBar*)g_list481e2c)->AddEvent(object);
-                if ((object->m_classifier.m_ids >> 8) == 4) {
-                    if (((Creature*)object)->m_value44e4 == 0) {
-                        int genus = object->GetClassifier().m_ids & 0xff;
-                        if (genus == 1) {
-                            ((SFCDoc*)g_doc)->m_value1ec = 0;
-                        } else if (genus == 2) {
-                            ((SFCDoc*)g_doc)->m_value1ec = 2;
-                        } else if (genus == 3) {
-                            ((SFCDoc*)g_doc)->m_value1ec = 1;
+                if (object != NULL) {
+                    ((CEventStatusBar*)g_list481e2c)->AddEvent(object);
+                    if ((object->m_classifier.m_ids >> 8) == 4) {
+                        if (((Creature*)object)->m_value44e4 == 0) {
+                            int genus = object->GetClassifier().m_ids & 0xff;
+                            if (genus == 1) {
+                                ((SFCDoc*)g_doc)->m_value1ec = 0;
+                            } else if (genus == 2) {
+                                ((SFCDoc*)g_doc)->m_value1ec = 2;
+                            } else if (genus == 3) {
+                                ((SFCDoc*)g_doc)->m_value1ec = 1;
+                            }
+                        } else {
+                            ((SFCDoc*)g_doc)->m_value1ec = 4;
                         }
-                    } else {
-                        ((SFCDoc*)g_doc)->m_value1ec = 4;
                     }
                 }
                 goto cont;
@@ -3655,15 +3984,17 @@ void Macro::Execute()
                     CWeatherEffect* effect = ((RainCloud*)target)->m_effect;
                     int k = ReadValue();
                     int v = ReadValue();
-                    switch (k) {
-                    case 0: effect->m_x = v + target->Slota0(); break;
-                    case 1: effect->m_y = v + target->Slota4(); break;
-                    case 2: effect->m_width = v; break;
-                    case 3: effect->m_height = v; break;
-                    case 4: effect->m_slant = v; break;
-                    case 5: effect->m_field24 = v; break;
-                    case 6: effect->m_field28 = v; break;
-                    case 7: effect->m_kind = v; break;
+                    if (effect != NULL) {
+                        switch (k) {
+                        case 0: effect->m_x = v + target->Slota0(); break;
+                        case 1: effect->m_y = v + target->Slota4(); break;
+                        case 2: effect->m_width = v; break;
+                        case 3: effect->m_height = v; break;
+                        case 4: effect->m_slant = v; break;
+                        case 5: effect->m_field24 = v; break;
+                        case 6: effect->m_field28 = v; break;
+                        case 7: effect->m_kind = v; break;
+                        }
                     }
                 }
                 goto cont;
@@ -3696,10 +4027,13 @@ void Macro::Execute()
                     CString format;
                     char text[1024];
                     format.LoadString(0xf9);
-                    wsprintfA(text, format);
+                    lstrcpynA(text, (LPCSTR)format, sizeof(text));
+                    bool wasRunning = IsBackgroundPaused();
                     DisableBackgroundUpdates();
                     AfxMessageBox(text, MB_ICONEXCLAMATION, 0);
-                    EnableBackgroundUpdates();
+                    if (wasRunning) {
+                        EnableBackgroundUpdates();
+                    }
                     m_field238 = 1;
                     return;
                 }
@@ -3722,7 +4056,7 @@ void Macro::Execute()
                 CString text;
                 CString format;
                 format.LoadString(0xf7);
-                text.Format(format, GetCategoryName(((Object*)m_target)->GetGenusIndex()), m_field10);
+                text.Format(format, m_target != NULL ? GetCategoryName(((Object*)m_target)->GetGenusIndex()) : "None", m_field10);
                 AfxMessageBox(text, MB_ICONHAND, 0);
                 Stop();
                 return;
@@ -3744,28 +4078,33 @@ void Macro::Execute()
 // 0x00429b40
 void Macro::ReportMissingSprite(const char* from)
 {
-    char text[0x140];
+    // FIXED (was ORIGINAL BUG): use separate portion and message buffers with _snprintf so a 64-byte portion's NUL
+    // terminator does not overlap the destination buffer written by formatting.
+    char portion[0x41];
     int length;
     for (length = 0; from < (char*)m_field10 && length < 0x40; length++) {
-        text[length] = *from++;
+        portion[length] = *from++;
     }
-    // ORIGINAL BUG: a portion of 0x40 characters puts its NUL at text[0x40], the first byte wsprintfA writes. XP's
-    // wsprintfA measures the %s only when it reaches it, after the message's first part has overwritten that NUL, so
-    // the portion runs on into the message itself and the output can pass the end of text (0x100 bytes from +0x40).
-    text[length] = '\0';
+    portion[length] = '\0';
+    char message[0x200];
     if (m_target == NULL) {
         CString format;
         format.LoadString(0xfa);
-        wsprintfA(text + 0x40, format, text);
+        _snprintf(message, sizeof(message) - 1, (LPCSTR)format, portion);
     } else {
         CClassifier owner = ((Object*)m_target)->GetClassifier();
         CString format;
         format.LoadString(0xfc);
-        wsprintfA(text + 0x40, format, (owner.m_ids >> 8) & 0xff, owner.m_ids & 0xff, owner.m_codes >> 16, text);
+        _snprintf(message, sizeof(message) - 1, (LPCSTR)format, (owner.m_ids >> 8) & 0xff, owner.m_ids & 0xff,
+                  owner.m_codes >> 16, portion);
     }
+    message[sizeof(message) - 1] = '\0';
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
-    AfxMessageBox(text + 0x40, 0x30, 0);
-    EnableBackgroundUpdates();
+    AfxMessageBox(message, 0x30, 0);
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
     m_field238 = 1;
 }
 
@@ -3784,17 +4123,25 @@ void Macro::ReportSyntaxError(const char* type)
     }
     char portion[0x32];
     strncpy(portion, from, 0x30);
-    // ORIGINAL QUIRK: the terminator goes at 0x31, not 0x30, so a full 48-byte copy shows one stray byte at the end.
-    portion[0x31] = '\0';  // sic: byte 0x30 is left as it was
+    // FIXED (was ORIGINAL QUIRK): terminate at index 0x30 instead of 0x31 so no uninitialized stray byte appears.
+    portion[0x30] = '\0';
     CString format;
     format.LoadString(0xfb);
     char text[0xc8];
     const char* cursor = (char*)m_field10;
-    wsprintfA(text, format, cursor[-5], cursor[-4], cursor[-3], cursor[-2], type, (owner.m_ids >> 8) & 0xff, owner.m_ids & 0xff,
-             owner.m_codes >> 16, portion);
+    char c0 = (cursor - (char*)m_buffer >= 5) ? cursor[-5] : '?';
+    char c1 = (cursor - (char*)m_buffer >= 4) ? cursor[-4] : '?';
+    char c2 = (cursor - (char*)m_buffer >= 3) ? cursor[-3] : '?';
+    char c3 = (cursor - (char*)m_buffer >= 2) ? cursor[-2] : '?';
+    _snprintf(text, sizeof(text) - 1, (LPCSTR)format, c0, c1, c2, c3, type, (owner.m_ids >> 8) & 0xff, owner.m_ids & 0xff,
+              owner.m_codes >> 16, portion);
+    text[sizeof(text) - 1] = '\0';
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
     AfxMessageBox(text, 0x30, 0);
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // Tells the user a script crashed (an exception was caught while running it), with the same details.
@@ -3811,19 +4158,27 @@ void Macro::ReportException()
     }
     char portion[0x32];
     strncpy(portion, from, 0x30);
-    // ORIGINAL QUIRK: the terminator goes at 0x31, not 0x30, so a full 48-byte copy shows one stray byte at the end.
-    portion[0x31] = '\0';  // sic: byte 0x30 is left as it was
+    // FIXED (was ORIGINAL QUIRK): terminate at index 0x30 instead of 0x31 so no uninitialized stray byte appears.
+    portion[0x30] = '\0';
     CString format;
     format.LoadString(0xf6);
     char text[0x400];
-    // ORIGINAL BUG: m_target is checked above but not here; a script with no target that faults crashes again here.
-    const char* category = GetCategoryName(((Object*)m_target)->GetGenusIndex());
+    // FIXED (was ORIGINAL BUG): guard m_target != NULL before calling GetGenusIndex().
+    const char* category = m_target != NULL ? GetCategoryName(((Object*)m_target)->GetGenusIndex()) : "None";
     const char* cursor = (char*)m_field10;
-    wsprintfA(text, format, portion, cursor[-5], cursor[-4], cursor[-3], cursor[-2], category, (owner.m_ids >> 8) & 0xff,
-             owner.m_ids & 0xff, owner.m_codes >> 16);
+    char c0 = (cursor - (char*)m_buffer >= 5) ? cursor[-5] : '?';
+    char c1 = (cursor - (char*)m_buffer >= 4) ? cursor[-4] : '?';
+    char c2 = (cursor - (char*)m_buffer >= 3) ? cursor[-3] : '?';
+    char c3 = (cursor - (char*)m_buffer >= 2) ? cursor[-2] : '?';
+    _snprintf(text, sizeof(text) - 1, (LPCSTR)format, portion, c0, c1, c2, c3, category, (owner.m_ids >> 8) & 0xff,
+              owner.m_ids & 0xff, owner.m_codes >> 16);
+    text[sizeof(text) - 1] = '\0';
+    bool wasRunning = IsBackgroundPaused();
     DisableBackgroundUpdates();
     AfxMessageBox(text, 0x30, 0);
-    EnableBackgroundUpdates();
+    if (wasRunning) {
+        EnableBackgroundUpdates();
+    }
 }
 
 // The "sys:" commands: menu commands, opening a world, the camera, the main window, quitting, sprite conversion.
@@ -3844,7 +4199,7 @@ void Macro::RunSystemCommand()
     }
     case 0x646c7277: {  // "wrld": the world file opened
         char name[100];
-        ReadBracketed(name);
+        ReadBracketedBounded(m_field10, name, sizeof(name));
         ((SFCApp*)g_app)->OpenDocumentFile(name);
         return;
     }
@@ -3896,9 +4251,12 @@ void Macro::RunSystemCommand()
         if (bottom > GetSystemMetrics(SM_CYSCREEN)) {
             bottom = GetSystemMetrics(SM_CYSCREEN);
         }
-        // ORIGINAL BUG: MoveWindow takes a width and height, but gets the right and bottom edges, so the window is
-        // larger than asked by left and top (and the screen clamp does not keep it on the screen).
-        ((CWnd*)g_mainFrame)->MoveWindow(left, top, right, bottom, TRUE);
+        int width = right - left;
+        int height = bottom - top;
+        if (width < 0) width = 0;
+        if (height < 0) height = 0;
+        // FIXED (was ORIGINAL BUG): pass width and height (right - left, bottom - top) to MoveWindow instead of right and bottom.
+        ((CWnd*)g_mainFrame)->MoveWindow(left, top, width, height, TRUE);
         return;
     }
     case 0x74696465: {  // "edit": the camera's m_dirty rectangle set, the view redrawn
@@ -3928,10 +4286,10 @@ void Macro::RunSystemCommand()
         DWORD name = *(DWORD*)m_field10;
         m_field10 = (char*)m_field10 + 5;
         char path[0x104];
-        strcpy(path, MakeFilePath(name, "S16", 2));
+        lstrcpynA(path, MakeFilePath(name, "S16", 2), sizeof(path));
         char backup[0x104];
-        strcpy(backup, ((SFCApp*)g_app)->m_dirs[2]);
-        strcat(backup, "Tmp.s16");
+        _snprintf(backup, sizeof(backup), "%sTmp.s16", ((SFCApp*)g_app)->m_dirs[2]);
+        backup[sizeof(backup) - 1] = '\0';
         BOOL progress = ReadValue();
         if (progress) {
             ShowConversionProgress();
@@ -4187,10 +4545,12 @@ void Macro::RunBlackboardCommand()
         int slot = ReadValue();
         int id = ReadValue();
         char text[92];
-        ReadBracketed(text);
-        // ORIGINAL BUG: neither the slot (0 .. 47) nor the length (24 characters) is checked before the copy.
-        strcpy(board->m_words[slot], text);
-        board->m_wordIds[slot] = id;
+        ReadBracketedBounded(m_field10, text, sizeof(text));
+        // FIXED (was ORIGINAL BUG): bounds-check slot (0..47) and limit copy to 24 chars + NUL (sizeof(board->m_words[0])).
+        if (slot >= 0 && slot < 48) {
+            lstrcpynA(board->m_words[slot], text, sizeof(board->m_words[slot]));
+            board->m_wordIds[slot] = id;
+        }
         return;
     }
     case 0x74696d65:  // "emit"

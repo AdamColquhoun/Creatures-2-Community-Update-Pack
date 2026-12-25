@@ -60,11 +60,13 @@ void CScore::Reset()
 }
 
 // Returns one counter, for the CAOS "scor" value.
-// ORIGINAL BUG: the index comes straight from the script and is not checked, so "scor" with an index outside 0-5
-// reads whatever lies beside the counters (and a large index can read outside the document altogether).
+// FIXED (was ORIGINAL BUG): range-check index against 0..5 before indexing m_counters.
 // 0x0044b180
 int CScore::GetCounter(int index) const
 {
+    if (index < 0 || index >= 6) {
+        return 0;
+    }
     return m_counters[index];
 }
 

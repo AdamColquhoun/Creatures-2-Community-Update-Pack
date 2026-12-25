@@ -54,19 +54,23 @@ CTiledTabCtrl::~CTiledTabCtrl()
 BOOL CTiledTabCtrl::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_background.hBitmap == NULL)  // always the case in Launcher.exe (see m_background)
+    if (pDC == NULL || m_background.hBitmap == NULL || m_background.info == NULL)  // always the case in Launcher.exe (see m_background)
         return FALSE;
-    memDC.CreateCompatibleDC(pDC);
+    const int tileWidth = m_background.info->bmiHeader.biWidth;
+    const int tileHeight = abs(m_background.info->bmiHeader.biHeight);  // negative for a top-down DIB
+    // FIXED (was ORIGINAL BUG): guard against zero or negative tile dimensions to prevent infinite loops
+    if (tileWidth <= 0 || tileHeight <= 0)
+        return FALSE;
+    if (!memDC.CreateCompatibleDC(pDC))
+        return FALSE;
     CBitmap* oldBitmap = memDC.SelectObject(CBitmap::FromHandle(m_background.hBitmap));
     CRect client;
     GetClientRect(&client);
-    const int tileWidth = m_background.info->bmiHeader.biWidth;
-    const int tileHeight = abs(m_background.info->bmiHeader.biHeight);  // negative for a top-down DIB
-    // ORIGINAL BUG: a bitmap 0 pixels high (or wide) never advances y (x), so these loops never end
     for (int y = 0; y < client.Height(); y += tileHeight)
         for (int x = 0; x < client.Width(); x += tileWidth)
             pDC->BitBlt(x, y, tileWidth, tileHeight, &memDC, 0, 0, SRCCOPY);
-    memDC.SelectObject(oldBitmap);
+    if (oldBitmap != NULL)
+        memDC.SelectObject(oldBitmap);
     return TRUE;
 }
 

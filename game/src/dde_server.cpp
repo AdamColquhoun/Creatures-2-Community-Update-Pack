@@ -43,7 +43,9 @@ extern int g_value47ff64;       // 0x0047ff64 (SysInfo's first counter)
 extern int g_value480568;       // 0x00480568 (SysInfo's third counter)
 
 static const UINT CLIPBOARD_TEXT = 1;          // CF_TEXT
-static const size_t MACRO_OUTPUT_SIZE = 0x1000;  // RunMacro's reply buffer
+// FIXED (was ORIGINAL BUG): size RunMacro's reply buffer to 0x2000 (8 KB), matching CSfcOLE::RequestCommand and
+// `dde: lneu` so large DDE replies cannot overrun the heap buffer.
+static const size_t MACRO_OUTPUT_SIZE = 0x2000;  // RunMacro's reply buffer
 static const size_t BRAIN_ACTIVITY_SIZE = 0x2328;
 static const size_t SYSINFO_SIZE = 0x1000;
 
@@ -72,6 +74,7 @@ HDDEDATA CALLBACK DdeCallback(UINT type, UINT format, HCONV conv, HSZ hsz1, HSZ 
 DdeServer::DdeServer(LPCSTR service, DdeTopic* t1, DdeTopic* t2, DdeTopic* t3, DdeTopic* t4, DdeTopic* t5, DdeTopic* t6, DdeTopic* t7,
                      DdeTopic* t8)
 {
+    m_topicCount = 0;
     if (t1 != NULL) {
         m_topics[m_topicCount] = t1;
         m_topicCount = m_topicCount + 1;
@@ -125,14 +128,31 @@ DdeServer::DdeServer(LPCSTR service, DdeTopic* t1, DdeTopic* t2, DdeTopic* t3, D
 }
 
 // Unregisters the service, frees its name and shuts DDEML down (at program exit).
-// ORIGINAL QUIRK: the topics are destroyed after this, so their destructors free string handles of a DDEML
-// instance that no longer exists; the calls simply fail.
+// FIXED (was ORIGINAL QUIRK): free topic string handles before DdeUninitialize and clear m_idInst so ~DdeTopic
+// does not call DdeFreeStringHandle on an uninitialized DDEML instance.
 // 0x00419250
 DdeServer::~DdeServer()
 {
-    DdeNameService(m_idInst, (HSZ)0, (HSZ)0, 2);  // DNS_UNREGISTER, every name
-    FreeString(m_serviceHsz);
-    DdeUninitialize(m_idInst);
+    for (int i = 0; i < m_convCount; i++) {
+        delete m_convs[i];
+        m_convs[i] = NULL;
+    }
+    m_convCount = 0;
+    if (m_idInst != 0) {
+        for (int i = 0; i < m_topicCount; i++) {
+            if (m_topics[i] != NULL && m_topics[i]->m_hsz != NULL) {
+                FreeString(m_topics[i]->m_hsz);
+                m_topics[i]->m_hsz = NULL;
+            }
+        }
+        DdeNameService(m_idInst, (HSZ)0, (HSZ)0, 2);  // DNS_UNREGISTER, every name
+        if (m_serviceHsz != NULL) {
+            FreeString(m_serviceHsz);
+            m_serviceHsz = NULL;
+        }
+        DdeUninitialize(m_idInst);
+        m_idInst = 0;
+    }
 }
 
 // Answers one DDE transaction: accepts connections to "Vivarium" while fewer than 20 are open, records a new
@@ -146,14 +166,15 @@ HDDEDATA DdeServer::Callback(UINT type, UINT format, HCONV conv, HSZ hsz1, HSZ h
     if (type < 0x4051) {
         if (type == 0x4050) {  // XTYP_EXECUTE
             DdeConversation* c = FindConversation(conv);
+            if (c == NULL) {
+                return (HDDEDATA)0;
+            }
             c->Execute(data);
             return (HDDEDATA)0x8000;  // DDE_FACK
         }
         if (type < 0x2023) {
-            // ORIGINAL QUIRK: the first two tests are redundant; only type == 0x1062 matters
-            if (type != 0x2022 &&      // XTYP_ADVREQUEST: no-op
-                type != 0x1030 &&      // XTYP_ADVSTART: no-op
-                type == 0x1062) {      // XTYP_CONNECT
+            // FIXED (was ORIGINAL QUIRK): removed redundant type != 0x2022 && type != 0x1030 checks
+            if (type == 0x1062) {      // XTYP_CONNECT
                 // hsz2 is the service name the client asked for (a wildcard NULL connection is refused)
                 if (m_convCount < 20 && hsz2 == m_serviceHsz) {
                     return (HDDEDATA)1;
@@ -161,6 +182,9 @@ HDDEDATA DdeServer::Callback(UINT type, UINT format, HCONV conv, HSZ hsz1, HSZ h
             }
         } else if (type == 0x20b0) {   // XTYP_REQUEST
             DdeConversation* c = FindConversation(conv);
+            if (c == NULL) {
+                return NULL;
+            }
             return (HDDEDATA)c->Request(hsz2);
         }
     } else if (type < 0x8073) {
@@ -170,6 +194,9 @@ HDDEDATA DdeServer::Callback(UINT type, UINT format, HCONV conv, HSZ hsz1, HSZ h
         }
         if (type == 0x4090) {          // XTYP_POKE
             DdeConversation* c = FindConversation(conv);
+            if (c == NULL) {
+                return (HDDEDATA)0;
+            }
             c->Poke(data);
             return (HDDEDATA)0x8000;   // DDE_FACK
         }
@@ -187,7 +214,7 @@ DdeConversation* DdeServer::FindConversation(HCONV conv)
     int i = 0;
     if (0 < m_convCount) {
         do {
-            if (m_convs[i]->m_conv == conv) {
+            if (m_convs[i] != NULL && m_convs[i]->m_conv == conv) {
                 return m_convs[i];
             }
             i++;
@@ -201,6 +228,9 @@ DdeConversation* DdeServer::FindConversation(HCONV conv)
 // 0x004193b0
 void DdeServer::AddConversation(HCONV conv, HSZ topic)
 {
+    if (m_convCount >= 20) {
+        return;
+    }
     m_convs[m_convCount] = new DdeConversation(conv, topic);
     m_convCount = m_convCount + 1;
 }
@@ -209,27 +239,17 @@ void DdeServer::AddConversation(HCONV conv, HSZ topic)
 // 0x00419430
 void DdeServer::RemoveConversation(HCONV conv)
 {
-    int i = 0;
-    if (0 < m_convCount) {
-        do {
-            DdeConversation* c = m_convs[i];
-            DdeConversation** slot = &m_convs[i];
-            if (c->m_conv == conv) {
-                if (c != NULL) {  // ORIGINAL QUIRK: c has already been used above, so this test cannot fail
-                    delete c;
-                }
-                int last = m_convCount - 1;
-                m_convCount = last;
-                if (i < last) {
-                    do {
-                        i = i + 1;
-                        *slot = slot[1];
-                        slot = slot + 1;
-                    } while (i < m_convCount);
-                }
+    for (int i = 0; i < m_convCount; i++) {
+        DdeConversation* c = m_convs[i];
+        // FIXED (was ORIGINAL QUIRK): check c != NULL before dereferencing c->m_conv instead of after
+        if (c != NULL && c->m_conv == conv) {
+            delete c;
+            m_convCount--;
+            for (int j = i; j < m_convCount; j++) {
+                m_convs[j] = m_convs[j + 1];
             }
-            i = i + 1;
-        } while (i < m_convCount);
+            return;
+        }
     }
 }
 
@@ -238,7 +258,7 @@ void DdeServer::RemoveConversation(HCONV conv)
 DdeTopic* DdeServer::FindTopic(HSZ item)
 {
     for (int k = 0; k < m_topicCount; k++) {
-        if (m_topics[k]->m_hsz == item) return m_topics[k];
+        if (m_topics[k] != NULL && m_topics[k]->m_hsz == item) return m_topics[k];
     }
     return NULL;
 }
@@ -270,6 +290,7 @@ BOOL DdeServer::FreeString(HSZ hsz)
 DdeTopic::DdeTopic(LPCSTR name, DdeTopicHandler handler)
 {
     m_name = name;
+    m_hsz = NULL;
     m_handler = handler;
 }
 
@@ -277,7 +298,10 @@ DdeTopic::DdeTopic(LPCSTR name, DdeTopicHandler handler)
 // 0x00419560
 DdeTopic::~DdeTopic()
 {
-    g_ddeServer.FreeString(m_hsz);
+    if (m_hsz != NULL && g_ddeServer.m_idInst != 0) {
+        g_ddeServer.FreeString(m_hsz);
+        m_hsz = NULL;
+    }
 }
 
 // Creates the topic's string handle.
@@ -300,7 +324,11 @@ HDDEDATA DdeTopic::CreateData(LPBYTE data, DWORD size)
 // 0x004195c0
 HDDEDATA DdeTopic::RunMacro(Macro* macro)
 {
+    if (macro == NULL) {
+        return NULL;
+    }
     char* out = (char*)operator new(MACRO_OUTPUT_SIZE);
+    out[0] = '\0';
     int size;
     try {
         size = macro->Run(out);
@@ -309,19 +337,26 @@ HDDEDATA DdeTopic::RunMacro(Macro* macro)
                       MB_ICONEXCLAMATION, 0);
         size = 0;
     }
-    HDDEDATA result = CreateData((LPBYTE)out, size);
+    if (size < 0) {
+        size = 0;
+    } else if ((size_t)size > MACRO_OUTPUT_SIZE) {
+        size = (int)MACRO_OUTPUT_SIZE;
+    }
+    HDDEDATA result = CreateData((LPBYTE)out, (DWORD)size);
     operator delete(out);
     return result;
 }
 
 // "BrainActivity" request: a text dump of the brain cells of the creature the script targets, for a kit's brain
 // display. The script's slots 0 and 1 choose what is shown (mode and type).
-// ORIGINAL BUG: like SysInfo below, the target is not checked. A conversation's script starts with the selected
-// creature as its target (NULL when none is selected, or cleared when that creature is removed), so a request in
-// that state reads through a NULL pointer.
+// FIXED (was ORIGINAL BUG): check macro, m_field20c (and that it is a creature), and m_body before formatting.
 // 0x00419660
 HDDEDATA DdeTopic::BrainActivity(Macro* macro)
 {
+    if (macro == NULL || macro->m_field20c == NULL || macro->m_field20c->m_kind != 4 ||
+        macro->m_field20c->m_body == NULL) {
+        return NULL;
+    }
     char text[BRAIN_ACTIVITY_SIZE];
     // Format (0x00409d10) returns the text's size including the terminator
     int size = macro->m_field20c->m_body->Format(text, macro->m_slots[0], macro->m_slots[1]);
@@ -339,16 +374,24 @@ HDDEDATA DdeTopic::NoData(Macro*)
 // macro, gallery and image counts, two map values (a count and the time of day), three values of the selected
 // creature and the average idle time.
 // 0x004196b0
-// ORIGINAL BUG: g_macroTarget is not checked. A "SysInfo" request with no creature selected (the last one killed)
-// reads NULL + 0x1918 (its m_handle) at 0x004196d7; seen on real XP in session 37, and the game then crashed on exit.
+// FIXED (was ORIGINAL BUG): check g_macroTarget (and g_map) for NULL before reading their fields; report 0 when
+// no creature is selected.
 HDDEDATA DdeTopic::SysInfo(Macro*)
 {
     char text[SYSINFO_SIZE];
-    int length = sprintf(text, "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|", g_value47ff64, g_entities.m_nSize, g_value480568, g_scriptCount,
-                         g_macroCount, g_galleries.m_nSize, g_imageCount, g_map->m_count, g_map->m_timeOfDay,
-                         (int)(signed char)g_macroTarget->m_value1a9c, (int)(signed char)g_macroTarget->m_value1a9d,
-                         g_macroTarget->m_handle, g_idleAverage);
-    return CreateData((LPBYTE)text, length + 1);
+    int mapCount = g_map != NULL ? g_map->m_count : 0;
+    int timeOfDay = g_map != NULL ? g_map->m_timeOfDay : 0;
+    int val1a9c = (g_macroTarget != NULL && g_macroTarget->m_kind == 4) ? (int)(signed char)g_macroTarget->m_value1a9c : 0;
+    int val1a9d = (g_macroTarget != NULL && g_macroTarget->m_kind == 4) ? (int)(signed char)g_macroTarget->m_value1a9d : 0;
+    int handle = (g_macroTarget != NULL && g_macroTarget->m_kind == 4) ? (int)g_macroTarget->m_handle : 0;
+    int length = _snprintf(text, sizeof(text), "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|", g_value47ff64, g_entities.m_nSize,
+                           g_value480568, g_scriptCount, g_macroCount, g_galleries.m_nSize, g_imageCount, mapCount,
+                           timeOfDay, val1a9c, val1a9d, handle, g_idleAverage);
+    if (length < 0 || (size_t)length >= sizeof(text)) {
+        text[sizeof(text) - 1] = '\0';
+        length = (int)sizeof(text) - 1;
+    }
+    return CreateData((LPBYTE)text, (DWORD)(length + 1));
 }
 
 // A kit has connected: remembers the topic name (the kit's name), marks that kit as connected on the toolbar and
@@ -359,7 +402,9 @@ DdeConversation::DdeConversation(HCONV conv, HSZ topic)
     m_conv = conv;
     m_topic[0] = '\0';
     g_ddeServer.QueryString(topic, m_topic, sizeof m_topic);
-    ((CMainFrame*)g_mainFrame)->SetKitFlag(m_topic, 1);
+    if (g_mainFrame != NULL) {
+        ((CMainFrame*)g_mainFrame)->SetKitFlag(m_topic, 1);
+    }
     m_macro = new Macro(0);
 }
 
@@ -368,35 +413,70 @@ DdeConversation::DdeConversation(HCONV conv, HSZ topic)
 DdeConversation::~DdeConversation()
 {
     DdeDisconnect(m_conv);
-    if (m_topic[0] != '\0') ((CMainFrame*)g_mainFrame)->SetKitFlag(m_topic, 0);
-    m_macro->Release();
+    if (m_topic[0] != '\0' && g_mainFrame != NULL) {
+        ((CMainFrame*)g_mainFrame)->SetKitFlag(m_topic, 0);
+    }
+    if (m_macro != NULL) {
+        m_macro->Release();
+    }
 }
 
 // DDE execute: the sent text becomes the conversation's script, which is started at once.
 // 0x00419810
 void DdeConversation::Execute(HDDEDATA data)
 {
-    LPBYTE text = DdeAccessData(data, NULL);
-    m_macro->SetScript((char*)text);
-    m_macro->Restart();
-    DdeUnaccessData(data);
+    if (m_macro == NULL) {
+        return;
+    }
+    DWORD dataSize = 0;
+    LPBYTE text = DdeAccessData(data, &dataSize);
+    if (text != NULL) {
+        if (dataSize > 0 && memchr(text, '\0', dataSize) != NULL) {
+            m_macro->SetScript((const char*)text);
+            m_macro->Restart();
+        } else if (dataSize > 0) {
+            char* copy = (char*)operator new(dataSize + 1);
+            memcpy(copy, text, dataSize);
+            copy[dataSize] = '\0';
+            m_macro->SetScript(copy);
+            operator delete(copy);
+            m_macro->Restart();
+        }
+        DdeUnaccessData(data);
+    }
 }
 
 // DDE poke: the sent text becomes the conversation's script, to be run by a later "Macro" request.
 // 0x00419840
 void DdeConversation::Poke(HDDEDATA data)
 {
-    LPBYTE text = DdeAccessData(data, NULL);
-    m_macro->SetScript((char*)text);
-    DdeUnaccessData(data);
+    if (m_macro == NULL) {
+        return;
+    }
+    DWORD dataSize = 0;
+    LPBYTE text = DdeAccessData(data, &dataSize);
+    if (text != NULL) {
+        if (dataSize > 0 && memchr(text, '\0', dataSize) != NULL) {
+            m_macro->SetScript((const char*)text);
+        } else if (dataSize > 0) {
+            char* copy = (char*)operator new(dataSize + 1);
+            memcpy(copy, text, dataSize);
+            copy[dataSize] = '\0';
+            m_macro->SetScript(copy);
+            operator delete(copy);
+        }
+        DdeUnaccessData(data);
+    }
 }
 
 // DDE request: answers from the topic named by `item`.
-// ORIGINAL BUG: FindTopic returns NULL for an item name that is not one of the four topics, and the result is
-// used without a check, so a request for an unknown item crashes the game.
+// FIXED (was ORIGINAL BUG): return NULL when FindTopic finds no matching topic instead of dereferencing NULL.
 // 0x00419870
 HDDEDATA DdeConversation::Request(HSZ item)
 {
     DdeTopic* topic = g_ddeServer.FindTopic(item);
+    if (topic == NULL) {
+        return NULL;
+    }
     return (topic->*topic->m_handler)(m_macro);
 }

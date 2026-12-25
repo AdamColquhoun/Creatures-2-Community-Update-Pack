@@ -261,7 +261,7 @@ public:
     BOOL Attach(HGDIOBJ hObject);  // ordinal 1641
     HGDIOBJ Detach();              // ordinal 2452
     BOOL DeleteObject();           // ordinal 2414
-    HGDIOBJ GetSafeHandle() const { return this == NULL ? NULL : m_hObject; }
+    HGDIOBJ GetSafeHandle() const { const volatile void* self = this; return self == NULL ? NULL : m_hObject; }
     static CGdiObject* __stdcall FromHandle(HGDIOBJ hObject);  // ordinal 2860
 };
 
@@ -335,7 +335,7 @@ public:
     virtual ~CDC();                                         // ordinal 640
     BOOL Attach(HDC hDC);                                   // ordinal 1640
     static CGdiObject* __stdcall SelectGdiObject(HDC hDC, HGDIOBJ h);  // ordinal 5785
-    HDC GetSafeHdc() const { return this == NULL ? NULL : m_hDC; }
+    HDC GetSafeHdc() const { const volatile void* self = this; return self == NULL ? NULL : m_hDC; }
     BOOL CreateCompatibleDC(CDC* pDC) { return Attach(::CreateCompatibleDC(pDC->GetSafeHdc())); }
     CBitmap* SelectObject(CBitmap* pBitmap) { return (CBitmap*)SelectGdiObject(m_hDC, pBitmap->GetSafeHandle()); }
     // virtual in MFC (vtable +0x30): CGrapher::DrawAxes calls it through a CDC*; modelled direct

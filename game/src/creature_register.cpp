@@ -5,6 +5,7 @@
 // Compiler-generated, not reconstructed as source: 0x0040cd90 scalar deleting destructor. The class record's
 // base-class function is 0x0044b0d0 (returns RUNTIME_CLASS(CObject)), shared by every class of the executable.
 #include <windows.h>
+#include <string.h>
 #include "creature_register.h"
 
 // RE_CLASS(CCreatureRegister)
@@ -42,16 +43,22 @@ CRuntimeClass* CCreatureRegister::GetRuntimeClass() const
 }
 
 // A new record: born now, alive. The other numbers and strings are filled in by Creature::InitRegister.
-// LOGIC NOTE: m_sex, m_genus, m_lifeStage and the monikers are not set here; m_bytes is not cleared either.
 // 0x0040cc70
 CCreatureRegister::CCreatureRegister()
 {
+    m_value04 = 0;
+    m_value0c = 0;
+    m_value14 = 0;
     m_birthTime = CTime::GetCurrentTime();
     m_birthText = m_birthTime.Format("%H:%M %b %d %Y");
     m_state = 0;
+    m_sex = 0;
     m_value3c = 0;
     m_value44 = -1;
     m_value54 = 0;
+    m_genus = 0;
+    m_lifeStage = 0;
+    memset(m_bytes, 0, sizeof(m_bytes));
 }
 
 // Nothing to do: the CString and CTime members clean themselves up.
@@ -138,6 +145,9 @@ void CCreatureRegister::Serialize(CArchive& ar)
 // 0x0040d510
 void CCreatureRegister::ParseRecord(LPCSTR text)
 {
+    if (text == NULL) {
+        return;
+    }
     m_value04 = strtoul(ReadRecordField(&text), NULL, 10);
     m_name = ReadRecordField(&text);
     m_value0c = strtoul(ReadRecordField(&text), NULL, 10);
@@ -166,13 +176,16 @@ int CCreatureRegister::FormatRecord(CString& text)
 }
 
 // Writes the text form into the caller's buffer and returns its length (not counting the NUL).
-// LOGIC NOTE: there is no size check; the caller (the "data" request in src/macro.cpp) must supply a buffer big
-// enough for the names and texts.
+// Bounded to 4096 bytes (MACRO_OUTPUT_SIZE) so an oversized record cannot overflow the macro output buffer.
 // 0x0040d480
 int CCreatureRegister::WriteRecord(char* out)
 {
+    if (out == NULL) {
+        return 0;
+    }
+    static const int kWriteRecordMax = 0x1000;
     CString text;
-    int length = FormatRecord(text);
-    strcpy(out, text);
-    return length;
+    FormatRecord(text);
+    lstrcpynA(out, (LPCSTR)text, kWriteRecordMax);
+    return (int)strlen(out);
 }

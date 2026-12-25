@@ -112,6 +112,19 @@ void Lift::Serialize(CArchive& ar)
     if (m_value1e0 == 2) {
         ar >> m_value378;
     }
+    if (m_floorCount < 0) {
+        m_floorCount = 0;
+    } else if (m_floorCount > 8) {
+        m_floorCount = 8;
+    }
+    if (m_currentFloor < 0) {
+        m_currentFloor = 0;
+    } else if (m_currentFloor >= 8) {
+        m_currentFloor = 7;
+    }
+    if (m_callIndex < -1 || m_callIndex >= 8) {
+        m_callIndex = -1;
+    }
 }
 
 // Shared constructor body: no floors, no calls, and this lift becomes g_newLift.
@@ -161,8 +174,7 @@ void Lift::Handle14(void* message)
 
 // Activate 2 (message 1): go to the previous floor number, under the same conditions as Handle14, and
 // run the activate-2 script (event 2).
-// ORIGINAL QUIRK: the state is set to 1, not 2 as Vehicle::Handle18 would set it. Nothing in the lift
-// distinguishes 1 from 2 (only "non-zero" matters), so this has no visible effect.
+// FIXED (was ORIGINAL QUIRK): set state m_value34 to 2 (matching Vehicle::Handle18 and IsAtFloor).
 // 0x00440370
 void Lift::Handle18(void* message)
 {
@@ -170,7 +182,7 @@ void Lift::Handle18(void* message)
     Object* from = FindByHandle(m[0]);
     if (from == NULL) return;
     if (m_value34 == 0 && m_vars[0] == 0 && m_currentFloor > 0) {
-        m_value34 = 1;
+        m_value34 = 2;
         m_currentFloor--;
         SyncPosition();
         SendEvent(2, from, FALSE, m[3], m[4]);
@@ -198,7 +210,7 @@ void Lift::Drop()
 {
     RECT bound;
     GetBound(&bound);
-    CRoom* room = g_map->RoomAt((bound.left + bound.right) / 2, (bound.top + bound.bottom) / 2);
+    CRoom* room = g_map != NULL ? g_map->RoomAt((bound.left + bound.right) / 2, (bound.top + bound.bottom) / 2) : NULL;
     if (room != NULL) {
         Slot78(bound.left, room->GetRect()->bottom - (bound.bottom - bound.top));
     }
@@ -211,61 +223,47 @@ void Lift::Drop()
 // by step, because the original compiler expanded it in place. pos starts as BEFORE_START_POSITION
 // ((Assoc*)-1) when the map is not empty, and each pass finds the next association by following the
 // chain, then scanning the following hash buckets.
-// ORIGINAL BUG: g_newLift is not cleared. If this was the last lift created, call buttons made afterwards
-// still attach to it, and pressing them or registering their floor uses a dead (and, after the sweep
-// in Object::DeleteKilled, deleted) lift.
-// LOGIC NOTE: only the buttons' links to the lift are cleared here. The reverse case (a killed button
-// still held in the lift's m_calls) is not handled anywhere: see the ORIGINAL BUG at UpdateSound.
-// LOGIC NOTE: any object with classifier family 2, genus 2 is assumed to be a CallButton. A scripted
-// object of another class with that classifier would have bytes at +0x24c read and possibly cleared.
+// FIXED (was ORIGINAL BUG): clear g_newLift if it points to this lift, and verify CallButton type with IsKindOf
+// so non-CallButton objects with classifier 2 2 are not corrupted.
 // 0x0043ffd0
 void Lift::Kill()
 {
-    typedef CObjectMap::CAssoc Assoc;
-    Assoc* pos = (Assoc*)-(int)(g_objects.m_nCount != 0);  // -1 (BEFORE_START_POSITION) or NULL
+    if (g_newLift == this) {
+        g_newLift = NULL;
+    }
+    for (int i = 0; i < 8; i++) {
+        m_calls[i] = NULL;
+    }
+    m_callIndex = -1;
+
+    POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
+        DWORD handle;
         Object* object;
-        do {
-            Assoc* assoc = pos;
-            UINT bucket;
-            if (pos == (Assoc*)-1) {
-                // First call: find the first non-empty hash bucket.
-                bucket = 0;
-                if (g_objects.m_nHashTableSize != 0) {
-                    Assoc** slot = g_objects.m_pHashTable;
-                    do {
-                        assoc = *slot;
-                        if (assoc != NULL) break;
-                        bucket++;
-                        slot++;
-                    } while (bucket < g_objects.m_nHashTableSize);
-                }
-            }
-            // Work out the following association: the next in this chain, else the next non-empty bucket.
-            pos = assoc->pNext;
-            if (pos == NULL) {
-                bucket = assoc->nHashValue + 1;
-                if (bucket < g_objects.m_nHashTableSize) {
-                    Assoc** slot = g_objects.m_pHashTable + bucket;
-                    do {
-                        pos = *slot;
-                        if (pos != NULL) break;
-                        bucket++;
-                        slot++;
-                    } while (bucket < g_objects.m_nHashTableSize);
-                }
-            }
-            object = assoc->value;
-            if (object == NULL) goto done;
-        } while (object->m_killed != 0 && pos != NULL);  // skip dead objects
-        if (object->m_killed != 0) break;
-        if (object->m_classifier.m_ids == 0x202 &&  // family 2, genus 2: a call button
+        g_objects.GetNextAssoc(pos, handle, object);
+        if (object == NULL) {
+            continue;
+        }
+        if (object->IsKindOf(RUNTIME_CLASS(CallButton)) &&
             static_cast<CallButton*>(object)->m_lift == this) {
             static_cast<CallButton*>(object)->m_lift = NULL;
         }
     }
-done:
     Object::Kill();
+}
+
+// Clears any queued call referencing an object (CallButton) that is being killed.
+void Lift::Forget(Object* object)
+{
+    Vehicle::Forget(object);
+    for (int i = 0; i < 8; i++) {
+        if (m_calls[i] == object) {
+            m_calls[i] = NULL;
+            if (m_callIndex == i) {
+                m_callIndex = -1;
+            }
+        }
+    }
 }
 
 // The lift's per-tick update. While it is moving, it checks whether its bottom edge has reached the
@@ -275,14 +273,12 @@ done:
 // LOGIC NOTE: arrival is tested as y / step == target / step, where step is the vertical speed in whole
 // pixels (at least 1). The lift moves about step pixels per tick, so it lands in the target's step-sized
 // band on some tick even though it may never hit the exact pixel; Slot78 then snaps it into place.
-// ORIGINAL BUG: m_calls[m_callIndex] may point to a call button that has since been killed. Lift::Kill
-// clears buttons' links to the lift, but nothing clears the lift's links to a killed button, and the
-// button can be deleted by the sweep (it does not count as referenced). Release is then called on freed
-// memory when the lift arrives.
+// FIXED (was ORIGINAL BUG): Lift::Forget clears killed CallButtons from m_calls before they can be deleted,
+// and UpdateSound also checks m_callIndex range, NULL, and !m_killed before calling Release().
 // 0x004401c0
 void Lift::UpdateSound()
 {
-    if (m_value34 != 0) {
+    if (m_value34 != 0 && m_currentFloor >= 0 && m_currentFloor < 8) {
         RECT bound;
         GetBound(&bound);
         int y;
@@ -296,7 +292,7 @@ void Lift::UpdateSound()
             step = 1;
         }
         int target = m_floorY[m_currentFloor];
-        if (y / step == target / step) {
+        if (target >= 0 && y / step == target / step) {
             int newY;
             if (m_value378 != 0) {
                 newY = (m_area.top - m_area.bottom) + target;
@@ -305,8 +301,10 @@ void Lift::UpdateSound()
             }
             Slot78(Slota0(), newY);
             Stop();
-            if (m_callIndex != -1) {
-                m_calls[m_callIndex]->Release();
+            if (m_callIndex >= 0 && m_callIndex < 8) {
+                if (m_calls[m_callIndex] != NULL && !m_calls[m_callIndex]->m_killed) {
+                    m_calls[m_callIndex]->Release();
+                }
                 m_calls[m_callIndex] = NULL;
                 m_callIndex = -1;
             }
@@ -340,13 +338,15 @@ void Lift::Slotdc()
 // 0x00440110
 int Lift::AddFloor(int x, int y)
 {
+    // FIXED (was ORIGINAL BUG): bounds-check m_floorCount against 8 so adding more than 8 floors
+    // cannot overwrite m_floorCount or memory past m_floorY.
+    if (m_floorCount < 0 || m_floorCount >= 8) {
+        return 0xff;
+    }
     RECT bound;
     GetBound(&bound);
-    CRoom* room = g_map->RoomAt(x, y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(x, y) : NULL;
     if (room != NULL) {
-        // ORIGINAL BUG: no bound check on m_floorCount: a 9th floor writes m_floorY[8], which is m_floorCount itself
-        // (the count becomes the floor's y; the 9th button is then given that y as its floor number, and the next
-        // floor added is written that many ints past m_floorY, far outside the object).
         m_floorY[m_floorCount] = room->GetFloorY(x, y, NULL, NULL) - 1;
         if (room == g_map->RoomAt((bound.left + bound.right) / 2, (bound.top + bound.bottom) / 2)) {
             m_currentFloor = m_floorCount;
@@ -366,13 +366,18 @@ BOOL Lift::IsAtFloor(int floor)
     return TRUE;
 }
 
-// Queues a call from a button in the first free slot. If all eight slots are full the call is refused
-// and the button's light is switched straight off again.
-// LOGIC NOTE: the same button can be queued more than once only if it is pressed again while lit, which
-// CallButton::Handle14 prevents.
+// Queues a call from a button in the first free slot. If all eight slots are full (or the button has no valid
+// floor) the call is refused and the button's light is switched straight off again.
 // 0x00440410
 void Lift::AddCall(CallButton* button)
 {
+    if (button == NULL) {
+        return;
+    }
+    if ((int)(UINT)button->m_floor >= m_floorCount || button->m_floor >= 8) {
+        button->Release();
+        return;
+    }
     for (int i = 0; i < 8; i++) {
         if (m_calls[i] == NULL) {
             m_calls[i] = button;
@@ -386,19 +391,23 @@ void Lift::AddCall(CallButton* button)
 // wins a tie) and starts the lift towards it. It sends the start message to itself through the Vehicle
 // handlers, so the lift runs its activate-1 script to go to a higher floor number and its activate-2
 // script otherwise.
-// ORIGINAL BUG: only the first 4 of the 8 queue slots are examined, but AddCall fills all 8. A call that
-// lands in slots 4-7 (when 4 or more calls are already waiting) is never served: its button stays lit
-// for ever and ignores further presses (the queue, slot included, is also saved with the world).
-// ORIGINAL QUIRK: a call for the floor the lift is already at (possible when two buttons share a floor,
-// or a call is queued while the lift is moving) has distance 0; the lift is then "started" downwards
-// (Vehicle::Handle18, event 2) and, already being at its floor, stops again on its next update.
+// FIXED (was ORIGINAL BUG): scan all 8 queue slots (matching AddCall) and drop any killed/invalid button entries.
+// FIXED (was ORIGINAL QUIRK): if the chosen call is already at m_currentFloor, release its button directly instead
+// of starting a spurious downward trip.
 // 0x00440440
 void Lift::ServeCalls()
 {
     m_callIndex = -1;
     int best = 999;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 8; i++) {
         if (m_calls[i] != NULL) {
+            if (m_calls[i]->m_killed || (int)(UINT)m_calls[i]->m_floor >= m_floorCount || m_calls[i]->m_floor >= 8) {
+                if (!m_calls[i]->m_killed) {
+                    m_calls[i]->Release();
+                }
+                m_calls[i] = NULL;
+                continue;
+            }
             int distance = abs((int)(UINT)m_calls[i]->m_floor - m_currentFloor);
             if (distance < best) {
                 m_callIndex = i;
@@ -407,8 +416,15 @@ void Lift::ServeCalls()
         }
     }
     if (m_callIndex != -1) {
+        int targetFloor = (int)(UINT)m_calls[m_callIndex]->m_floor;
+        if (targetFloor == m_currentFloor) {
+            m_calls[m_callIndex]->Release();
+            m_calls[m_callIndex] = NULL;
+            m_callIndex = -1;
+            return;
+        }
         int from = m_currentFloor;
-        m_currentFloor = (UINT)m_calls[m_callIndex]->m_floor;
+        m_currentFloor = targetFloor;
         // Build a message from the lift to itself: [0] sender handle, [1] receiver handle, [2] message
         // number, [3] / [4] script parameters, [5] appears to be unused here.
         DWORD message[6];

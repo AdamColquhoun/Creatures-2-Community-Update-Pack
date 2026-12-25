@@ -94,13 +94,14 @@ const AFX_MSGMAP* CChroniclesSheet::GetMessageMap() const
 BOOL CChroniclesSheet::OnInitDialog()
 {
     CMenu menu;
-CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
 
     try {
         if (AppletMenusEnabled()) {
-            menu.LoadMenu(IDR_APPLET_MENU);
-            SetMenu(&menu);
-            menu.Detach();  // the window owns the menu now
+            if (menu.LoadMenu(IDR_APPLET_MENU)) {
+                SetMenu(&menu);
+                menu.Detach();  // the window owns the menu now
+            }
         }
     } catch (CKitException e) {
         e.Show();
@@ -129,10 +130,12 @@ BOOL CChroniclesSheet::OnGameConnected(GameLink* game)
         // CPropertySheet::GetTabControl, CTabCtrl::SetImageList / SetItem (MFC inlines)
         item.mask = TCIF_IMAGE;
         CWnd* tab = CWnd::FromHandle((HWND)::SendMessage(m_hWnd, PSM_GETTABCONTROL, 0, 0));
-        CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0, (LPARAM)m_images.GetSafeHandle()));
-        for (int i = 0; i < kTabCount; ++i) {
-            item.iImage = i;
-            ::SendMessage(tab->m_hWnd, TCM_SETITEM, i, (LPARAM)&item);
+        if (tab != NULL) {
+            CImageList::FromHandle((HIMAGELIST)::SendMessage(tab->m_hWnd, TCM_SETIMAGELIST, 0, (LPARAM)m_images.GetSafeHandle()));
+            for (int i = 0; i < kTabCount; ++i) {
+                item.iImage = i;
+                ::SendMessage(tab->m_hWnd, TCM_SETITEM, i, (LPARAM)&item);
+            }
         }
     }
 
@@ -166,7 +169,9 @@ void CChroniclesSheet::OnMessage8()
 void CChroniclesSheet::OnInitMenu(CMenu* pMenu)
 {
     Default();
-    ::CheckMenuItem(pMenu->m_hMenu, ID_ON_TOP, m_onTop ? MF_CHECKED : MF_UNCHECKED);
+    if (pMenu != NULL && pMenu->m_hMenu != NULL) {
+        ::CheckMenuItem(pMenu->m_hMenu, ID_ON_TOP, m_onTop ? MF_CHECKED : MF_UNCHECKED);
+    }
 }
 
 // Applet menu Keep on top: toggles the state.

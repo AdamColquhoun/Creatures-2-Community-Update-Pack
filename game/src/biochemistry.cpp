@@ -90,7 +90,8 @@ CBiochemistry::~CBiochemistry()
     // vtable store on entry, the destruction of the m_type9Organs member
     // (vfptr store, conditional operator delete(m_pData), vfptr reset) and the
     // final base-class vfptr reset.
-    for (int i = 0; i < m_organCount; i++) {
+    int count = m_organCount <= kMaxOrgans ? m_organCount : kMaxOrgans;
+    for (int i = 0; i < count; i++) {
         // delete through COrgan's virtual destructor (type taken from
         // biochemistry.h): (**(vtable + 4))(1)
         if (m_organs[i] != NULL)
@@ -132,6 +133,10 @@ void CBiochemistry::Serialize(CArchive& ar)
             }
         }
         ar >> m_organCount;
+        if (m_organCount < 0)
+            m_organCount = 0;
+        else if (m_organCount > kMaxOrgans)
+            m_organCount = kMaxOrgans;
         ar >> m_type9ClockRate;
     } else {
         // the first version saved one organ's genes inline
@@ -147,22 +152,54 @@ void CBiochemistry::Serialize(CArchive& ar)
             ar >> m_chemicals[i].concentration;
             ar >> m_chemicals[i].halfLife;
         }
-        for (i = 0; i < m_organs[0]->m_emitterCount; i++) {
-            Emitter* e = &m_organs[0]->m_emitters[i];
+        int emitterCount = m_organs[0]->m_emitterCount;
+        if (m_organs[0]->m_emitterCount < 0)
+            m_organs[0]->m_emitterCount = 0;
+        else if (m_organs[0]->m_emitterCount > 128)
+            m_organs[0]->m_emitterCount = 128;
+        for (i = 0; i < emitterCount; i++) {
+            Emitter dummy;
+            Emitter* e = i < 128 ? &m_organs[0]->m_emitters[i] : &dummy;
             ar >> e->organ >> e->tissue >> e->locus >> e->chemical;
             ar >> e->threshold >> e->rate >> e->gain >> e->flags;
         }
+        if (m_organs[0]->m_receptorCount < 0)
+            m_organs[0]->m_receptorCount = 0;
         for (i = 0; i < m_organs[0]->m_receptorCount; i++) {
             CReceptor* receptor = new CReceptor;
             for (int k = 0; k < (int)sizeof(receptor->m_settings); k++)
                 ar >> receptor->m_settings[k];
-            // ORIGINAL BUG: the receptors all go into group 0, but m_receptorGroupCount stays 0. Every organ loop
-            // stops at that count, so these receptors never get a locus, never run, are not saved again (the next
-            // save writes no groups) and are never deleted (~COrgan only empties counted groups), i.e. they leak.
-            m_organs[0]->m_receptorGroups[0].SetAtGrow(m_organs[0]->m_receptorGroups[0].GetSize(), receptor);
+            // FIXED (was ORIGINAL BUG): group receptors by locus (matching COrgan::ReadGenes) and increment
+            // m_receptorGroupCount so loaded schema-1 receptors resolve loci, run, serialize, and are deleted properly.
+            int g = 0;
+            while (g < m_organs[0]->m_receptorGroupCount) {
+                if (m_organs[0]->m_receptorGroups[g].GetSize() > 0 && m_organs[0]->m_receptorGroups[g][0] != NULL) {
+                    CReceptor* first = m_organs[0]->m_receptorGroups[g][0];
+                    if (first->m_settings[0] == receptor->m_settings[0] &&
+                        first->m_settings[1] == receptor->m_settings[1] &&
+                        first->m_settings[2] == receptor->m_settings[2]) {
+                        break;
+                    }
+                }
+                g++;
+            }
+            if (g < 255) {
+                m_organs[0]->m_receptorGroups[g].SetAtGrow(m_organs[0]->m_receptorGroups[g].GetSize(), receptor);
+                if (g == m_organs[0]->m_receptorGroupCount) {
+                    m_organs[0]->m_receptorGroupCount++;
+                }
+            } else {
+                delete receptor;
+            }
         }
-        for (i = 0; i < m_organs[0]->m_reactionCount; i++) {
-            Reaction* r = &m_organs[0]->m_reactions[i];
+        int reactionCount = m_organs[0]->m_reactionCount;
+        if (m_organs[0]->m_reactionCount < 0)
+            m_organs[0]->m_reactionCount = 0;
+        else if (m_organs[0]->m_reactionCount > 128)
+            m_organs[0]->m_reactionCount = 128;
+        for (i = 0; i < reactionCount; i++) {
+            Reaction dummy;
+            Reaction* r = i < 128 ? &m_organs[0]->m_reactions[i] : &dummy;
             ar >> r->reactant1Amount >> r->reactant1 >> r->reactant2Amount >> r->reactant2 >> r->rate;
             ar >> r->product1Amount >> r->product1 >> r->product2Amount >> r->product2;
         }
@@ -181,6 +218,9 @@ void CBiochemistry::Serialize(CArchive& ar)
 // 0x004063b0
 void CBiochemistry::ExpressGenes(CGenome* genome)
 {
+    if (genome == NULL || m_creature == NULL) {
+        return;
+    }
     int i;
     genome->Rewind();
     while (genome->FindNextGene(1, 3, 5, 0, 5)) {  // biochemistry gene 3: the 256 half-lives
@@ -197,7 +237,7 @@ void CBiochemistry::ExpressGenes(CGenome* genome)
     }
     genome->Rewind();
     int body = 0;
-    if (m_creature->m_lifeStage == 0) {
+    if (m_creature->m_lifeStage == 0 && m_organCount < kMaxOrgans) {
         body = m_organCount;
         m_organs[body] = new CBody;
         m_organs[body]->m_biochemistry = this;
@@ -205,9 +245,11 @@ void CBiochemistry::ExpressGenes(CGenome* genome)
     }
     // the body reads the genes before the first organ gene (ReadGenes stops at an organ gene)
     // LOGIC NOTE: at a later life stage `body` stays 0 and this is the existing body organ.
-    m_organs[body]->ReadGenes(genome);
+    if (body < m_organCount && m_organs[body] != NULL) {
+        m_organs[body]->ReadGenes(genome);
+        m_organs[body]->ResolveLoci();
+    }
     int next = body + 1;
-    m_organs[body]->ResolveLoci();
     // LOGIC NOTE: PrevByte2 returns the byte at gene + 7, which is the organ gene's generation (see kGeneGeneration in
     // src/genome.cpp). So although the counter is called `organ`, this loop expresses the organ genes generation by
     // generation (0, then 1, ...) and stops at the first generation that has no organ gene.
@@ -217,11 +259,14 @@ void CBiochemistry::ExpressGenes(CGenome* genome)
     do {
         found = FALSE;
         genome->Rewind();
-        while (genome->FindNextGene(3, 0, 1, 1, 5) && m_organCount != kMaxOrgans) {  // organ genes, any life stage
+        while (genome->FindNextGene(3, 0, 1, 1, 5) && m_organCount < kMaxOrgans) {  // organ genes, any life stage
             if (genome->PrevByte2() != organ)
                 continue;
             found = TRUE;
             if (m_creature->m_lifeStage == 0) {
+                if (next >= kMaxOrgans) {
+                    break;
+                }
                 BYTE clockRate = (BYTE)genome->ReadRange(0, 255);
                 BYTE damageRate = (BYTE)genome->ReadRange(0, 255);
                 BYTE lifeForce = (BYTE)genome->ReadRange(0, 255);
@@ -233,7 +278,7 @@ void CBiochemistry::ExpressGenes(CGenome* genome)
                 m_organs[next]->ReadGenes(genome);
                 m_organs[next++]->ResolveLoci();
                 m_organCount++;
-            } else if (next < m_organCount) {
+            } else if (next < m_organCount && m_organs[next] != NULL) {
                 m_organs[next]->ReadGenes(genome);
                 m_organs[next++]->ResolveLoci();
             }
@@ -248,14 +293,16 @@ void CBiochemistry::ExpressGenes(CGenome* genome)
 // 0x004066d0
 BYTE* CBiochemistry::FindLocusAddress(int type, BYTE organ, BYTE tissue, BYTE locus)
 {
-    char text[256];
-    if (organ == 0)
+    if (m_creature == NULL)
+        return &s_invalidLocus;
+    if (organ == 0) {
+        if (m_creature->m_brain == NULL)
+            return &s_invalidLocus;
         return m_creature->m_brain->GetLocusAddress(type, tissue, locus);
+    }
     if (organ == 1)
         return m_creature->LociBase()->GetLocusAddress(type, tissue, locus);
-    // ORIGINAL QUIRK: the error message is built and then thrown away; it is never shown or logged. It also prints
-    // `type` where the organ number would be more useful.
-    sprintf(text, "Error: Locus %d %d %d does not exist.", type, tissue, locus);
+    // FIXED (was ORIGINAL QUIRK): removed unused sprintf formatting of an error message that was never shown or logged.
     return &s_invalidLocus;
 }
 
@@ -268,7 +315,9 @@ void CBiochemistry::Update(UINT tick)
     if (0 < m_organCount) {
         COrgan** organ = m_organs;
         do {
-            (*organ)->Update();  // the result (FALSE for a dead organ) is not used
+            if (*organ != NULL) {
+                (*organ)->Update();  // the result (FALSE for a dead organ) is not used
+            }
             i++;
             organ++;
         } while (i < m_organCount);
@@ -288,18 +337,22 @@ void CBiochemistry::Update(UINT tick)
 
     int count = m_type9Organs.m_nSize;
     int sum = 0;
-    if (0 < count) {
+    int validCount = 0;
+    if (0 < count && m_type9Organs.m_pData != NULL) {
         int* index = m_type9Organs.m_pData;
         int left = count;
         do {
             int organIndex = *index;
             index++;
-            sum += m_organs[organIndex]->m_clockRate;
+            if (organIndex >= 0 && organIndex < m_organCount && m_organs[organIndex] != NULL) {
+                sum += m_organs[organIndex]->m_clockRate;
+                validCount++;
+            }
             left--;
         } while (left != 0);
     }
-    if (count != 0) {
-        m_type9ClockRate = (BYTE)(sum / count);
+    if (validCount != 0) {
+        m_type9ClockRate = (BYTE)(sum / validCount);
     }
 }
 
@@ -312,7 +365,7 @@ void CBiochemistry::FindType9Organs()
     if (0 < m_organCount) {
         COrgan** organ = m_organs;
         do {
-            if ((*organ)->m_type == ORGAN_TYPE_9) {
+            if (*organ != NULL && (*organ)->m_type == ORGAN_TYPE_9) {
                 int index = m_type9Organs.m_nSize;
                 m_type9Organs.SetSize(index + 1, -1);
                 m_type9Organs.m_pData[index] = i;

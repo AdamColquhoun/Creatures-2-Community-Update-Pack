@@ -68,6 +68,8 @@ const AFX_MSGMAP* CAlarmDialog::GetMessageMap() const
 BOOL CAlarmDialog::OnInitDialog()
 {
     CDialog::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try
     {
         m_dib.LoadBmp(m_sheet->GetDirectory(3) + "Gawk.bmp");

@@ -106,6 +106,7 @@ int CPopGraph::OnCreate(LPCREATESTRUCT lpCreateStruct)
 void CPopGraph::OnDestroy()
 {
     CMiniFrameWnd::OnDestroy();
-    // ORIGINAL BUG: m_owner is not checked (NULL when the window was created other than through Create)
-    m_owner->OnPopGraphClosed();
+    // FIXED (was ORIGINAL BUG): check m_owner != NULL before notifying it
+    if (m_owner != NULL)
+        m_owner->OnPopGraphClosed();
 }

@@ -10,8 +10,8 @@
 class CBasePage : public CPropertyPage {  // vtable 0x0040c598, CRuntimeClass 0x0040c548
 public:
     HBITMAP m_hBackground;  // +0x90 tile bitmap, NULL = default erase (none)
-    int m_tileWidth;        // +0x94 x step and BitBlt width; SetBackground stores BITMAP::bmHeight here (see ORIGINAL BUG there)
-    int m_tileHeight;       // +0x98 y step and BitBlt height; SetBackground stores BITMAP::bmWidth here
+    int m_tileWidth;        // +0x94 x step and BitBlt width
+    int m_tileHeight;       // +0x98 y step and BitBlt height
 
     CBasePage();
     CBasePage(UINT nIDTemplate, UINT nIDCaption = 0);

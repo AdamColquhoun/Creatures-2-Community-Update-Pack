@@ -15,7 +15,7 @@ public:
 
     // No out-of-line constructor exists; 0x0040d3f0 zeroes pixels/mask right after
     // operator new(0x14), i.e. this inline constructor.
-    Sprite() : pixels(NULL), mask(NULL) {}
+    Sprite() : pixels(NULL), mask(NULL), width(0), height(0), rgb565(FALSE) {}
     ~Sprite();
     void Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask);
     bool IsOpaque(int x, int y);

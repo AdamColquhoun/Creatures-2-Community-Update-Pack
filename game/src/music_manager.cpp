@@ -107,6 +107,9 @@ void MusicManager::Halt()
 // 0x004355b0
 DWORD* MusicManager::GetVariable(const unsigned char* name, char forWriting)
 {
+    if (name == NULL) {
+        return NULL;
+    }
     if (forWriting == 0) {
         if (strcmp((const char*)name, "Mood") == 0) return (DWORD*)&m_field44;
         if (strcmp((const char*)name, "Threat") == 0) return (DWORD*)&m_field4c;
@@ -141,10 +144,13 @@ void MusicManager::Serialize(CArchive& ar)
 // 0x004352f0
 MusicNamedItem* MusicManager::FindItem(const unsigned char* name)
 {
+    if (name == NULL) {
+        return NULL;
+    }
     int count = m_items.m_nSize;
     for (int i = 0; i < count; i++) {
         MusicNamedItem* item = (MusicNamedItem*)m_items.m_pData[i];
-        if (item->m_name.Compare((LPCSTR)name) == 0) {
+        if (item != NULL && item->m_name.Compare((LPCSTR)name) == 0) {
             return item;
         }
     }
@@ -155,6 +161,9 @@ MusicNamedItem* MusicManager::FindItem(const unsigned char* name)
 // 0x00435350
 void __stdcall MoveTowards(float* value, float target, float step)
 {
+    if (value == NULL || step < 0.0f) {
+        return;
+    }
     float difference = target - *value;
     if (difference <= step && difference >= -step) {
         *value = target;
@@ -188,26 +197,27 @@ void MusicManager::UpdateMood(float mood, float threat)
 // One music tick (0.1 s of music time): carries out the pending requests, runs the Update block, eases mood and
 // threat towards their targets and updates the tracks.
 // LOGIC NOTE: while an old track fades out (m_next), only it is updated; the new track begins once the fade ends.
-// ORIGINAL BUG: PlayTrack / CutToTrack turn a request for "Silence" into a fade-out request (m_field38 = 3), but
-// this function then clears m_field38, so the request is lost. A world saved during silence therefore does not
-// silence the music when loaded.
+// FIXED (was ORIGINAL BUG): capture and clear m_field34/m_field38 before dispatching, and have PlayTrack/CutToTrack
+// handle "Silence" directly (FadeOutCurrent when active, clear m_current when stopped) so the silence request is never lost.
 // 0x00435430
 void MusicManager::Update()
 {
-    if (m_field34 == 1) {
+    int stateReq = *(volatile int*)&m_field34;
+    int trackReq = *(volatile int*)&m_field38;
+    *(volatile int*)&m_field34 = 0;
+    *(volatile int*)&m_field38 = 0;
+    if (stateReq == 1) {
         Start();
-    } else if (m_field34 == 2) {
+    } else if (stateReq == 2) {
         Halt();
     }
-    if (m_field38 == 1) {
+    if (trackReq == 1) {
         PlayTrack((const unsigned char*)(LPCSTR)m_name);
-    } else if (m_field38 == 2) {
+    } else if (trackReq == 2) {
         CutToTrack((const unsigned char*)(LPCSTR)m_name);
-    } else if (m_field38 == 3) {
+    } else if (trackReq == 3) {
         FadeOutCurrent();
     }
-    m_field34 = 0;
-    m_field38 = 0;
     if (m_active == 1) {
         m_field70 += 0.1f;
         Tick(m_field70);
@@ -246,8 +256,15 @@ void MusicManager::Start()
 // 0x00435650
 void MusicManager::PlayTrack(const unsigned char* name)
 {
+    if (name == NULL) {
+        return;
+    }
     if (strcmp((const char*)name, "Silence") == 0) {
-        m_field38 = 3;
+        if (m_active == 1) {
+            FadeOutCurrent();
+        } else {
+            m_current = NULL;
+        }
         return;
     }
     MusicTrack* track = (MusicTrack*)FindItem(name);
@@ -282,8 +299,15 @@ void MusicManager::PlayTrack(const unsigned char* name)
 // 0x00435730
 void MusicManager::CutToTrack(const unsigned char* name)
 {
+    if (name == NULL) {
+        return;
+    }
     if (strcmp((const char*)name, "Silence") == 0) {
-        m_field38 = 3;
+        if (m_active == 1) {
+            FadeOutCurrent();
+        } else {
+            m_current = NULL;
+        }
         return;
     }
     MusicTrack* track = (MusicTrack*)FindItem(name);
@@ -351,6 +375,9 @@ const char* MusicManager::GetTrackName()
 // 0x00434c30
 char* MusicManager::Parse(char* text)
 {
+    if (text == NULL) {
+        return NULL;
+    }
     MusicTokenizer tokenizer(text);
     if (LoadTracks(&tokenizer) != 0) {
         return text + (tokenizer.m_cursor - (LPCSTR)tokenizer.m_text);
@@ -364,36 +391,60 @@ char* MusicManager::Parse(char* text)
 }
 
 // Loads Sounds\Music.mng, decodes the script stored in it and parses it; false if the file is missing or the
-// script is bad. The file's read results are not checked.
+// script is bad.
 // 0x00434da0
 bool MusicManager::Initialise()
 {
-    CFile file;
-    if (!file.Open("Sounds\\Music.mng", CFile::modeRead)) {
+    char* text = NULL;
+    try {
+        CFile file;
+        if (!file.Open("Sounds\\Music.mng", CFile::modeRead)) {
+            return false;
+        }
+        DWORD fileLen = file.GetLength();
+        LONG offset = 0;
+        UINT length = 0;
+        if (fileLen < 12) {
+            return false;
+        }
+        file.Seek(4, CFile::begin);
+        if (file.Read(&offset, 4) != 4 || file.Read(&length, 4) != 4) {
+            return false;
+        }
+        if (offset < 0 || (DWORD)offset > fileLen || length == 0 || length > fileLen - (DWORD)offset || length >= 0x7fffffffU) {
+            return false;
+        }
+        file.Seek(offset, CFile::begin);
+        text = new char[length + 1];
+        if (text == NULL) {
+            return false;
+        }
+        UINT readBytes = file.Read(text, length);
+        text[readBytes] = '\0';
+        DecodeScript(text, (int)readBytes);
+        char* error = Parse(text);
+        delete[] text;
+        return error == NULL;
+    } catch (CFileException* e) {
+        e->Delete();
+        delete[] text;
         return false;
     }
-    LONG offset;
-    UINT length;
-    file.Seek(4, CFile::begin);
-    file.Read(&offset, 4);
-    file.Read(&length, 4);
-    file.Seek(offset, CFile::begin);
-    char* text = new char[length + 1];
-    file.Read(text, length);
-    text[length] = '\0';
-    DecodeScript(text, length);
-    char* error = Parse(text);
-    operator delete(text); // RECONSTRUCTION NOTE: plain operator delete on a new[] block, as MSVC 5 compiled it (harmless for char)
-    return error == NULL;
 }
 
 // First parsing pass: creates every track and declares the top-level Variables.
 // 0x00434ec0
 int MusicManager::LoadTracks(MusicTokenizer* tokenizer)
 {
+    if (tokenizer == NULL) {
+        return 1;
+    }
     while (tokenizer->m_type != kTokenEnd) {
         if (tokenizer->m_type == kTokenName && strcmp(tokenizer->m_token, "Track") == 0) {
             MusicTrack* track = new MusicTrack;
+            if (track == NULL) {
+                return 1;
+            }
             int result = track->Load(tokenizer);
             if (result != 0) {
                 delete track;
@@ -417,6 +468,9 @@ int MusicManager::LoadTracks(MusicTokenizer* tokenizer)
 // 0x00435020
 int MusicManager::LoadSettings(MusicTokenizer* tokenizer)
 {
+    if (tokenizer == NULL) {
+        return 1;
+    }
     while (tokenizer->m_type != kTokenEnd) {
         if (tokenizer->m_type != kTokenName) {
             return 1;
@@ -492,6 +546,9 @@ int MusicManager::LoadSettings(MusicTokenizer* tokenizer)
 // 0x0044b410
 void __cdecl DecodeScript(char* data, int length)
 {
+    if (data == NULL || length <= 0) {
+        return;
+    }
     BYTE key = 5;
     for (int i = 0; i < length; i++) {
         data[i] ^= key;

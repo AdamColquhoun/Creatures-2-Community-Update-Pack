@@ -24,8 +24,7 @@ public:
     int m_refs;        // +0x14  reference count
 
     CGallery();                                       // 0x0040fbf0 (Creatures2.exe also registers it in g_galleries)
-    // the destructor is implicit (NornVerter.exe's vtable +0x04 is the shared deleting destructor 0x0040dea0: the frames are
-    // not freed)
+    virtual ~CGallery();                              // frees m_images
     // 0x0040fc30, vtable +0x08: the four fields, then each frame (loading makes the frames with new CImage[m_size] first;
     // Creatures2.exe also re-reads their offsets from the gallery's S16 file)
     virtual void Serialize(CArchive& ar);

@@ -8,6 +8,7 @@
 // The class record's base-class function is CGameLog::_GetBaseClass (0x004046b0, src/game_log.cpp):
 // identical-code folding merged the two _GetBaseClass functions (both return RUNTIME_CLASS(CObject)).
 #include <windows.h>
+#include <string.h>
 #include "creature_register.h"
 #include "game_log.h"
 
@@ -43,12 +44,21 @@ CRuntimeClass* CCreatureRegister::GetRuntimeClass() const
 // 0x00403e80
 CCreatureRegister::CCreatureRegister()
 {
-    m_birthTime = CTime::GetCurrentTime();
-    m_birthText = m_birthTime.Format("%H:%M %b %d %Y");
+    m_value04 = 0;
+    m_value0c = 0;
+    m_value14 = 0;
     m_state = 0;
+    m_sex = 0;
     m_value3c = 0;
     m_value44 = -1;
+    m_time48.m_time = 0;
+    m_birthTime = CTime::GetCurrentTime();
+    m_birthText = m_birthTime.Format("%H:%M %b %d %Y");
+    m_time50.m_time = 0;
     m_value54 = 0;
+    m_genus = 0;
+    m_lifeStage = 0;
+    memset(m_bytes, 0, sizeof(m_bytes));
 }
 
 // Nothing to free beyond the CString members (compiler-generated).

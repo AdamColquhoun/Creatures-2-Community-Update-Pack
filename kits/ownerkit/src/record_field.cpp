@@ -9,12 +9,14 @@
 // 0x00404880
 CString __stdcall ReadRecordField(LPCSTR* cursor)
 {
+    if (cursor == NULL || *cursor == NULL)
+        return CString("");
     char buffer[1024];
     UINT length = 0;
     LPCSTR p = *cursor;
     char c = *p;
     while (c != '\0' && c != '|') {
-        if (length < 0x3fe) {  // ORIGINAL QUIRK: at most 1022 characters, one less than the 1024-byte buffer allows
+        if (length < sizeof(buffer) - 1) {  // FIXED (was ORIGINAL QUIRK): allow up to 1023 characters (the full 1024-byte buffer minus NUL).
             buffer[length] = c;
             length++;
         }

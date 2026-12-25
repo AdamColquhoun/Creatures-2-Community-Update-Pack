@@ -140,11 +140,14 @@ CRuntimeClass* CSyringePage::GetRuntimeClass() const
 // 0x0040fff0
 CSyringePage::CSyringePage() : CBasePage(IDD_SYRINGE, 0)
 {
-    // ORIGINAL QUIRK: m_advanced, m_tick and m_selected are left unset (UpdateMode, StartInjection and UpdateSelection set them before use)
+    // FIXED (was ORIGINAL QUIRK): initialise m_advanced, m_tick, and m_selected in the constructor
     m_sheet = NULL;
     m_chemicals = NULL;
     m_timerId = 0;
     m_level = 0;
+    m_advanced = FALSE;
+    m_tick = 0;
+    m_selected = kNoSelection;
 }
 
 // Frees the mixtures read from ChemMixtures.
@@ -205,8 +208,8 @@ BOOL CSyringePage::OnInitDialog()
         SetBackground(m_sheet->m_background.hBitmap);
         for (int chemical = 0; chemical < kChemicals; chemical++)
             m_chemicalList.InsertString(-1, m_chemicals->GetName(chemical));
-        // ORIGINAL BUG: LB_SETSEL on a single-selection list box fails; SetCurSel(0) was meant (nothing is selected)
-        m_chemicalList.SetSel(0);
+        // FIXED (was ORIGINAL BUG): use SetCurSel(0) for a single-selection list box instead of LB_SETSEL (SetSel)
+        m_chemicalList.SetCurSel(0);
         m_slider.SetRange(0, kFullLevel);
         m_slider.SetTicFreq(kTickFrequency);
         m_slider.SetPos(kFullLevel);
@@ -217,8 +220,13 @@ BOOL CSyringePage::OnInitDialog()
             throw CKitException(*(CKitException*)FormatResourceString(
                 buffer, IDS_ERROR_READING_FILE, (LPCSTR)(m_sheet->GetDirectory(kAppletDataDirectory) + kMixturesFile)));
         }
-        // ORIGINAL QUIRK: LoadMixtures' result is ignored (a file that cannot be opened gives an empty list)
-        LoadMixtures(mixturesPath);
+        // FIXED (was ORIGINAL QUIRK): report an error if LoadMixtures fails to open the file
+        if (!LoadMixtures(mixturesPath))
+        {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatResourceString(
+                buffer, IDS_ERROR_READING_FILE, (LPCSTR)mixturesPath));
+        }
         for (int i = 0; i < m_mixtures.GetSize(); i++)
             m_mixtureList.InsertString(-1, m_mixtures[i]->m_name);
 
@@ -246,7 +254,7 @@ BOOL CSyringePage::OnInitDialog()
 void CSyringePage::OnInject()
 {
     CString macro;
-    if (m_selected == kNoSelection || !m_sheet->m_hasOwner)
+    if (m_selected == kNoSelection || m_sheet == NULL || !m_sheet->m_hasOwner)
         return;
     // LOGIC NOTE: an empty syringe (m_level 0) still sends the macro, with zero amounts; StartInjection then does nothing
     try
@@ -261,13 +269,18 @@ void CSyringePage::OnInject()
         }
         else
         {
-            // ORIGINAL BUG: off by one: m_selected == m_mixtures.GetSize() passes and reads past the array
-            if (m_selected < 0 || m_selected > m_mixtures.GetSize())
+            // FIXED (was ORIGINAL BUG): use >= instead of > so m_selected == m_mixtures.GetSize() cannot read past the array
+            if (m_selected < 0 || m_selected >= m_mixtures.GetSize())
                 return;
             CMixture* mixture = m_mixtures[m_selected];
             CString item;
             macro = "inst,";
-            for (int i = 0; i < mixture->m_count; i++)
+            int count = mixture->m_count;
+            if (count < 0)
+                count = 0;
+            else if (count > 16)
+                count = 16;
+            for (int i = 0; i < count; i++)
             {
                 item.Format("chem %d %d,", mixture->m_chemicals[i], mixture->m_amounts[i] * m_level / kFullLevel);
                 macro += item;
@@ -287,15 +300,22 @@ void CSyringePage::OnInject()
 // 0x00410a90: the fluid column is m_level / 255 of its full height, the plunger rests on it
 void CSyringePage::DrawSyringe()
 {
+    if (!m_background.IsValid() || !m_backgroundWork.IsValid() || !m_fluidWork.IsValid())
+        return;
     m_background.BlitTo(&m_backgroundWork, kBarrelX, 0, kBarrelX, 0, kBarrelWidth, kBarrelHeight);
     int fill = m_level * kFluidHeight / kFullLevel;
     m_fluidWork.BlitTo(&m_backgroundWork, kFluidX, kFluidTop + kFluidHeight - fill, 0, kFluidHeight - fill, kFluidWidth,
                        fill);
-    // ORIGINAL BUG: the sprites are not checked. If SyringeBits.s16 could not be loaded (OnInitDialog reports the error
-    // and carries on), the image array is empty and moving the slider dereferences a NULL pointer here.
-    Sprite* plunger = m_bits.images[kPlungerSprite];
-    plunger->Draw(&m_backgroundWork, kPlungerX, kPlungerBase - plunger->height - fill);
-    m_bits.images[kNeedleSprite]->Draw(&m_backgroundWork, kNeedleX, kNeedleY);
+    // FIXED (was ORIGINAL BUG): check m_bits.images bounds and non-NULL pointers before drawing sprites
+    if (m_bits.images.GetSize() > kPlungerSprite && m_bits.images[kPlungerSprite] != NULL)
+    {
+        Sprite* plunger = m_bits.images[kPlungerSprite];
+        plunger->Draw(&m_backgroundWork, kPlungerX, kPlungerBase - plunger->height - fill);
+    }
+    if (m_bits.images.GetSize() > kNeedleSprite && m_bits.images[kNeedleSprite] != NULL)
+    {
+        m_bits.images[kNeedleSprite]->Draw(&m_backgroundWork, kNeedleX, kNeedleY);
+    }
     m_syringe.RedrawWindow(NULL, NULL, kRedraw);
 }
 
@@ -303,7 +323,7 @@ void CSyringePage::DrawSyringe()
 // 0x00410b50: the slider sets the dose, except while an injection runs
 void CSyringePage::OnVScroll(UINT nSBCode, UINT nPos, CScrollBar* pScrollBar)
 {
-    if (pScrollBar->GetDlgCtrlID() == IDC_SLIDER && m_timerId == 0)
+    if (pScrollBar != NULL && pScrollBar->GetDlgCtrlID() == IDC_SLIDER && m_timerId == 0)
     {
         m_level = kFullLevel - m_slider.GetPos();
         DrawSyringe();
@@ -397,7 +417,7 @@ void CSyringePage::UpdateMode()
             m_advertPicture.ShowWindow(SW_HIDE);
             m_injectButton.EnableWindow(TRUE);
             m_slider.EnableWindow(TRUE);
-            m_mixtureList.GetCurSel();  // ORIGINAL QUIRK: the selection is asked for and ignored
+            // FIXED (was ORIGINAL QUIRK): removed ignored GetCurSel() call
         }
     }
     catch (CKitException e)
@@ -461,7 +481,7 @@ void CSyringePage::StartInjection()
 // 0x004113f0: the level drops by half the step count each step; empty, the slider shows an empty syringe again
 void CSyringePage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timerId)
+    if (m_timerId != 0 && nIDEvent == m_timerId)
     {
         m_level -= m_tick++ / 2;
         if (m_level <= 0)
@@ -484,23 +504,27 @@ void CSyringePage::OnTimer(UINT nIDEvent)
 // 0x004114b0: the selection of the visible list; the fluid in the mixture's colour (advanced mode: always green)
 void CSyringePage::UpdateSelection()
 {
-    m_fluid.BlitTo(&m_fluidWork, 0, 0, 0, 0, kWhole, kWhole);
-    const BITMAPINFOHEADER& fluid = m_fluidWork.info->bmiHeader;
+    if (m_fluid.IsValid() && m_fluidWork.IsValid())
+        m_fluid.BlitTo(&m_fluidWork, 0, 0, 0, 0, kWhole, kWhole);
     if (m_advanced)
     {
+        // FIXED (was ORIGINAL QUIRK): LB_ERR is already kNoSelection (-1), no redundant reassignment needed
         m_selected = m_chemicalList.GetCurSel();
-        if (m_selected == LB_ERR)
-            m_selected = kNoSelection;  // ORIGINAL QUIRK: LB_ERR is -1 already
-        m_fluidWork.Tint(0, 0, fluid.biWidth, abs(fluid.biHeight), kChemicalColour);
+        if (m_fluidWork.IsValid())
+        {
+            const BITMAPINFOHEADER& fluid = m_fluidWork.info->bmiHeader;
+            m_fluidWork.Tint(0, 0, fluid.biWidth, abs(fluid.biHeight), kChemicalColour);
+        }
     }
     else
     {
-        CString unused;  // ORIGINAL QUIRK: constructed and never used
+        // FIXED (was ORIGINAL QUIRK): removed unused CString local and redundant LB_ERR check
         m_selected = m_mixtureList.GetCurSel();
-        if (m_selected == LB_ERR)
-            m_selected = kNoSelection;  // ORIGINAL QUIRK: LB_ERR is -1 already
-        if (m_selected != kNoSelection)
+        if (m_fluidWork.IsValid() && m_selected >= 0 && m_selected < m_mixtures.GetSize())
+        {
+            const BITMAPINFOHEADER& fluid = m_fluidWork.info->bmiHeader;
             m_fluidWork.Tint(0, 0, fluid.biWidth, abs(fluid.biHeight), m_mixtures[m_selected]->m_colour);
+        }
         ShowMixture();
     }
     if (m_selected == kNoSelection)
@@ -522,10 +546,15 @@ void CSyringePage::ShowMixture()
 {
     CString text;
     CString line;
-    if (m_selected != kNoSelection && m_selected < m_mixtures.GetSize())
+    if (m_selected >= 0 && m_selected < m_mixtures.GetSize() && m_chemicals != NULL)
     {
         CMixture* mixture = m_mixtures[m_selected];
-        for (int i = 0; i < mixture->m_count; i++)
+        int count = mixture->m_count;
+        if (count < 0)
+            count = 0;
+        else if (count > 16)
+            count = 16;
+        for (int i = 0; i < count; i++)
         {
             line.Format("%d%% %s\r\n", mixture->m_amounts[i] * 100 / kFullLevel,
                         (LPCSTR)m_chemicals->GetName(mixture->m_chemicals[i]));

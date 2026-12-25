@@ -13,6 +13,8 @@
 // 0x004075d0
 LPCSTR CCreatureOverview::Parse(LPCSTR reply)
 {
+    if (reply == NULL)
+        return NULL;
     char field[256];
     LPCSTR cursor = reply;
     if (!ReadOverviewField(&cursor, field, sizeof field))
@@ -57,6 +59,12 @@ LPCSTR CCreatureOverview::Parse(LPCSTR reply)
 // 0x00407800
 BOOL __stdcall ReadOverviewField(LPCSTR* cursor, char* buffer, int size)
 {
+    if (cursor == NULL || *cursor == NULL || buffer == NULL || size < 1) {
+        if (buffer != NULL && size >= 1) {
+            *buffer = '\0';
+        }
+        return FALSE;
+    }
     const char* p = *cursor;
     char c = *p;
     if (c != '\0') {
@@ -64,7 +72,8 @@ BOOL __stdcall ReadOverviewField(LPCSTR* cursor, char* buffer, int size)
             if (c == '|' || c == '&') {
                 break;
             }
-            if (size < 2) {  // too long: buffer is left unterminated, but Parse then gives up on the record
+            if (size < 2) {  // too long: NUL-terminate buffer before failing
+                *buffer = '\0';
                 return FALSE;
             }
             *buffer = c;

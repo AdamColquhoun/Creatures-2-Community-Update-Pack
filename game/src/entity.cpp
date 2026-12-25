@@ -171,13 +171,19 @@ void Entity::Serialize(CArchive& ar)
         m_buffer = NULL;
         return;
     }
-    // LOGIC NOTE: a fresh 99-byte buffer is allocated; an existing m_buffer would leak, but loading always fills a new Entity.
     BYTE offset;
     ar >> offset;
+    if (offset >= 99) {
+        offset = 0;
+    }
+    if (m_buffer != NULL) {
+        operator delete(m_buffer);
+    }
     m_buffer = (BYTE*)operator new(99);
     m_bufferEnd = m_buffer + offset;
     for (int i = 0; i < 99; i++)
         ar >> m_buffer[i];
+    m_buffer[98] = 0;
 }
 
 // Places the sprite at a world position (x wrapped round the world).
@@ -263,32 +269,50 @@ const char* Entity::SetAnimation(const char* text)
     if (m_buffer == NULL) {
         m_buffer = (BYTE*)operator new(99);
     }
-    const char* p = text + 1;
     m_bufferEnd = m_buffer;
-    while (*p != ']') {
-        // ORIGINAL BUG: there is no length check. An animation string longer than 98 characters between the brackets
-        // writes past the end of the 99-byte heap buffer, and text with no closing ']' runs on until it meets one.
-        *m_bufferEnd = *p;
+    if (text == NULL || *text == '\0') {
+        *m_buffer = 0;
+        return text;
+    }
+    const char* p = text + 1;
+    BYTE* limit = m_buffer + 98;
+    // FIXED (was ORIGINAL BUG): clamp written animation length to 98 bytes (leaving room for NUL) and
+    // stop scanning at '\0' if the closing ']' is missing.
+    while (*p != '\0' && *p != ']') {
+        if (m_bufferEnd < limit) {
+            *m_bufferEnd = (BYTE)*p;
+            m_bufferEnd++;
+        }
         p++;
-        m_bufferEnd++;
     }
     *m_bufferEnd = 0;
     m_bufferEnd = m_buffer;
-    return p + 2;
+    if (*p == ']') {
+        return p[1] != '\0' ? p + 2 : p + 1;
+    }
+    return p;
 }
 
-// Advances the animation by one frame without redrawing: 'R' loops back to the start; each digit selects
-// frame base + digit. Does nothing at the end of the string.
+// Advances the animation by one frame without redrawing: 'R' loops back to the start; digits 0-9 and
+// letters a-z select frames 0-35 relative to m_flag9. Does nothing at the end of the string.
 // 0x0041d5e0
 void Entity::StepAnimation()
 {
     if (m_buffer != NULL && *m_bufferEnd != 0) {
         if (*m_bufferEnd == 'R') {
             m_bufferEnd = m_buffer;
+            if (*m_bufferEnd == 0 || *m_bufferEnd == 'R') {
+                return;
+            }
         }
-        // ORIGINAL QUIRK: only digits are understood here; the letters a-z that StepAnimationAndDirty accepts (frames
-        // 10-35) give a frame 49 too high here. An "R" with an empty or all-"R" string also gives frame base + 34.
-        m_flag8 = (BYTE)(m_flag9 + (char)*m_bufferEnd - '0');
+        // FIXED (was ORIGINAL QUIRK): decode letters a-z (frames 10-35) as in StepAnimationAndDirty,
+        // and guard against an empty or all-'R' animation string.
+        char c = (char)*m_bufferEnd;
+        if (c < 'a') {
+            m_flag8 = (BYTE)(m_flag9 + c - '0');
+        } else {
+            m_flag8 = (BYTE)(m_flag9 + c - 'a' + 10);
+        }
         m_bufferEnd++;
     }
 }
@@ -299,11 +323,14 @@ void Entity::StepAnimation()
 void Entity::StepAnimationAndDirty()
 {
     if (m_buffer != NULL && *m_bufferEnd != 0) {
-        RECT before;
-        GetBound(&before);
         if (*m_bufferEnd == 'R') {
             m_bufferEnd = m_buffer;
+            if (*m_bufferEnd == 0 || *m_bufferEnd == 'R') {
+                return;
+            }
         }
+        RECT before;
+        GetBound(&before);
         char c = (char)*m_bufferEnd;
         if (c < 'a') {
             c = (char)(m_flag9 + c - '0');
@@ -370,11 +397,19 @@ const char* Entity::LoadFrames(const char* text)
 {
     // "[digits]": the image of every frame named (base + digit, clamped to the last frame) is locked in memory
     // (CImage::Lock inlined); returns the text 2 after ']'
+    if (text == NULL || *text == '\0') {
+        return text;
+    }
     const char* p = text + 1;
-    while (*p != ']') {
-        // ORIGINAL QUIRK: only digits are decoded (as in StepAnimation); a letter or an 'R' gives a high index that
-        // CGallery::Image clamps to the last frame, so the last frame is loaded instead.
-        CImage* image = &m_owner->Image(*p - '0' + m_flag9);
+    while (*p != '\0' && *p != ']') {
+        // FIXED (was ORIGINAL QUIRK): skip 'R' (repeat marker) and decode letters a-z as frames 10-35,
+        // matching StepAnimation / StepAnimationAndDirty.
+        if (*p == 'R') {
+            p++;
+            continue;
+        }
+        int frameOffset = (*p < 'a') ? (*p - '0') : (*p - 'a' + 10);
+        CImage* image = &m_owner->Image(frameOffset + m_flag9);
         if (image->m_dim10 != 0 && image->m_dim12 != 0 && image->m_field14 != 0) {
             // marks the image as recently used (the cache frees the least recently used first)
             image->m_field18 = ++g_imageStamp;
@@ -407,5 +442,8 @@ const char* Entity::LoadFrames(const char* text)
         }
         p++;
     }
-    return p + 2;
+    if (*p == ']') {
+        return p[1] != '\0' ? p + 2 : p + 1;
+    }
+    return p;
 }

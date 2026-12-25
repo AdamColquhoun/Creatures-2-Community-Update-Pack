@@ -54,11 +54,9 @@ Lobe::Lobe()
 // 0x00407220
 Lobe::~Lobe()
 {
-    // RECONSTRUCTION NOTE: MSVC 5 calls operator delete for these POD arrays without a null check (0x0040724c..0x00407264); a clang
-    // delete-expression skips NULL, which changes the import call sequence (seen on XP: m_dendrites NULL in Eden).
-    operator delete(m_cells);
-    operator delete(m_dendrites);
-    operator delete(m_cellOrder);
+    delete[] m_cells;
+    delete[] m_dendrites;
+    delete[] m_cellOrder;
 }
 
 // Makes a grid big enough for `cells` cells by widening it (a height of 0 becomes 3 first). A grid of more than 1024
@@ -67,8 +65,14 @@ Lobe::~Lobe()
 // 0x004072a0
 void __cdecl Lobe::FitGrid(int* width, int* height, int cells)
 {
-    if (*height == 0) {
+    if (width == NULL || height == NULL) {
+        return;
+    }
+    if (*height <= 0) {
         *height = 3;
+    }
+    if (*width < 0) {
+        *width = 0;
     }
     while (*width * *height < cells) {
         (*width)++;
@@ -174,20 +178,24 @@ void Lobe::Default(int index)
 // DendriteRules::m_spread: how the dendrite count of a cell is drawn from m_minCount .. m_maxCount
 enum { kSpreadFlat = 0, kSpreadMiddle = 1, kSpreadLow = 2, kSpreadHigh = 3 };
 
-// The spreads other than flat were meant to combine two random draws (their average, or their distance from the
-// middle), but the two inlined draws advance the seed before either is read, so both are the second number.
-// ORIGINAL QUIRK: spreads 1 .. 3 use one draw twice (the seed advanced twice: multiplier 0x17385ca9, increment 0x47502932)
-static int SameDrawTwice(int range)
-{
-    g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;  // the first draw, never read
-    return RandomRange(range);
-}
-
 // Creates the lobe's cells (row by row), decides how many dendrites of each type each cell gets, and allocates one
 // dendrite array for the whole lobe, giving each cell its slice. The dendrites are connected later by Wire.
 // 0x004074f0
 void Lobe::Build()
 {
+    delete[] m_cells;
+    delete[] m_dendrites;
+    delete[] m_cellOrder;
+    m_cells = NULL;
+    m_dendrites = NULL;
+    m_cellOrder = NULL;
+    m_orderCount = 0;
+    m_dendriteCount = 0;
+
+    if (m_width <= 0 || m_height <= 0) {
+        m_cellCount = 0;
+        return;
+    }
     m_cellCount = m_width * m_height;
     m_cells = new Neuron[m_cellCount];
     m_cellOrder = new Neuron*[m_cellCount];
@@ -214,23 +222,31 @@ void Lobe::Build()
         for (int t = 0; t < 2; t++) {
             DendriteRules& rules = m_dendriteRules[t];
             int range = rules.m_maxCount - (rules.m_minCount + extra);
+            if (range < 0) {
+                range = 0;
+            }
             int count = 0;
-            int draw;
+            // FIXED (was ORIGINAL QUIRK): use two independent random draws for spreads 1 .. 3 so the middle, low, and
+            // high triangular distributions actually work as intended instead of reusing the second draw twice.
+            int draw1, draw2;
             switch (rules.m_spread) {
             case kSpreadFlat:
                 count = RandomRange(range + 1);
                 break;
             case kSpreadMiddle:
-                draw = SameDrawTwice(range + 1);
-                count = (draw + draw) / 2;  // the average of one number with itself: just a flat draw
+                draw1 = RandomRange(range + 1);
+                draw2 = RandomRange(range + 1);
+                count = (draw1 + draw2) / 2;
                 break;
             case kSpreadLow:
-                draw = SameDrawTwice(range + 1);
-                count = abs(draw + draw - range);
+                draw1 = RandomRange(range + 1);
+                draw2 = RandomRange(range + 1);
+                count = abs(draw1 + draw2 - range);
                 break;
             case kSpreadHigh:
-                draw = SameDrawTwice(range + 1);
-                count = range - abs(draw + draw - range);
+                draw1 = RandomRange(range + 1);
+                draw2 = RandomRange(range + 1);
+                count = range - abs(draw1 + draw2 - range);
                 break;
             }
             count += rules.m_minCount + extra;
@@ -264,6 +280,11 @@ void Lobe::Build()
 // 0x004094d0
 void Lobe::Wire(int type, Lobe* source)
 {
+    if ((type != 0 && type != 1) || source == NULL || source->m_cells == NULL ||
+        source->m_width <= 0 || source->m_height <= 0 || source->m_cellCount <= 0 ||
+        m_cells == NULL || m_width <= 0 || m_height <= 0) {
+        return;
+    }
     int fanout = m_dendriteRules[type].m_fanout;
     int total = m_height * m_width;
     int sourceWidth = source->m_width;
@@ -275,16 +296,19 @@ void Lobe::Wire(int type, Lobe* source)
         do {
             Neuron* cell = &m_cells[cellIndex];
             int base = scaled / total;  // cellIndex * source cells / cells: the matching source cell
-            if (cell->m_dendriteCounts[type] != 0) {
+            if (base >= source->m_cellCount) {
+                base = source->m_cellCount - 1;
+            }
+            if (cell->m_dendriteCounts[type] != 0 && cell->m_dendrites[type] != NULL) {
                 Dendrite* first = cell->m_dendrites[type];
                 first->m_y = (BYTE)(base / sourceWidth);
                 first->m_x = (BYTE)(base % sourceWidth);
                 first->Init(&source->m_cells[base], source, this, type);
             }
-            Dendrite* dendrite = cell->m_dendrites[type] + 1;
+            Dendrite* dendrite = cell->m_dendrites[type] != NULL ? cell->m_dendrites[type] + 1 : NULL;
             int retries = 0;
             int k = 1;
-            if (1 < cell->m_dendriteCounts[type]) {
+            if (1 < cell->m_dendriteCounts[type] && dendrite != NULL) {
                 do {
                     int x = (RandomRange(fanout * 2 + 1) - fanout + base % sourceWidth) % sourceWidth;
                     if (x < 0) {
@@ -296,6 +320,9 @@ void Lobe::Wire(int type, Lobe* source)
                     }
                     dendrite->m_y = (BYTE)y;
                     int target = y * sourceWidth + x;
+                    if (target >= source->m_cellCount) {
+                        target = source->m_cellCount - 1;
+                    }
                     dendrite->m_x = (BYTE)x;
                     int limit = cell->m_dendriteCounts[type] * 2;
                     bool clashed = false;
@@ -312,7 +339,7 @@ void Lobe::Wire(int type, Lobe* source)
                                         clashed = true;
                                         break;
                                     }
-                                    if (wired->m_source->m_group == group) {
+                                    if (wired->m_source != NULL && wired->m_source->m_group == group) {
                                         clashed = true;
                                         break;
                                     }
@@ -329,41 +356,25 @@ void Lobe::Wire(int type, Lobe* source)
                     } else {
                         int chosen = target;
                         if (retries == limit) {
-                            // ORIGINAL BUG: this search steps c past the first free source cell before the loop
-                            // notices it has found one, so `chosen` is the cell after it. When the only free cell is
-                            // the last one, chosen equals m_cellCount and the dendrite is connected to a Neuron one
-                            // past the end of the source lobe's array (memory that belongs to something else).
-                            // When no cell is free, the clashing target is kept.
-                            int c = 0;
-                            bool b = true;
-                            if (0 < source->m_cellCount) {
-                                do {
-                                    int j = 0;
-                                    if (!b) {
+                            // FIXED (was ORIGINAL BUG): break immediately on the first free source cell so `chosen` is
+                            // that cell rather than c + 1 (which could point past the end of source->m_cells).
+                            for (int c = 0; c < source->m_cellCount; c++) {
+                                bool free = true;
+                                Neuron* candidate = &source->m_cells[c];
+                                BYTE group = candidate->m_group;
+                                Dendrite* wired = cell->m_dendrites[type];
+                                for (int j = 0; j < k; j++, wired++) {
+                                    if (wired->m_source == candidate ||
+                                        (group != 0 && wired->m_source != NULL && group == wired->m_source->m_group)) {
+                                        free = false;
                                         break;
                                     }
-                                    b = false;
-                                    Dendrite* wired = cell->m_dendrites[type];
-                                    if (0 < k) {
-                                        Neuron* candidate = &source->m_cells[c];
-                                        do {
-                                            BYTE group = candidate->m_group;
-                                            if (wired->m_source == candidate) {
-                                                b = true;
-                                                break;
-                                            }
-                                            if (group != 0 && group == wired->m_source->m_group) {
-                                                b = true;
-                                                break;
-                                            }
-                                            j++;
-                                            wired++;
-                                        } while (j < k);
-                                    }
-                                    c++;
-                                } while (c < source->m_cellCount);
-                                if (!b) {
+                                }
+                                if (free) {
                                     chosen = c;
+                                    dendrite->m_x = (BYTE)(chosen % sourceWidth);
+                                    dendrite->m_y = (BYTE)(chosen / sourceWidth);
+                                    break;
                                 }
                             }
                         }
@@ -437,7 +448,9 @@ static void SetCellOutput(Lobe& lobe, Neuron* cell, BYTE output, UINT tick, int&
     } else {
         cell->m_state = (BYTE)(output - lobe.m_cellRules.m_threshold);
         firing++;
-        lobe.m_cellOrder[lobe.m_orderCount++] = cell;
+        if (lobe.m_cellOrder != NULL && lobe.m_orderCount < lobe.m_cellCount) {
+            lobe.m_cellOrder[lobe.m_orderCount++] = cell;
+        }
     }
     output = cell->m_output;
     if (output != lobe.m_cellRules.m_restState) {
@@ -449,6 +462,10 @@ static void SetCellOutput(Lobe& lobe, Neuron* cell, BYTE output, UINT tick, int&
 // the firing share (/ 256) and, with winner takes all, the strongest firing cell (not marked +0x0e) keeps its state alone
 static void FinishTick(Lobe& lobe, int firing)
 {
+    if (lobe.m_cellCount <= 0 || lobe.m_cells == NULL) {
+        lobe.m_value134 = 0;
+        return;
+    }
     int activity = (firing << 8) / lobe.m_cellCount;
     if (activity > 0xff) {
         activity = 0xff;
@@ -476,6 +493,11 @@ static void FinishTick(Lobe& lobe, int firing)
 // 0x0040a160
 void Lobe::UpdateCells(UINT tick)
 {
+    if (m_cells == NULL || m_cellCount <= 0) {
+        m_orderCount = 0;
+        m_value134 = 0;
+        return;
+    }
     BYTE registers[kRegisterCount];
     LoadConstantRegisters(*this, registers);
     int firing = 0;
@@ -504,6 +526,11 @@ void Lobe::UpdateCells(UINT tick)
 // 0x0040a5a0
 void Lobe::UpdateDendrites(CBrain* brain, UINT tick)
 {
+    if (m_cells == NULL || m_cellCount <= 0) {
+        m_orderCount = 0;
+        m_value134 = 0;
+        return;
+    }
     int candidate[2] = {-1, -1};  // per type: the cell with dead dendrites to rewire (migration 2)
     BYTE registers[kRegisterCount];
     LoadConstantRegisters(*this, registers);
@@ -536,11 +563,13 @@ void Lobe::UpdateDendrites(CBrain* brain, UINT tick)
                 input = 0xff;  // LOGIC NOTE: a cell with no dendrites of this type sees full input, not none
             }
             Dendrite* dendrite = cell->m_dendrites[t];
-            for (int k = cell->m_dendriteCounts[t]; k != 0; k--, dendrite++) {
-                if (dendrite->m_source->m_state == 0) {
-                    all = 0;
-                } else {
-                    input += (dendrite->m_STW * dendrite->m_source->m_state) >> 8;
+            if (dendrite != NULL) {
+                for (int k = cell->m_dendriteCounts[t]; k != 0; k--, dendrite++) {
+                    if (dendrite->m_source == NULL || dendrite->m_source->m_state == 0) {
+                        all = 0;
+                    } else {
+                        input += (dendrite->m_STW * dendrite->m_source->m_state) >> 8;
+                    }
                 }
             }
             if (input > 0xff) {
@@ -561,7 +590,10 @@ void Lobe::UpdateDendrites(CBrain* brain, UINT tick)
             DendriteRules& rules = m_dendriteRules[t];
             int dead = 0;
             Dendrite* dendrite = cell->m_dendrites[t];
-            for (int k = 0; k < cell->m_dendriteCounts[t]; k++, dendrite++) {
+            for (int k = 0; dendrite != NULL && k < cell->m_dendriteCounts[t]; k++, dendrite++) {
+                if (dendrite->m_source == NULL) {
+                    continue;
+                }
                 registers[kRegSusceptibility] = dendrite->m_value6;
                 registers[kRegSourceState] = dendrite->m_source->m_state;
                 registers[kRegLTW] = dendrite->m_LTW;

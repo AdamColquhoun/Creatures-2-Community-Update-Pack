@@ -61,6 +61,8 @@ void GenomeFile::Clear()
 // 0x00406630
 void GenomeFile::Load(LPCSTR moniker, LPCSTR directory)
 {
+    if (moniker == NULL || directory == NULL)
+        return;
     CString folder;
     CString path;
     folder = directory;
@@ -93,7 +95,7 @@ void GenomeFile::ReadFile(LPCSTR path)
     BOOL loaded = FALSE;
     CFile file(path, CFile::modeRead);
     CFileStatus status;
-    file.GetStatus(status);
+    BOOL hasStatus = file.GetStatus(status);
     if (m_data != NULL)
     {
         delete[] m_data;
@@ -102,9 +104,9 @@ void GenomeFile::ReadFile(LPCSTR path)
     }
 
     DWORD magic;
-    if (file.Read(&magic, sizeof magic) == sizeof magic && magic == kGenomeMagic)
+    if (hasStatus && status.m_size >= (LONG)sizeof magic && file.Read(&magic, sizeof magic) == sizeof magic && magic == kGenomeMagic)
     {
-        m_length = status.m_size - sizeof magic;
+        m_length = (UINT)(status.m_size - (LONG)sizeof magic);
         m_data = new BYTE[m_length];
         if (file.Read(m_data, m_length) == m_length)
         {
@@ -113,9 +115,12 @@ void GenomeFile::ReadFile(LPCSTR path)
         }
     }
     file.Close();
-    // ORIGINAL QUIRK: a short file keeps its buffer and m_length; only the position is left as it was
+    // FIXED (was ORIGINAL QUIRK): clear partial buffer, m_length, and m_position when loading fails on a short/bad file
     if (!loaded)
+    {
+        Clear();
         AfxThrowFileException(CFileException::generic, -1, path);
+    }
 }
 
 // Back to the first gene.
@@ -129,9 +134,9 @@ void GenomeFile::Rewind()
 // 0x00406960
 BOOL GenomeFile::AtGene() const
 {
-    if (m_position == kNoGene)
+    if (m_data == NULL || m_position < 0)
         return FALSE;
-    if (m_position + kMinGeneLength > m_length)
+    if ((UINT)m_position > m_length || m_length - (UINT)m_position < kMinGeneLength)
         return FALSE;
     return *(DWORD*)(m_data + m_position) == kGeneMarker;
 }
@@ -142,7 +147,7 @@ void GenomeFile::NextGene()
 {
     if (AtGene())
     {
-        for (m_position += kMinGeneLength; m_position + sizeof(DWORD) < m_length; m_position++)
+        for (m_position += kMinGeneLength; (UINT)m_position < m_length && m_length - (UINT)m_position > sizeof(DWORD); m_position++)
         {
             if (*(DWORD*)(m_data + m_position) == kGeneMarker)
                 return;

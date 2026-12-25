@@ -142,11 +142,25 @@ const AFX_INTERFACEMAP* CChroniclesKitAutoProxy::GetInterfaceMap() const
 }
 
 // Called by the game: forwards the 4-byte event code in the VARIANT to the Chronicles window (CBaseSheet::HandleMessage).
-// ORIGINAL QUIRK: the VARIANT's type is not checked, and the result is always TRUE.
+// FIXED (was ORIGINAL QUIRK): validate VARIANT pointer / type (VT_I4 or VT_I4|VT_BYREF) and sheet pointer before dispatching
 // 0x00401240
 BOOL CChroniclesKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
-    long value = message->lVal;
-    ((CChroniclesKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    if (message == NULL) {
+        return FALSE;
+    }
+    long value;
+    if (message->vt == VT_I4) {
+        value = message->lVal;
+    } else if (message->vt == (VT_I4 | VT_BYREF) && message->plVal != NULL) {
+        value = *message->plVal;
+    } else {
+        return FALSE;
+    }
+    CChroniclesKitApp* app = (CChroniclesKitApp*)AfxGetApp();
+    if (app == NULL || app->m_pSheet == NULL) {
+        return FALSE;
+    }
+    app->m_pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }

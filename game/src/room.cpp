@@ -144,6 +144,8 @@ CRoom::CRoom()
     m_value7c = 0x7f;
     m_value7d = 0x7f;
     m_value8d = 0x7f;
+    m_value8c = 0x7f;
+    m_value94 = 0x7f;
     m_value95 = 0x7f;
     m_map = NULL;
     m_value70 = 0x7e;
@@ -153,6 +155,7 @@ CRoom::CRoom()
     m_value88 = 0;
     m_value90 = 0;
     m_value98 = 0;
+    m_value54c = 0;
     m_value568 = 1;
 }
 
@@ -179,12 +182,16 @@ CRoom::CRoom(int id, MapData* map, int left, int top, int right, int bottom, int
     m_value7c = value7c;
     m_value7d = value7c;
     m_value70 = value70;
+    m_value8c = value8d;
     m_value8d = value8d;
     m_value88 = value88;
     m_value78 = value78;
+    m_value94 = value95;
     m_value98 = value98;
     m_value95 = value95;
     m_value90 = value90;
+    m_value54c = 0;
+    m_value568 = 1;
 }
 
 // Deletes the room's doors (the arrays only hold pointers).
@@ -326,7 +333,9 @@ int* CRoom::GetValue88()
 // 0x00449db0
 void CRoom::GetPoint80(POINT* out)
 {
-    *out = m_point80;
+    if (out != NULL) {
+        *out = m_point80;
+    }
 }
 
 // The light level (m_value8d).
@@ -368,6 +377,9 @@ CBacterium* CRoom::GetBacteria()
 // 0x00449e20
 int CRoom::GetDoorCount(int side)
 {
+    if (side < 0 || side >= 4) {
+        return 0;
+    }
     return m_doors[side].GetSize();
 }
 
@@ -375,13 +387,16 @@ int CRoom::GetDoorCount(int side)
 // 0x00449e30
 CDoor* CRoom::FindDoor(int side, int link)
 {
+    if (side < 0 || side >= 4) {
+        return NULL;
+    }
     int count = GetDoorCount(side);
     int i = 0;
     if (0 < count) {
         CObject** data = m_doors[side].m_pData;
         CObject** p = data;
         do {
-            if (((CDoor*)*p)->m_link == link) {
+            if (*p != NULL && ((CDoor*)*p)->m_link == link) {
                 return (CDoor*)data[i];
             }
             i++;
@@ -392,11 +407,14 @@ CDoor* CRoom::FindDoor(int side, int link)
 }
 
 // Returns door number *index on a side; asking for one past the end adds a new empty door and updates *index.
-// ORIGINAL BUG: if the new door cannot be allocated, the error is reported but the function still reads the array at
-// the out-of-range *index. (Out of memory only.)
+// FIXED (was ORIGINAL BUG): return NULL on allocation failure (and call e->Delete()) instead of reading past
+// the end of m_doors[side], and validate side / *index bounds.
 // 0x00449e80
 CDoor* CRoom::GetDoor(int side, int* index)
 {
+    if (side < 0 || side >= 4 || index == NULL || *index < 0) {
+        return NULL;
+    }
     if (*index > m_doors[side].GetSize() - 1) {
         try {
             CDoor* door = new CDoor;
@@ -405,6 +423,8 @@ CDoor* CRoom::GetDoor(int side, int* index)
             *index = count;
         } catch (CMemoryException* e) {
             e->ReportError();
+            e->Delete();
+            return NULL;
         }
     }
     return m_doors[side][*index];
@@ -414,6 +434,9 @@ CDoor* CRoom::GetDoor(int side, int* index)
 // 0x0044a040
 void CRoom::ClearDoors(int side)
 {
+    if (side < 0 || side >= 4) {
+        return;
+    }
     try {
         while (m_doors[side].GetSize() != 0) {
             CDoor* door = m_doors[side][0];
@@ -421,7 +444,9 @@ void CRoom::ClearDoors(int side)
             delete door;
         }
     } catch (CMemoryException* e) {
-        e->ReportError();  // ORIGINAL QUIRK: no e->Delete() after reporting (harmless: MFC's CMemoryException is static)
+        e->ReportError();
+        // FIXED (was ORIGINAL QUIRK): call e->Delete() after reporting the MFC exception.
+        e->Delete();
     }
 }
 
@@ -432,17 +457,23 @@ int CRoom::GetPointCount()
     return m_points.GetSize();
 }
 
-// Returns floor point number *index; asking for one past the end adds a new point (left uninitialised for the
-// caller to fill in) and updates *index. Same out-of-memory weakness as GetDoor.
+// Returns floor point number *index; asking for one past the end adds a new point and updates *index.
 // 0x0044a0d0
 CPoint* CRoom::GetPoint(int* index)
 {
+    if (index == NULL || *index < 0) {
+        return NULL;
+    }
     if (*index > m_points.GetSize() - 1) {
         try {
             CPoint point;
+            point.x = 0;
+            point.y = 0;
             *index = m_points.Add(point);
         } catch (CMemoryException* e) {
             e->ReportError();
+            e->Delete();
+            return NULL;
         }
     }
     return &m_points[*index];
@@ -464,10 +495,15 @@ void CRoom::ClearPoints()
 void CRoom::UpdateProperties(int season, int timeOfDay)
 {
     // How big the room is compared with the largest room: 1 .. 10.
-    BYTE scale = (BYTE)(((m_rect.bottom - m_rect.top) * (m_rect.right - m_rect.left) * 10) / g_largestRoomArea);
-    if (scale == 0) scale = 1;
+    int area = (m_rect.bottom - m_rect.top) * (m_rect.right - m_rect.left);
+    int scaledArea = (area > 0 && g_largestRoomArea > 0) ? (area * 10) / g_largestRoomArea : 1;
+    if (scaledArea < 1) scaledArea = 1;
+    else if (scaledArea > 10) scaledArea = 10;
+    BYTE scale = (BYTE)scaledArea;
     int heat = m_value78;
-    if (m_type == 1) heat += g_outdoorHeat[season][timeOfDay];
+    if (m_type == 1 && season >= 0 && season < 4 && timeOfDay >= 0 && timeOfDay < 5) {
+        heat += g_outdoorHeat[season][timeOfDay];
+    }
     int flow = 0;
     CDoorArray* doors = m_doors;
     int n = 4;
@@ -478,7 +514,7 @@ void CRoom::UpdateProperties(int season, int timeOfDay)
     } while (n != 0);
     int value = heat / scale + m_value74 + flow / 4;
     if (value < 0) value = 0;
-    if (value > 254) value = 255;
+    if (value > 255) value = 255;
     m_value73 = (BYTE)value;  // next heat
     flow = 0;
     doors = m_doors;
@@ -490,7 +526,7 @@ void CRoom::UpdateProperties(int season, int timeOfDay)
     } while (n != 0);
     value = m_value88 / scale + m_value7d + flow / 4;
     if (value < 0) value = 0;
-    if (value > 254) value = 255;
+    if (value > 255) value = 255;
     m_value7c = (BYTE)value;  // next pressure
     doors = m_doors;
     // Light: the larger of what comes through the ceiling and a quarter each from the left, right and floor doors;
@@ -498,8 +534,10 @@ void CRoom::UpdateProperties(int season, int timeOfDay)
     int light = AverageOverDoors(&m_doors[0], LightFlow) / 4 + AverageOverDoors(&m_doors[1], LightFlow) / 4 + AverageOverDoors(&m_doors[3], LightFlow) / 4;
     int above = AverageOverDoors(&m_doors[2], LightFlow);
     if (above > light) light = above;
+    if (light < m_value90) light = m_value90;
+    if (light < 0) light = 0;
+    if (light > 255) light = 255;
     m_value8c = (BYTE)light;
-    if (m_value8c <= m_value90) m_value8c = (BYTE)m_value90;
     flow = 0;
     n = 4;
     do {
@@ -507,10 +545,11 @@ void CRoom::UpdateProperties(int season, int timeOfDay)
         doors++;
         n--;
     } while (n != 0);
-    // ORIGINAL BUG: unlike heat and pressure, the next radiation is not clamped. The sum is stored in a BYTE, so
-    // incoming radiation plus the room's source above 255 wraps round to a low value (and a source above 255 is cut
-    // to its low byte).
-    m_value94 = (BYTE)(flow / 4) + (BYTE)m_value98;
+    // FIXED (was ORIGINAL BUG): compute next radiation in an int and clamp to 0..255 so it cannot wrap in a BYTE.
+    value = flow / 4 + m_value98;
+    if (value < 0) value = 0;
+    if (value > 255) value = 255;
+    m_value94 = (BYTE)value;
     doors = m_doors;
     n = 4;
     do {
@@ -553,17 +592,21 @@ int CRoom::AverageOverDoors(CDoorArray* doors, int (__cdecl* flow)(CRoom*, CRoom
 {
     int count = doors->GetSize();
     int total = 0;
+    int valid = 0;
     int i = 0;
-    if (0 < count) {
+    if (0 < count && m_map != NULL) {
         do {
             CDoor* door = (*doors)[i];
-            total += flow(this, (CRoom*)m_map->m_slots[door->m_link], door->m_flags);
+            if (door != NULL && door->m_link >= 0 && door->m_link < 300 && m_map->m_slots[door->m_link] != NULL) {
+                total += flow(this, (CRoom*)m_map->m_slots[door->m_link], door->m_flags);
+                valid++;
+            }
             i++;
         } while (i < count);
     }
     int average = 0;
-    if (count != 0) {
-        average = total / count;
+    if (valid != 0) {
+        average = total / valid;
     }
     return average;
 }
@@ -574,10 +617,12 @@ void CRoom::SpreadBacteriaThroughDoors(CDoorArray* doors, CBacterium* bacteria)
 {
     int count = doors->GetSize();
     int i = 0;
-    if (0 < count) {
+    if (0 < count && m_map != NULL) {
         do {
             CDoor* door = (*doors)[i];
-            SpreadBacteria(this, (CRoom*)m_map->m_slots[door->m_link], door->m_flags, bacteria);
+            if (door != NULL && door->m_link >= 0 && door->m_link < 300 && m_map->m_slots[door->m_link] != NULL) {
+                SpreadBacteria(this, (CRoom*)m_map->m_slots[door->m_link], door->m_flags, bacteria);
+            }
             i++;
         } while (i < count);
     }
@@ -633,7 +678,7 @@ void __cdecl CRoom::SpreadBacteria(CRoom* room, CRoom* neighbour, BYTE permeabil
     unsigned int count = (unsigned int)(RandomRange(permeability + 1) * 20) / 255;
     if (count != 0) {
         do {
-            RandomRange(100);  // ORIGINAL QUIRK: a random number drawn and thrown away
+            // FIXED (was ORIGINAL QUIRK): removed discarded RandomRange(100) call.
             int i = RandomRange(100);
             bacteria[i].Copy(neighbour->m_bacteria[i]);
             count = count - 1;
@@ -688,6 +733,9 @@ CString* CRoom::GetName()
 // 0x00449f30
 CDoor* CRoom::DoorAt(int side, int position)
 {
+    if (side < 0 || side >= 4 || m_map == NULL) {
+        return NULL;
+    }
     if (side == 2 || side == 3) {
         if (position < m_rect.left) {
             position = m_rect.left;
@@ -711,14 +759,18 @@ CDoor* CRoom::DoorAt(int side, int position)
     }
     do {
         CDoor* door = m_doors[side][i];
-        CRoom* neighbour = (CRoom*)m_map->m_slots[door->m_link];
-        if (side == 0 || side == 1) {
-            if (neighbour->GetRect()->top <= position && position < neighbour->GetRect()->bottom) {
-                return door;
-            }
-        } else {
-            if (neighbour->GetRect()->left <= position && position < neighbour->GetRect()->right) {
-                return door;
+        if (door != NULL && door->m_link >= 0 && door->m_link < 300) {
+            CRoom* neighbour = (CRoom*)m_map->m_slots[door->m_link];
+            if (neighbour != NULL) {
+                if (side == 0 || side == 1) {
+                    if (neighbour->GetRect()->top <= position && position < neighbour->GetRect()->bottom) {
+                        return door;
+                    }
+                } else {
+                    if (neighbour->GetRect()->left <= position && position < neighbour->GetRect()->right) {
+                        return door;
+                    }
+                }
             }
         }
         i++;
@@ -731,6 +783,9 @@ CDoor* CRoom::DoorAt(int side, int position)
 // 0x0044a180
 int __cdecl CRoom::EdgeDistance(int side, Object* object, int position)
 {
+    if (object == NULL) {
+        return 0x7fffffff;
+    }
     RECT bound;
     object->GetBound(&bound);
     int x = position;
@@ -787,15 +842,21 @@ int CRoom::FindWall(int x, int y, int side, int threshold, BYTE* permeability, B
     }
     if (floor && threshold > (int)m_value70) {
         // the floor stops it
-        *permeability = m_value70;
+        if (permeability != NULL) {
+            *permeability = m_value70;
+        }
     } else {
         // through a door when its permeability reaches the threshold (-1: no wall)
         CDoor* door = DoorAt(side, position);
         if (door != NULL) {
-            *permeability = door->m_flags;
+            if (permeability != NULL) {
+                *permeability = door->m_flags;
+            }
             if (threshold <= (int)door->m_flags) {
                 edge = -1;
             }
+        } else if (permeability != NULL) {
+            *permeability = 0;
         }
     }
     if (found != NULL) {
@@ -811,24 +872,26 @@ int CRoom::GetEdgePermeability(int x, int y, int side, BYTE* permeability, BOOL*
 {
     int flag;
     int edge = GetEdge(x, y, side, &flag);
-    if (flag) {
-        *permeability = *GetValue70();
-    } else {
-        CDoor* door = NULL;
-        switch (side) {
-        case 0:
-        case 1:
-            door = DoorAt(side, y);
-            break;
-        case 2:
-        case 3:
-            door = DoorAt(side, x);
-            break;
-        }
-        if (door != NULL) {
-            *permeability = door->m_flags;
+    if (permeability != NULL) {
+        if (flag) {
+            *permeability = *GetValue70();
         } else {
-            *permeability = 0;
+            CDoor* door = NULL;
+            switch (side) {
+            case 0:
+            case 1:
+                door = DoorAt(side, y);
+                break;
+            case 2:
+            case 3:
+                door = DoorAt(side, x);
+                break;
+            }
+            if (door != NULL) {
+                *permeability = door->m_flags;
+            } else {
+                *permeability = 0;
+            }
         }
     }
     if (found != NULL) {
@@ -906,22 +969,18 @@ int CRoom::GetFloorY(int x, int y, BOOL* above, BOOL* hasFloor)
 }
 
 // The floor's slope at x, as -255 .. 255 (255 is a 45 degree rise to the right); 0 off the floor.
-// ORIGINAL BUG: unlike GetFloorY, only x is moved by half a world when it is far from the room, not the room's left
-// edge as well, so for a room that crosses the world's wrap-round seam the offset is wrong and the slope comes out
-// as 0 (or from the wrong segment) on the far side of the seam.
+// FIXED (was ORIGINAL BUG): shift both x and m_rect.left by half a world when far apart (as GetFloorY does),
+// so rooms crossing the world seam compute the right offset.
 // 0x0044a570
 int CRoom::GetFloorSlope(int x)
 {
+    int left = m_rect.left;
     int half = g_defaultEntityField10 / 2;
-    int dx = x - m_rect.left;
-    if (half <= dx || dx < -half) {
-        if (x < half) {
-            x = x + half;
-        } else {
-            x = x - half;
-        }
+    if (x - left >= half || x - left < -half) {
+        x += x >= half ? -half : half;
+        left += left < half ? half : -half;
     }
-    dx = x - m_rect.left;
+    int dx = x - left;
     int segment = 0;
     int last = m_points.GetSize() - 1;
     if (last < 1) {
@@ -933,12 +992,13 @@ int CRoom::GetFloorSlope(int x)
             return 0;
         }
     }
-    if (segment == -1) {  // ORIGINAL QUIRK: can never be true (segment starts at 0 and only goes up)
-        return 0;
-    }
+    // FIXED (was ORIGINAL QUIRK): removed unreachable `if (segment == -1)` check.
     CPoint p = m_points[segment];
     CPoint q = m_points[segment + 1];
-    int slope = (int)((double)(q.y - p.y) / (double)(q.x - p.x) * 255.0f);
+    if (q.x == p.x) {
+        return 0;
+    }
+    int slope = (int)((double)(q.y - p.y) / (double)(q.x - p.x) * 255.0);
     if (0xfe < slope) {
         return 0xff;
     }
@@ -950,20 +1010,18 @@ int CRoom::GetFloorSlope(int x)
 
 // Looking left from (x, y), finds where the floor rises to y's height (a wall made by the floor). Returns that x
 // (with *found TRUE), or the room's left edge.
-// LOGIC NOTE: here the height is measured one pixel higher than in FindFloorRight (bottom - y - 1 rather than
-// bottom - y).
-// ORIGINAL BUG: because of that extra pixel, a point exactly one pixel above a flat floor segment (where something
-// resting on the floor usually is) picks that flat segment, and the edge calculation divides 0 by a slope of 0.
-// The NaN result converted to int is undefined (0x80000000 on the original's x87 code), so the "wall" position
-// returned is nonsense.
+// FIXED (was ORIGINAL BUG): measure height as m_rect.bottom - y (matching FindFloorRight) instead of bottom - y - 1,
+// and avoid division by zero on flat or vertical floor segments.
 // 0x0044a660
 int CRoom::FindFloorLeft(int x, int y, BOOL* found)
 {
-    *found = FALSE;
+    if (found != NULL) {
+        *found = FALSE;
+    }
     int count = m_points.GetSize();
     BOOL above;
     GetFloorY(x, y, &above, NULL);
-    int height = m_rect.bottom - y - 1;
+    int height = m_rect.bottom - y;
     int dx = x - m_rect.left;
     int edge = m_rect.left;
     if (count > 0 && above) {
@@ -976,10 +1034,16 @@ int CRoom::FindFloorLeft(int x, int y, BOOL* found)
             }
         }
         if (segment != -1) {
-            *found = TRUE;
+            if (found != NULL) {
+                *found = TRUE;
+            }
             CPoint p = m_points[segment];
             CPoint q = m_points[segment + 1];
-            edge += (int)((double)(height - p.y) / ((double)(q.y - p.y) / (double)(q.x - p.x))) + p.x;
+            if (q.y != p.y) {
+                edge += (int)((double)(height - p.y) * (double)(q.x - p.x) / (double)(q.y - p.y)) + p.x;
+            } else {
+                edge += q.x;
+            }
         }
     }
     WrapX(&edge);
@@ -991,7 +1055,9 @@ int CRoom::FindFloorLeft(int x, int y, BOOL* found)
 // 0x0044a760
 int CRoom::FindFloorRight(int x, int y, BOOL* found)
 {
-    *found = FALSE;
+    if (found != NULL) {
+        *found = FALSE;
+    }
     int count = m_points.GetSize();
     BOOL above;
     GetFloorY(x, y, &above, NULL);
@@ -1007,11 +1073,16 @@ int CRoom::FindFloorRight(int x, int y, BOOL* found)
             }
         }
         if (segment != -1) {
-            *found = TRUE;
+            if (found != NULL) {
+                *found = TRUE;
+            }
             CPoint p = m_points[segment - 1];
             CPoint q = m_points[segment];
-            double slope = (double)(q.y - p.y) / (double)(q.x - p.x);
-            edge = (int)((double)(height - p.y) / slope) + p.x + m_rect.left;
+            if (q.y != p.y) {
+                edge = (int)((double)(height - p.y) * (double)(q.x - p.x) / (double)(q.y - p.y)) + p.x + m_rect.left;
+            } else {
+                edge = p.x + m_rect.left;
+            }
         }
     }
     WrapX(&edge);
@@ -1071,21 +1142,21 @@ int CRoom::FindExit(int x1, int y1, int x2, int y2, int* position)
     }
     if (verticalHit == -1) {
         if (horizontalHit == -1) {
-            *position = -1;
+            if (position != NULL) *position = -1;
             return 4;
         }
-        *position = horizontalHit;
+        if (position != NULL) *position = horizontalHit;
         return horizontal;
     }
     if (!wrapped) {
-        *position = verticalHit;
+        if (position != NULL) *position = verticalHit;
         return vertical;
     }
     half = g_defaultEntityField10 / 2;
     if (verticalHit < half) {
-        *position = verticalHit + half;
+        if (position != NULL) *position = verticalHit + half;
         return vertical;
     }
-    *position = verticalHit - half;
+    if (position != NULL) *position = verticalHit - half;
     return vertical;
 }

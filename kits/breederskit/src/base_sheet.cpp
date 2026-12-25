@@ -89,6 +89,11 @@ CBaseSheet::CBaseSheet(LPCSTR pszCaption, CWnd* pParentWnd, LPCSTR pszKey, LPCST
     m_key = pszKey;
     m_version = pszVersion;
     m_appletId = -1;
+    // FIXED (was ORIGINAL BUG): initialise m_onTop, m_paused and m_hasOwner so first-run state is deterministic
+    m_game.buffer = NULL;
+    m_onTop = FALSE;
+    m_paused = FALSE;
+    m_hasOwner = FALSE;
 }
 
 // Hook for the derived sheet, called once the game is connected; the base does nothing.
@@ -130,7 +135,7 @@ const AFX_MSGMAP* CBaseSheet::GetMessageMap() const
 int CBaseSheet::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
     CString keyName;
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used (also in OnDestroy and SetGameDirectory)
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local (also in OnDestroy and SetGameDirectory)
 
     if (Default() == -1) {
         return -1;
@@ -151,10 +156,12 @@ int CBaseSheet::OnCreate(LPCREATESTRUCT lpCreateStruct)
         m_background.LoadBmp(GetDirectory(3) + "wallpaper.bmp");
 
         BITMAPINFO* info = m_background.info;
-        m_background.Tint(0, 0,
-                          info->bmiHeader.biWidth,
-                          abs(info->bmiHeader.biHeight),
-                          GetSysColor(COLOR_3DFACE));
+        if (info != NULL) {
+            m_background.Tint(0, 0,
+                              info->bmiHeader.biWidth,
+                              abs(info->bmiHeader.biHeight),
+                              GetSysColor(COLOR_3DFACE));
+        }
     } catch (CKitException e) {
         e.Show();
         return -1;
@@ -188,8 +195,6 @@ void CBaseSheet::OnClose()
 // 0x004020f0
 void CBaseSheet::OnDestroy()
 {
-    CString unused;
-
     // ORIGINAL QUIRK: after OnClose the settings are saved a second time here (same values)
     if (m_hWnd != NULL) {
         SaveSettings();
@@ -204,7 +209,6 @@ void CBaseSheet::OnDestroy()
 // 0x00402170
 BOOL CBaseSheet::SetGameDirectory()
 {
-    CString unused;
     CString dir;
 
     try {
@@ -254,8 +258,10 @@ CString CBaseSheet::GetDirectory(int which)
     case 7:
         valueName = "Eggs Directory";
         break;
-    default:
-        break;  // LOGIC NOTE: an unknown number leaves the value name empty, which reads the key's default value
+    default: {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18cf));
+    }
     }
 
     keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
@@ -427,14 +433,14 @@ void CBaseSheet::RestoreSettings()
 
     POINT pos = { 0, 0 };
     m_settings.QueryBinary8("Location", (BYTE*)&pos);
-    // ORIGINAL BUG: m_onTop is never initialised (not by either constructor). On the first run there is no "On Top"
-    // value yet, so the window's topmost state and the check box come from whatever the heap held.
+    // FIXED (was ORIGINAL BUG): m_onTop is now initialised to FALSE in the constructor, so first run defaults to not topmost
     m_settings.QueryDword("On Top", (DWORD*)&m_onTop);
 
     rc.left = pos.x;
-    rc.right = w - 1 + pos.x;  // ORIGINAL QUIRK: one pixel short (right/bottom are exclusive); only shifts the clamp by a pixel
+    // FIXED (was ORIGINAL QUIRK): right/bottom are exclusive, so use pos.x + w and pos.y + h without - 1
+    rc.right = pos.x + w;
     rc.top = pos.y;
-    rc.bottom = pos.y - 1 + h;
+    rc.bottom = pos.y + h;
     ClampToWorkArea(&rc);
 
     m_onTopButton.SetCheck(m_onTop != 0);
@@ -461,7 +467,7 @@ void CBaseSheet::UpdateOwner()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv ownr"));
-        if (reply[0] != '0' && reply[0] != '\0') {
+        if (reply != NULL && reply[0] != '0' && reply[0] != '\0') {
             m_hasOwner = TRUE;
             return;
         }
@@ -479,7 +485,7 @@ void CBaseSheet::UpdatePaused()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv paus"));
-        if (*reply == '1') {
+        if (reply != NULL && *reply == '1') {
             m_paused = 1;
             return;
         }
@@ -501,7 +507,8 @@ void CBaseSheet::OnSize(UINT nType, int cx, int cy)
     Default();
 
     if (IsWindowVisible(m_hWnd) && nType == SIZE_RESTORED &&
-        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL) {
+        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL &&
+        m_onTopButton.m_hWnd != NULL) {
         GetButtonRects(&closeRect, &hideRect, &onTopRect);
 
         m_closeButton.SetWindowPos(NULL, closeRect.left, closeRect.top,
@@ -579,6 +586,9 @@ void CBaseSheet::GetTitle(CString& title)
 // 6 / 7 / 8 / 9 creature events, 10 pause state (next byte non-zero = paused).
 void CBaseSheet::HandleMessage(BYTE* message)
 {
+    if (message == NULL) {
+        return;
+    }
     BYTE* p = message + 1;
 
     // LOGIC NOTE: after a type-1 message's sub-code the next byte is still dispatched as an event, as for type 2
@@ -612,11 +622,13 @@ void CBaseSheet::HandleMessage(BYTE* message)
         OnMessage9();
         return;
     case 10:
-        if (p[1] != 0) {
-            SetPaused(1);
-            return;
+        if (p + 1 < message + 4) {
+            if (p[1] != 0) {
+                SetPaused(1);
+                return;
+            }
+            SetPaused(0);
         }
-        SetPaused(0);
     }
 }
 

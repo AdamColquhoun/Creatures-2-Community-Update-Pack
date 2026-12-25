@@ -42,10 +42,10 @@ CRuntimeClass* COwner::GetRuntimeClass() const
 // 0x004446b0
 COwner::COwner()
 {
+    m_unused4 = 0;
     CTime now = CTime::GetCurrentTime();
-    // ORIGINAL BUG: "%H:%S" is hours and seconds, not hours and minutes ("%H:%M"), so the stamp shows the wrong
-    // time of day, for example "14:37" for 14:05:37. "%#x" is the long form of the date.
-    m_strings[1] = now.Format("%H:%S, %#x");
+    // FIXED (was ORIGINAL BUG): format hours and minutes ("%H:%M") rather than hours and seconds ("%H:%S").
+    m_strings[1] = now.Format("%H:%M, %#x");
 }
 
 // Empties the six strings (the CString destructors that follow would free them anyway).

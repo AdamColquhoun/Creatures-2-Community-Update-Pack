@@ -179,3 +179,33 @@ c2_program(neurosciencekit kits/neurosciencekit NeuroscienceKit)
 c2_program(observation     kits/observation     ObservationKit)
 c2_program(ownerkit        kits/ownerkit        OwnerKit)
 c2_program(sciencekit      kits/sciencekit      ScienceKit)
+
+# Optional targets to install bundled official data/add-ons (and rebuilt executables) into C2_ORIGINAL_DIR.
+if(C2_ORIGINAL_DIR)
+    add_custom_target(install_addons
+        COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/install_addons.py ${C2_ORIGINAL_DIR}
+        COMMENT "Installing official updates, Life Kit #1 & #2, and Bony Grendels into ${C2_ORIGINAL_DIR}"
+        VERBATIM)
+    if(C2_TOOLCHAIN STREQUAL "clang-msvc")
+        add_custom_target(install_update_pack
+            COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/install_addons.py ${C2_ORIGINAL_DIR} --exe-dir ${CMAKE_BINARY_DIR}
+            DEPENDS creatures2_exe launcher_exe emergency_exe hatchery_exe nornverter_exe
+                    breederskit_exe chronicles_exe ecologykit_exe graveyardkit_exe healthkit_exe
+                    injectorkit_exe neurosciencekit_exe observation_exe ownerkit_exe sciencekit_exe
+            COMMENT "Installing full Creatures 2 Update Pack (15 executables + official updates + add-ons) into ${C2_ORIGINAL_DIR}"
+            VERBATIM)
+    endif()
+endif()
+
+# Self-contained Windows 95 / Windows 98 / Windows 2000 GUI Setup EXE
+if(C2_TOOLCHAIN STREQUAL "clang-msvc")
+    add_custom_target(build_installer
+        COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/build_installer.py
+                --exe-dir ${CMAKE_BINARY_DIR}
+                --out ${CMAKE_SOURCE_DIR}/dist/Creatures2_Community_Update_Pack_Setup.exe
+        DEPENDS creatures2_exe launcher_exe emergency_exe hatchery_exe nornverter_exe
+                breederskit_exe chronicles_exe ecologykit_exe graveyardkit_exe healthkit_exe
+                injectorkit_exe neurosciencekit_exe observation_exe ownerkit_exe sciencekit_exe
+        COMMENT "Building Windows 95/98/2000 installer -> dist/Creatures2_Community_Update_Pack_Setup.exe"
+        VERBATIM)
+endif()

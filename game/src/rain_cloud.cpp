@@ -70,23 +70,32 @@ RainCloud::RainCloud(CGallery* gallery, int x, int y, DWORD plane, BYTE b0, BYTE
     m_effect = NULL;
 }
 
-// Nothing here: the rain is deleted by Kill.
-// LOGIC NOTE: a cloud deleted without Kill being called first would leave its rain on the global list.
+// Deletes the rain if the cloud is destroyed without Kill being called first.
 // 0x0043e0d0
 RainCloud::~RainCloud()
 {
+    if (m_effect != NULL) {
+        delete m_effect;
+        m_effect = NULL;
+    }
 }
 
 // Saves or loads the cloud and its rain.
-// ORIGINAL BUG: m_inset is not saved (nor the rain kind and height, which never change from their defaults).
-// After a load m_inset is 0 and, because the rain already exists, it is never worked out again, so when the
-// cloud is moved to a new position (Slot70) the rain is placed a tenth of the cloud's width too far left.
+// FIXED (was ORIGINAL BUG): recompute unsaved m_inset from the cloud sprite's width on load without
+// changing the on-disk save format.
 // 0x0043e110
 void RainCloud::Serialize(CArchive& ar)
 {
     SimpleObject::Serialize(ar);
     if (!ar.IsStoring()) {
         ar >> m_effect;
+        if (m_part != NULL && m_part->m_owner != NULL && m_part->m_owner->m_size > 0) {
+            int frame = m_part->m_flag8;
+            if (m_part->m_owner->m_size <= frame) {
+                frame = m_part->m_owner->m_size - 1;
+            }
+            m_inset = m_part->m_owner->m_images[frame].m_dim10 / 10;
+        }
         return;
     }
     ar.WriteObject(m_effect);
@@ -192,9 +201,6 @@ int RainCloud::Slota8()
 // 0x0043e4e0
 int RainCloud::Slotac()
 {
-    // RECONSTRUCTION NOTE: effectObject is never used (compilers warn); it is kept as found, presumably
-    // to reproduce the original function's stack frame.
-    CObject* effectObject = NULL;
     CWeatherEffect* effect = m_effect;
     CGallery* gallery;
     UINT frame;
@@ -255,10 +261,12 @@ void RainCloud::UpdateSound()
             m_effect = new CWeatherEffect(&area, m_density);
         } catch (CException* e) {
             e->ReportError();
+            e->Delete();
         }
     }
-    // ORIGINAL BUG: when the effect could not be made m_effect is still NULL here and is updated anyway
-    // (a crash, just after the error has been reported)
-    m_effect->Update();
+    // FIXED (was ORIGINAL BUG): guard m_effect != NULL before updating in case creation failed.
+    if (m_effect != NULL) {
+        m_effect->Update();
+    }
     SimpleObject::UpdateSound();
 }

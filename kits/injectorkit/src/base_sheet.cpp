@@ -89,6 +89,10 @@ CBaseSheet::CBaseSheet(LPCSTR pszCaption, CWnd* pParentWnd, LPCSTR pszKey, LPCST
     m_key = pszKey;
     m_version = pszVersion;
     m_appletId = -1;
+    m_onTop = FALSE;
+    m_paused = FALSE;
+    m_hasOwner = FALSE;
+    m_game.buffer = NULL;
 }
 
 // Hook for the derived sheet, called once the game is connected; the base does nothing.
@@ -130,8 +134,7 @@ const AFX_MSGMAP* CBaseSheet::GetMessageMap() const
 int CBaseSheet::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
     CString keyName;
-    // ORIGINAL QUIRK: `unused` is constructed and destroyed, never used (also in OnDestroy and SetGameDirectory).
-    CString unused;
+    // FIXED (was ORIGINAL QUIRK): removed unused CString locals in OnCreate, OnDestroy and SetGameDirectory.
 
     if (Default() == -1) {
         return -1;
@@ -189,12 +192,7 @@ void CBaseSheet::OnClose()
 // 0x00402c60
 void CBaseSheet::OnDestroy()
 {
-    CString unused;
-
-    // ORIGINAL QUIRK: after OnClose the settings are saved a second time here (same values).
-    if (m_hWnd != NULL) {
-        SaveSettings();
-    }
+    // FIXED (was ORIGINAL QUIRK): removed redundant second SaveSettings() call (OnClose already saves settings).
     if (m_game.m_lpDispatch != NULL) {
         m_game.Disconnect();
     }
@@ -205,7 +203,6 @@ void CBaseSheet::OnDestroy()
 // 0x00402ce0
 BOOL CBaseSheet::SetGameDirectory()
 {
-    CString unused;
     CString dir;
 
     try {
@@ -430,14 +427,15 @@ void CBaseSheet::RestoreSettings()
 
     POINT pos = { 0, 0 };
     m_settings.QueryBinary8("Location", (BYTE*)&pos);
-    // ORIGINAL BUG: m_onTop is never initialised (not by either constructor). On the first run there is no "On Top"
-    // value yet, so the window's topmost state and the check box come from whatever the heap held.
+    // FIXED (was ORIGINAL BUG): default m_onTop to FALSE before querying (and initialise it in CBaseSheet::CBaseSheet).
+    m_onTop = FALSE;
     m_settings.QueryDword("On Top", (DWORD*)&m_onTop);
 
     rc.left = pos.x;
-    rc.right = w - 1 + pos.x;  // ORIGINAL QUIRK: one pixel short (right/bottom are exclusive); only shifts the clamp by a pixel
+    // FIXED (was ORIGINAL QUIRK): RECT right/bottom are exclusive, so do not subtract 1.
+    rc.right = pos.x + w;
     rc.top = pos.y;
-    rc.bottom = pos.y - 1 + h;
+    rc.bottom = pos.y + h;
     ClampToWorkArea(&rc);
 
     m_onTopButton.SetCheck(m_onTop != 0);
@@ -455,7 +453,10 @@ void CBaseSheet::GetCreatureName(CString& name)
         CString tmp("dde: getb cnam");
         result = m_game.SendMacro(tmp);
     }
-    name = result;
+    if (result != NULL)
+        name = result;
+    else
+        name.Empty();
 }
 
 // Asks the game whether a creature is selected ("ownr"); errors count as none.
@@ -464,7 +465,7 @@ void CBaseSheet::UpdateOwner()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv ownr"));
-        if (reply[0] != '0' && reply[0] != '\0') {
+        if (reply != NULL && reply[0] != '0' && reply[0] != '\0') {
             m_hasOwner = TRUE;
             return;
         }
@@ -482,7 +483,7 @@ void CBaseSheet::UpdatePaused()
 {
     try {
         LPCSTR reply = m_game.SendMacro(CString("dde: putv paus"));
-        if (*reply == '1') {
+        if (reply != NULL && *reply == '1') {
             m_paused = 1;
             return;
         }
@@ -504,7 +505,7 @@ void CBaseSheet::OnSize(UINT nType, int cx, int cy)
     Default();
 
     if (IsWindowVisible(m_hWnd) && nType == SIZE_RESTORED &&
-        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL) {
+        m_closeButton.m_hWnd != NULL && m_hideButton.m_hWnd != NULL && m_onTopButton.m_hWnd != NULL) {
         GetButtonRects(&closeRect, &hideRect, &onTopRect);
 
         m_closeButton.SetWindowPos(NULL, closeRect.left, closeRect.top,
@@ -582,6 +583,9 @@ void CBaseSheet::GetTitle(CString& title)
 // 6 / 7 / 8 / 9 creature events, 10 pause state (next byte non-zero = paused).
 void CBaseSheet::HandleMessage(BYTE* message)
 {
+    if (message == NULL) {
+        return;
+    }
     BYTE* p = message + 1;
 
     if (*message == 1) {

@@ -186,6 +186,9 @@ void CSfcOLE::OnFinalRelease()
 // 0x0044b6c0
 BOOL CSfcOLE::AddHolder(CMacroHolder* holder)
 {
+    if (holder == NULL) {
+        return FALSE;
+    }
     m_holders.AddHead(holder);
     return TRUE;
 }
@@ -203,28 +206,38 @@ BOOL CSfcOLE::RemoveHolder(CMacroHolder* holder)
     return TRUE;
 }
 
+// The "Command" methods below are a second, simpler interface: the handle is a plain long, and the strings are
+// ordinary BSTR parameters that MFC converts to and from ANSI.
+static const short COMMAND_TYPE_COUNT = 5;  // the CMacroHolder types
+static const int REPLY_SIZE = 0x2000;       // RequestCommand's reply buffer
+
 // Automation method CreateMacro: makes a macro holder of the given type (a short in type) and hands back its
 // address in macro->byref. The client uses that address as a handle in the other calls.
 // Types: 0 restart, 1 run a script, 2 run and return text, 3 and 4 do nothing (see macro_holder.cpp).
 // 0x0044b720
 BOOL CSfcOLE::CreateMacro(VARIANT* type, VARIANT* macro)
 {
-    if (type->vt != VT_I2) {
+    if (type == NULL || macro == NULL || type->vt != VT_I2) {
         return FALSE;
     }
-    // ORIGINAL BUG: the type is not range-checked here (CreateCommand checks 0..4). A type outside 0..4 makes
-    // CMacroHolder::HandleMessage call through a code pointer read from past the end of its handler table, so the
-    // game jumps to garbage on the next RequestMacro or ExecuteMacro.
-    CMacroHolder* holder = new CMacroHolder(type->iVal);
-    // ORIGINAL QUIRK: MFC's operator new throws on failure, so holder is never NULL.
+    // FIXED (was ORIGINAL BUG): range-check type->iVal against 0..COMMAND_TYPE_COUNT-1.
+    if (type->iVal < 0 || type->iVal >= COMMAND_TYPE_COUNT) {
+        return FALSE;
+    }
+    CMacroHolder* holder = NULL;
+    // FIXED (was ORIGINAL QUIRK): catch CMemoryException* from MFC's operator new instead of relying on NULL return.
+    try {
+        holder = new CMacroHolder(type->iVal);
+    } catch (CMemoryException* e) {
+        e->Delete();
+        return FALSE;
+    }
     if (holder == NULL) {
         return FALSE;
     }
-    // ORIGINAL BUG: the holder is not deleted on this path, so it leaks.
-    if (holder->m_macro == NULL) {
-        return FALSE;
-    }
-    if (!AddHolder(holder)) {
+    // FIXED (was ORIGINAL BUG): delete holder on failure paths to prevent memory leaks.
+    if (holder->m_macro == NULL || !AddHolder(holder)) {
+        delete holder;
         return FALSE;
     }
     // LOGIC NOTE: only byref is filled in; the variant's type tag (vt) is left as the client set it.
@@ -236,6 +249,9 @@ BOOL CSfcOLE::CreateMacro(VARIANT* type, VARIANT* macro)
 // 0x0044b800
 BOOL CSfcOLE::DestroyMacro(VARIANT* macro, VARIANT* unused)
 {
+    if (macro == NULL) {
+        return FALSE;
+    }
     return RemoveHolder((CMacroHolder*)macro->byref);
 }
 
@@ -243,13 +259,15 @@ BOOL CSfcOLE::DestroyMacro(VARIANT* macro, VARIANT* unused)
 // 0x0044b810
 BOOL CSfcOLE::LoadMacro(VARIANT* macro, VARIANT* script)
 {
-    if (script->vt == VT_BSTR && script->bstrVal != NULL) {
+    if (macro != NULL && script != NULL && script->vt == VT_BSTR && script->bstrVal != NULL) {
         CMacroHolder* holder = (CMacroHolder*)macro->byref;
         // LOGIC NOTE: the BSTR is read as a plain 8-bit string. Inside a VARIANT, MFC does not convert OLE's Unicode
         // strings, so the client must put ANSI text in the BSTR (e.g. with SysAllocStringByteLen). A real Unicode
         // BSTR would be cut off after its first character.
-        // ORIGINAL BUG: macro->byref is used without checking that it is a holder this server made (DestroyCommand
-        // at least tries IsKindOf). A stale or wrong handle makes the game write through a bad pointer.
+        // FIXED (was ORIGINAL BUG): validate holder against m_holders before dereferencing it.
+        if (holder == NULL || m_holders.Find(holder, NULL) == NULL || holder->m_macro == NULL) {
+            return FALSE;
+        }
         holder->m_macro->SetScript((const char*)script->bstrVal);
         return TRUE;
     }
@@ -261,10 +279,13 @@ BOOL CSfcOLE::LoadMacro(VARIANT* macro, VARIANT* script)
 // 0x0044b840
 BOOL CSfcOLE::RequestMacro(VARIANT* macro, VARIANT* message)
 {
-    if (message->vt == VT_BSTR && message->bstrVal != NULL) {
+    if (macro != NULL && message != NULL && message->vt == VT_BSTR && message->bstrVal != NULL) {
         CMacroHolder* holder = static_cast<CMacroHolder*>(macro->byref);
+        if (holder == NULL || m_holders.Find(holder, NULL) == NULL) {
+            return FALSE;
+        }
         // LOGIC NOTE: the VARIANT itself is passed as the MacroMessage. It works because the handlers only read
-        // MacroMessage::m_text at +8, which is where the VARIANT keeps bstrVal. The holder is not validated either.
+        // MacroMessage::m_text at +8, which is where the VARIANT keeps bstrVal.
         return holder->HandleMessage(reinterpret_cast<const MacroMessage*>(message));
     }
     return FALSE;
@@ -281,11 +302,6 @@ BOOL CSfcOLE::ExecuteMacro(VARIANT* macro, VARIANT* script)
     return holder->HandleMessage(NULL);
 }
 
-// The "Command" methods below are a second, simpler interface: the handle is a plain long, and the strings are
-// ordinary BSTR parameters that MFC converts to and from ANSI.
-static const short COMMAND_TYPE_COUNT = 5;  // the CMacroHolder types
-static const int REPLY_SIZE = 0x2000;       // RequestCommand's reply buffer
-
 // Automation method CreateCommand: makes a macro holder of type 0..4 and returns its address as the handle,
 // or 0 on failure. Out-of-memory is reported to the player in a message box.
 // 0x0044b8a0
@@ -293,16 +309,17 @@ long CSfcOLE::CreateCommand(short type)
 {
     if (type >= 0 && type < COMMAND_TYPE_COUNT) {
         try {
-            // ORIGINAL BUG: a holder without a macro, or one AddHolder refuses, is not freed, so it leaks.
-            // (AddHolder never refuses, so in practice only the first case happens.)
+            // FIXED (was ORIGINAL BUG): delete holder if m_macro is NULL or AddHolder fails so it does not leak.
             CMacroHolder* holder = new CMacroHolder(type);
-            if (holder != NULL && holder->m_macro != NULL) {
-                if (AddHolder(holder)) {
-                    return (long)holder;
+            if (holder != NULL) {
+                if (holder->m_macro != NULL && AddHolder(holder)) {
+                    return (long)(uintptr_t)holder;
                 }
+                delete holder;
             }
         } catch (CMemoryException* e) {
             e->ReportError();
+            e->Delete();
         }
     }
     return 0;
@@ -313,10 +330,8 @@ long CSfcOLE::CreateCommand(short type)
 BOOL CSfcOLE::DestroyCommand(long command)
 {
     CMacroHolder* holder = (CMacroHolder*)(uintptr_t)command;
-    // ORIGINAL BUG: IsKindOf reads the object's vtable, so a handle of 0 (a failed CreateCommand) or any
-    // non-object value crashes the game here instead of being refused. The same applies to LoadCommand and
-    // RequestCommand below. RemoveHolder's list check comes too late to help.
-    if (holder->IsKindOf(RUNTIME_CLASS(CMacroHolder))) {
+    // FIXED (was ORIGINAL BUG): validate non-NULL and membership in m_holders before calling IsKindOf.
+    if (holder != NULL && m_holders.Find(holder, NULL) != NULL && holder->IsKindOf(RUNTIME_CLASS(CMacroHolder))) {
         return RemoveHolder(holder);
     }
     return FALSE;
@@ -327,14 +342,16 @@ BOOL CSfcOLE::DestroyCommand(long command)
 void CSfcOLE::LoadCommand(long command, LPCSTR script)
 {
     CMacroHolder* holder = (CMacroHolder*)(uintptr_t)command;
-    if (holder->IsKindOf(RUNTIME_CLASS(CMacroHolder))) {
+    if (holder != NULL && m_holders.Find(holder, NULL) != NULL && holder->IsKindOf(RUNTIME_CLASS(CMacroHolder)) &&
+        holder->m_macro != NULL) {
         try {
-            CString text(script);
+            CString text(script != NULL ? script : "");
             Macro* m = holder->m_macro;
             m->SetScript(text.GetBuffer(text.GetLength()));
             text.ReleaseBuffer();
         } catch (CMemoryException* e) {
             e->ReportError();
+            e->Delete();
         }
     }
 }
@@ -345,17 +362,21 @@ BOOL CSfcOLE::RequestCommand(long command, BSTR* result)
 {
     BOOL handled = FALSE;
     CMacroHolder* holder = (CMacroHolder*)(uintptr_t)command;
-    if (holder->IsKindOf(RUNTIME_CLASS(CMacroHolder))) {
+    if (result != NULL && holder != NULL && m_holders.Find(holder, NULL) != NULL &&
+        holder->IsKindOf(RUNTIME_CLASS(CMacroHolder))) {
         CString text;
         try {
-            // the reply buffer is 8 KB; the handler is trusted not to write more
-            handled = holder->HandleText(text.GetBuffer(REPLY_SIZE));
+            // the reply buffer is 8 KB; initialize it empty so non-writing handlers do not expose garbage
+            LPSTR buf = text.GetBuffer(REPLY_SIZE);
+            buf[0] = '\0';
+            handled = holder->HandleText(buf);
             text.ReleaseBuffer();
-            // ORIGINAL QUIRK: SetSysString already stores the new BSTR in *result; the assignment repeats it.
-            *result = text.SetSysString(result);
+            // FIXED (was ORIGINAL QUIRK): removed redundant assignment to *result; SetSysString updates *result directly.
+            text.SetSysString(result);
         } catch (CMemoryException* e) {
             handled = FALSE;
             e->ReportError();
+            e->Delete();
         }
     }
     return handled;
@@ -366,9 +387,11 @@ BOOL CSfcOLE::RequestCommand(long command, BSTR* result)
 // 0x0044baf0
 BOOL CSfcOLE::FireCommand(short type, LPCSTR script, BSTR* result)
 {
-    // ORIGINAL BUG: the handle is not checked. An invalid type (or out of memory) gives 0, and LoadCommand
-    // then crashes in IsKindOf on a null pointer (see DestroyCommand).
+    // FIXED (was ORIGINAL BUG): check for a 0 handle from CreateCommand before calling LoadCommand/RequestCommand/DestroyCommand.
     long command = CreateCommand(type);
+    if (command == 0) {
+        return FALSE;
+    }
     LoadCommand(command, script);
     BOOL handled = RequestCommand(command, result) & 1;
     return DestroyCommand(command) & handled;

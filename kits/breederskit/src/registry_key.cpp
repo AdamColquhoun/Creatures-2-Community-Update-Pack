@@ -3,6 +3,7 @@
 // Ghidra evidence) so this file needs no MFC header.
 #include <windows.h>
 #include <stddef.h>
+#include <string.h>
 
 // Layout checks; ghidra-bridge `export source-types` also reads these as type evidence.
 #define VALIDATE_SIZE(T, n) static_assert(sizeof(T) == (n), #T " size")
@@ -87,8 +88,12 @@ void RegistryKey::Create(HKEY hParent, LPCSTR lpSubKey, DWORD* lpdwDisposition)
 {
     char buffer[512];
     DWORD disposition;
+    char emptyClass[] = "";
 
-    if (RegCreateKeyExA(hParent, lpSubKey, 0, "", 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
+    if (hKey != 0) {
+        Close();
+    }
+    if (RegCreateKeyExA(hParent, lpSubKey, 0, emptyClass, 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
     }
     if (lpdwDisposition != NULL) {
@@ -104,6 +109,9 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 {
     char buffer[512];
 
+    if (hKey != 0) {
+        Close();
+    }
     if (RegOpenKeyExA(hParent, lpSubKey, 0, KEY_ALL_ACCESS, &hKey) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18ce, lpSubKey));
     }
@@ -114,8 +122,10 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 // 0x00409c10
 void RegistryKey::Close()
 {
-    RegCloseKey(hKey);
-    hKey = 0;
+    if (hKey != 0) {
+        RegCloseKey(hKey);
+        hKey = 0;
+    }
 }
 
 // Reads a REG_SZ / REG_EXPAND_SZ value; FALSE if absent, CKitException (string 0x18cf) on any other error.
@@ -130,7 +140,7 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
     DWORD type;
     CKitException exception;
     char buffer[512];
-    BYTE data[2048];
+    BYTE data[2049];
     BOOL result;
 
     result = 0;
@@ -140,6 +150,7 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
         if (type != 1 && type != 2) {  // REG_SZ or REG_EXPAND_SZ
             goto throw_error;
         }
+        data[size <= 0x800 ? size : 0x800] = '\0';
         value = (char*)data;
         result = 1;
     } else if (status != 2) {  // ERROR_FILE_NOT_FOUND: the value is absent, not an error
@@ -176,11 +187,14 @@ BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
     char* dst;
     int count;
 
+    if (lpData == NULL) {
+        return 0;
+    }
     result = 0;
     cbData = 8;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, (LPBYTE)data, &cbData);
     if (status == 0) {
-        if (type != 3) {
+        if (type != 3 || cbData != 8) {
 LAB_004052c7:
             src = FormatResourceString(buffer, 0x18cf);
             count = 0x80;
@@ -216,11 +230,14 @@ BOOL RegistryKey::QueryDword(LPCSTR lpValueName, DWORD* lpData)
     DWORD* dst;
     int count;
 
+    if (lpData == NULL) {
+        return FALSE;
+    }
     found = FALSE;
     size = 4;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, (LPBYTE)&value, &size);
     if (status == 0) {
-        if (type != REG_DWORD) {
+        if (type != REG_DWORD || size != 4) {
 fail:
             src = (const DWORD*)FormatResourceString(buffer, 0x18cf);
             dst = exceptionCopy;
@@ -246,9 +263,11 @@ void RegistryKey::SetString(LPCSTR lpValueName, LPCSTR lpValue)
     char buffer[512];
     CKitException exception;
 
-    // ORIGINAL QUIRK: the size excludes the terminating zero that RegSetValueEx expects for REG_SZ, so the value is
-    // stored without one (Windows tolerates this; strict readers could see trailing garbage)
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue)) != 0) {
+    if (lpValue == NULL) {
+        lpValue = "";
+    }
+    // FIXED (was ORIGINAL QUIRK): include the terminating NUL byte required by RegSetValueEx for REG_SZ
+    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue) + 1) != 0) {
         exception = *(CKitException*)FormatResourceString(buffer, 0x18d0);
         throw exception;
     }
@@ -261,7 +280,7 @@ void RegistryKey::SetBinary8(LPCSTR lpValueName, BYTE* lpData)
 {
     char buffer[512];
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
+    if (lpData == NULL || RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, 0x18d0));
     }
     return;

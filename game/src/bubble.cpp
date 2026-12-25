@@ -114,23 +114,26 @@ void Bubble::Serialize(CArchive& ar)
     int count = m_value1e0 == 2 ? 0x25 : 0x19;
     for (int i = 0; i < count; i++)
         ar >> (BYTE&)m_text[i];
-    // ORIGINAL BUG: for a schema 1 bubble m_typing is never set (Init does not clear it either), so SetText
-    // later reads an uninitialised byte when it places the text. At worst the text is drawn in the wrong place.
+    m_text[count - 1] = '\0';
+    // FIXED (was ORIGINAL BUG): initialise m_typing (and in Init()) so schema 1 bubbles do not leave it uninitialised.
     if (m_value1e0 == 2) {
         ar >> m_left;
         ar >> m_typing;
         ar >> m_size >> m_centred;
+    } else {
+        m_typing = 0;
     }
 }
 
 // Resets the fields the constructors share.
-// LOGIC NOTE: m_typing, m_text and m_drawn are not touched here; each constructor deals with them.
 // 0x0043da00
 void Bubble::Init()
 {
     m_speaker = 0;   // +0x274, DWORD (4-byte store)
     m_duration = 0;  // +0x24c, BYTE  (1-byte store)
+    m_text[0] = '\0';
     m_left = 0;      // +0x278, BYTE  (1-byte store)
+    m_typing = 0;    // +0x279, BYTE  (1-byte store)
     m_size = 0;      // +0x27c, int   (4-byte store)
     m_centred = 0;   // +0x280, int   (4-byte store)
 }
@@ -216,6 +219,12 @@ BOOL Bubble::GetAnchor(POINT* anchor)
 // 0x0043db90
 void Bubble::SetText(const char* text)
 {
+    if (text == NULL) {
+        text = "";
+    }
+    if (m_part == NULL) {
+        return;
+    }
     UINT n = 0xffffffff;
     const char* p = text;
     char c;
@@ -294,7 +303,7 @@ void Bubble::SetText(const char* text)
     // Centred in the strip (each character cell is 6 pixels wide), except a typing bubble on the speaker's
     // right in the two larger sizes, whose text starts at x 11 (presumably to clear the bubble's tail).
     if (m_size == 0 || m_typing != 1 || m_left == 0) {
-        x = (int)(width - (tw & 0xffff)) / 2 + 8;
+        x = ((int)width - (int)(tw & 0xffff)) / 2 + 8;
     } else {
         x = 11;
     }

@@ -20,7 +20,7 @@ static const float kRetryInterval = 0.1f;  // seconds to the next try when no en
 // Creates a layer with a one-second interval and no voices or default effect.
 // 0x004315c0
 MusicAleotoricLayer::MusicAleotoricLayer()
-    : MusicLayer(), m_interval(1.0f), m_intervalStart(1.0f), m_field6c(-1), m_entries(), m_buffer(NULL), m_lastEntry(NULL), m_field8c(0.0f), m_field90(0.0f)
+    : MusicLayer(), m_interval(1.0f), m_intervalStart(1.0f), m_startTime(0.0f), m_field6c(-1), m_entries(), m_buffer(NULL), m_lastEntry(NULL), m_field8c(0.0f), m_field90(0.0f)
 {
 }
 
@@ -148,8 +148,11 @@ int MusicAleotoricLayer::LoadSettings(MusicTokenizer* tokenizer, MusicManager* m
 
         if (strcmp(tokenizer->m_token, "Voice") == 0) {
             MusicAleotoricLayer::Voice* entry = new MusicAleotoricLayer::Voice;
-            int result = entry->Load(tokenizer, manager, track, this);  // ORIGINAL BUG: a voice that fails to load is never deleted (a leak, only for a broken script)
+            // FIXED (was ORIGINAL BUG): release and free entry if Voice::Load fails to avoid leaking it.
+            int result = entry->Load(tokenizer, manager, track, this);
             if (result != 0) {
+                entry->Release();
+                operator delete(entry);
                 return result;
             }
             m_entries.SetAtGrow(m_entries.m_nSize, entry);
@@ -170,13 +173,14 @@ void MusicAleotoricLayer::Update(float volume, float time, float rate, float val
 {
     MusicLayer::Update(volume, time, rate, value);
     bool due = false;
-    if (!(m_field8c < 0.0f || m_field8c > 0.0f)) {
+    // FIXED (was ORIGINAL QUIRK): treat BeatSynch <= 0 as time-interval mode so a negative BeatSynch does not silence the layer.
+    if (m_field8c <= 0.0f) {
         if ((double)kLookahead + (double)time >= m_startTime) {
             due = true;
         }
     }
     if (!due) {
-        if (!(m_field8c > 0.0f)) {  // ORIGINAL QUIRK: a negative BeatSynch passes neither test, so the layer never plays
+        if (!(m_field8c > 0.0f)) {
             return;
         }
         if (!(value >= m_field90)) {
@@ -197,7 +201,7 @@ void MusicAleotoricLayer::Update(float volume, float time, float rate, float val
         do {
             k = rand() % playable;
         } while (playable > 1 && m_buffer[k] == m_lastEntry);
-        int sound;
+        int sound = -1;
         int effect = m_field6c;
         interval = m_interval;
         float soundVolume = 1.0f;

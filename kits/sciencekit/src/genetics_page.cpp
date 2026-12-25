@@ -135,9 +135,19 @@ VALIDATE_OFFSET(PoseGene, parts, 8);
 VALIDATE_OFFSET(InstinctGene, action, 13);
 
 // 0x0041b3b4 (.data): body part names by AppearanceGene::part.
-// ORIGINAL BUG: AddGenes does not check the part: a value past the table (a damaged or odd genome) reads the data
-// after it as a string id, so the part shows a wrong name or none.
+// FIXED (was ORIGINAL BUG): AddGenes now checks appearance->part against kBodyPartCount before indexing s_bodyPartNames.
 static UINT s_bodyPartNames[] = {IDS_HEAD, IDS_BODY, IDS_LEGS, IDS_ARMS, IDS_TAIL};
+static const int kBodyPartCount = sizeof(s_bodyPartNames) / sizeof(s_bodyPartNames[0]);
+
+static BOOL HasGeneBytes(const GenomeFile& genome, size_t requiredBytes)
+{
+    if (genome.m_data == NULL || genome.m_position < 0)
+        return FALSE;
+    UINT offset = (UINT)genome.m_position + sizeof(DWORD);
+    if (offset > genome.m_length)
+        return FALSE;
+    return (size_t)(genome.m_length - offset) >= requiredBytes;
+}
 
 // ---- class records ---------------------------------------------------------------------------------------------
 static CRuntimeClass* __stdcall CGeneticsPage_GetBaseClass()  // folded into CBasePage::GetRuntimeClass in the binary
@@ -183,6 +193,7 @@ CGeneticsPage::CGeneticsPage() : CBasePage(IDD_GENETICS, 0)
     CString name;
     m_sheet = NULL;
     m_game = NULL;
+    m_chemicals = NULL;
     // the rows are filled in gene type order (their caption ids), each into its display row
     name.LoadString(IDS_ROW_LOBE);
     m_geneTypes[ROW_LOBE] = GeneTypeEntry(name, GENE_BRAIN, BRAIN_LOBE, ICON_BRAIN);
@@ -317,7 +328,7 @@ void CGeneticsPage::OnCreatureChanged()
     CString text;
     CString directory;
     CWaitDialog wait;
-    if (m_hWnd == NULL)  // the page's window is created the first time the page is shown
+    if (m_hWnd == NULL || m_sheet == NULL)  // the page's window is created the first time the page is shown
         return;
 
     try
@@ -336,21 +347,25 @@ void CGeneticsPage::OnCreatureChanged()
             m_needKitLabel.ShowWindow(SW_HIDE);
             m_moniker.SetWindowText("");
             m_geneCount.SetWindowText("");
-            // ORIGINAL BUG: the tree is only refilled after a successful load. With no creature selected, or when the
-            // genome cannot be read, the previous creature's genes stay on show.
+            // FIXED (was ORIGINAL BUG): always clear the previous creature's tree and genome before loading a new one
+            m_tree.DeleteAllItems();
+            m_genome.Clear();
             if (m_sheet->m_hasOwner)
             {
                 wait.Create(IDD_READING_GENOME, this);
                 m_sheet->GetCreatureMoniker(moniker);
                 m_moniker.SetWindowText(moniker);
-                directory = GetGeneticsDirectory();
-                m_genome.Load(moniker, directory);
-                int genes = 0;
-                for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
-                    genes++;
-                text.Format("%d", genes);
-                m_geneCount.SetWindowText(text);
-                FillGeneTree();
+                if (!moniker.IsEmpty())
+                {
+                    directory = GetGeneticsDirectory();
+                    m_genome.Load(moniker, directory);
+                    int genes = 0;
+                    for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
+                        genes++;
+                    text.Format("%d", genes);
+                    m_geneCount.SetWindowText(text);
+                    FillGeneTree();
+                }
                 wait.DestroyWindow();
             }
         }
@@ -373,10 +388,14 @@ void CGeneticsPage::OnCreatureChanged()
     }
     catch (CKitException e)
     {
+        if (wait.m_hWnd != NULL)
+            wait.DestroyWindow();
         e.Show();
     }
     catch (CException* e)
     {
+        if (wait.m_hWnd != NULL)
+            wait.DestroyWindow();
         e->ReportError();
         e->Delete();
     }
@@ -395,6 +414,8 @@ void CGeneticsPage::FillGeneTree()
         int count = 0;
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(GeneHeader)))
+                continue;
             const GeneHeader* header = (const GeneHeader*)m_genome.GetGene();
             if (header->type == entry.m_type && header->subtype == entry.m_subtype)
                 count++;
@@ -420,37 +441,38 @@ void CGeneticsPage::FillGeneTree()
 // 0x00407c30 (also TVN_ITEMEXPANDED and CBiochemPage's LVN_BEGINDRAG, folded): let the branch open or close
 void CGeneticsPage::OnItemexpandingGeneTree(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // folded into 0x00407c30 (identical body)
 void CGeneticsPage::OnItemexpandedGeneTree(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }
 
 // Describes when a gene is active: its life stage and, for one-sex genes, the sex.
 // 0x00407c40: the life stage the gene switches on at ("Adult"; empty past the last stage).
-// ORIGINAL BUG: for a gene of one sex only the sex letter is loaded into the result itself, replacing the stage, and
-// the comma is joined to the still empty `sex` string: the tree shows "M," / "F," (evidently meant to read "Adult,M").
+// FIXED (was ORIGINAL BUG): load the sex letter into `sex` instead of overwriting `text`, so one-sex genes read "Adult,M" / "Adult,F".
 CString CGeneticsPage::DescribeHeader(const BYTE* gene)
 {
     const GeneHeader* header = (const GeneHeader*)gene;
     CString text;
     CString sex;
-    CString unused;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     if (header->switchOn < kLifeStages)
         text.LoadString(IDS_FIRST_LIFE_STAGE + header->switchOn);
     else
         text.Empty();
     if ((header->flags & GENE_FLAG_MALE_ONLY) && !(header->flags & GENE_FLAG_FEMALE_ONLY))
     {
-        text.LoadString(IDS_MALE);
+        sex.LoadString(IDS_MALE);
         text += "," + sex;
     }
     else if (!(header->flags & GENE_FLAG_MALE_ONLY) && (header->flags & GENE_FLAG_FEMALE_ONLY))
     {
-        text.LoadString(IDS_FEMALE);
+        sex.LoadString(IDS_FEMALE);
         text += "," + sex;
     }
     return CString(text);  // MSVC 5 has no NRVO: a copy (#535), then ~CString of text (#800)
@@ -469,7 +491,9 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     CString lobeWord;
     CString neuronsWord;
     CString organWord;
-    // ORIGINAL QUIRK: read before the switch, so a row outside the table (the default case) reads past m_geneTypes
+    // FIXED (was ORIGINAL QUIRK): bounds-check row against kGeneTypeRows before indexing m_geneTypes
+    if (row < 0 || row >= kGeneTypeRows)
+        return;
     BYTE type = m_geneTypes[row].m_type;
     BYTE subtype = m_geneTypes[row].m_subtype;
     organWord.LoadString(IDS_ORGAN);
@@ -484,6 +508,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
         int neurons = 0;
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(LobeGene)))
+                continue;
             const LobeGene* lobe = (const LobeGene*)m_genome.GetGene();
             if (lobe->header.type == type && lobe->header.subtype == subtype)
             {
@@ -506,6 +532,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
         HTREEITEM organItem = NULL;
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(ReceptorGene)))
+                continue;
             const ReceptorGene* receptor = (const ReceptorGene*)m_genome.GetGene();
             if (receptor->header.type == GENE_ORGAN && receptor->header.subtype == ORGAN_ORGAN)
             {
@@ -540,6 +568,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
         HTREEITEM organItem = NULL;
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(EmitterGene)))
+                continue;
             const EmitterGene* emitter = (const EmitterGene*)m_genome.GetGene();
             if (emitter->header.type == GENE_ORGAN && emitter->header.subtype == ORGAN_ORGAN)
             {
@@ -581,7 +611,7 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
                 organ++;
                 organItem = NULL;
             }
-            else if (header->type == type && header->subtype == subtype)
+            else if (header->type == type && header->subtype == subtype && HasGeneBytes(m_genome, sizeof(ReactionGene)))
             {
                 DescribeReaction(gene, text);
                 text += " (";
@@ -608,6 +638,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_HALF_LIVES:  // "<chemical>: <half life>" for chemicals 1..255
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(HalfLivesGene)))
+                continue;
             const HalfLivesGene* halfLives = (const HalfLivesGene*)m_genome.GetGene();
             if (halfLives->header.type == type && halfLives->header.subtype == subtype)
             {
@@ -623,6 +655,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_INITIAL_CONCENTRATION:  // "<chemical>: <amount>"
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(InitialConcentrationGene)))
+                continue;
             const InitialConcentrationGene* initial = (const InitialConcentrationGene*)m_genome.GetGene();
             if (initial->header.type == type && initial->header.subtype == subtype)
             {
@@ -635,6 +669,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_GENUS:  // the genus and both parents' monikers
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(GenusGene)))
+                continue;
             const GenusGene* genus = (const GenusGene*)m_genome.GetGene();
             if (genus->header.type == type && genus->header.subtype == subtype)
             {
@@ -664,8 +700,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
                 if (genus->father[0] && genus->father[1] && genus->father[2] && genus->father[3])
                 {
                     label.LoadString(IDS_FATHER_MONIKER);
-                    // ORIGINAL QUIRK: the caption ends in a colon already ("Fathers moniker:: ...")
-                    text.Format("%s: \"%c%c%c%c\"", (LPCSTR)label, genus->father[0], genus->father[1],
+                    // FIXED (was ORIGINAL QUIRK): removed duplicate colon (IDS_FATHER_MONIKER already ends in ':')
+                    text.Format("%s \"%c%c%c%c\"", (LPCSTR)label, genus->father[0], genus->father[1],
                                 genus->father[2], genus->father[3]);
                 }
                 else
@@ -681,11 +717,16 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_APPEARANCE:  // "<body part>: Type <letter>"
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(AppearanceGene)))
+                continue;
             const AppearanceGene* appearance = (const AppearanceGene*)m_genome.GetGene();
             if (appearance->header.type == type && appearance->header.subtype == subtype)
             {
                 CString part;
-                part.LoadString(s_bodyPartNames[appearance->part]);
+                if (appearance->part < kBodyPartCount)
+                    part.LoadString(s_bodyPartNames[appearance->part]);
+                else
+                    part = "?";
                 label.LoadString(IDS_TYPE);
                 text.Format("%s: %s %c", (LPCSTR)part, (LPCSTR)label, appearance->variant + 'A');
                 m_tree.InsertItem(text, ICON_BODY, ICON_BODY, parent);
@@ -696,6 +737,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_POSE:  // "Pose <n>: <the 15 part letters>"
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(PoseGene)))
+                continue;
             const PoseGene* pose = (const PoseGene*)m_genome.GetGene();
             if (pose->header.type == type && pose->header.subtype == subtype)
             {
@@ -712,6 +755,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_GAIT:  // "Gait <n>: (<the 8 poses>)"
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(GaitGene)))
+                continue;
             const GaitGene* gait = (const GaitGene*)m_genome.GetGene();
             if (gait->header.type == type && gait->header.subtype == subtype)
             {
@@ -727,6 +772,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_INSTINCT:  // "Instinct (<header>)" with its inputs, action and reinforcement below
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(InstinctGene)))
+                continue;
             const InstinctGene* instinct = (const InstinctGene*)m_genome.GetGene();
             if (instinct->header.type == type && instinct->header.subtype == subtype)
             {
@@ -763,8 +810,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
                     }
                     else
                     {
-                        // ORIGINAL QUIRK: names the row ("Instinct"), not the action
-                        text.Format("If %s: <unknown>", (LPCSTR)label);
+                        // FIXED (was ORIGINAL QUIRK): format with `detail` ("Action"), not `label` ("Instinct")
+                        text.Format("%s: <unknown>", (LPCSTR)detail);
                     }
                     m_tree.InsertItem(text, ICON_REACTION, ICON_REACTION, item);
                     text.Format("--> %d %s", instinct->amount, (LPCSTR)m_chemicals->GetName(instinct->chemical));
@@ -777,6 +824,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_PIGMENT:  // "<colour>: <amount> (<header>)"
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(PigmentGene)))
+                continue;
             CString colour;
             const PigmentGene* pigment = (const PigmentGene*)m_genome.GetGene();
             if (pigment->header.type == type && pigment->header.subtype == subtype)
@@ -798,6 +847,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_PIGMENT_BLEED:  // "Rot: <rotation>, Swp <swap> (<header>) "
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(PigmentBleedGene)))
+                continue;
             const PigmentBleedGene* bleed = (const PigmentBleedGene*)m_genome.GetGene();
             if (bleed->header.type == type && bleed->header.subtype == subtype)
             {
@@ -828,6 +879,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
     case ROW_STIMULUS:  // "\"<stimulus>\" (<header>)" with its significance, input, intensity, flags and chemicals below
         for (m_genome.Rewind(); m_genome.AtGene(); m_genome.NextGene())
         {
+            if (!HasGeneBytes(m_genome, sizeof(StimulusGene)))
+                continue;
             const StimulusGene* stimulus = (const StimulusGene*)m_genome.GetGene();
             if (stimulus->header.type == type && stimulus->header.subtype == subtype)
             {
@@ -850,8 +903,8 @@ void CGeneticsPage::AddGenes(HTREEITEM parent, int row)
                     label.LoadString(IDS_SENSORY_NEURONE);
                     if (stimulus->sensoryNeurone == kNoSensoryNeurone)
                     {
-                        // ORIGINAL QUIRK: passes the value the format has no field for
-                        text.Format("%s: ---", (LPCSTR)label, kNoSensoryNeurone);
+                        // FIXED (was ORIGINAL QUIRK): removed unused extra format argument kNoSensoryNeurone
+                        text.Format("%s: ---", (LPCSTR)label);
                     }
                     else if (stimulus->sensoryNeurone < kSensoryNeurones)
                     {
@@ -961,14 +1014,13 @@ void CGeneticsPage::DescribeReaction(const BYTE* gene, CString& text)
 // 0x00409860
 void CGeneticsPage::OnCollapseAll()
 {
-    // ORIGINAL QUIRK: the first branch is collapsed before the root is checked (an empty tree collapses NULL, which
-    // the tree control ignores)
+    // FIXED (was ORIGINAL QUIRK): check item != NULL before collapsing (handles an empty tree cleanly)
     HTREEITEM item = m_tree.GetRootItem();
-    do
+    while (item != NULL)
     {
         CollapseBranch(item);
         item = m_tree.GetNextSiblingItem(item);
-    } while (item != NULL);
+    }
 }
 
 // Collapses a branch and everything below it.
@@ -978,11 +1030,11 @@ void CGeneticsPage::CollapseBranch(HTREEITEM item)
     if (m_tree.ItemHasChildren(item))
     {
         m_tree.Expand(item, TVE_COLLAPSE);
-        HTREEITEM child = m_tree.GetChildItem(item);  // not NULL: the item has children
-        do
+        HTREEITEM child = m_tree.GetChildItem(item);
+        while (child != NULL)
         {
             CollapseBranch(child);
             child = m_tree.GetNextSiblingItem(child);
-        } while (child != NULL);
+        }
     }
 }

@@ -200,7 +200,7 @@ int MusicLoopLayer::StartSound(int factorBits, int sound, float volume, float pa
     memcpy(&factor, &factorBits, sizeof(factor));
     int panValue = PanToValue(pan);
     int attenuation = VolumeToAttenuation(factor * m_volume * volume);
-    int handle;
+    int handle = -1;
     if (g_soundManager->Play(sound - kSoundIdBase, &handle, attenuation, panValue, 1) == 0) {
         return handle;
     }
@@ -220,6 +220,9 @@ void MusicLoopLayer::UpdateSound(float volume, int handle, float scale, float pa
 // 0x00434440
 int __stdcall VolumeToAttenuation(float volume)
 {
+    if (volume <= 0.0f) {
+        return kSilentAttenuation;
+    }
     int value = kSilentAttenuation - (int)(sqrt((double)volume) * (double)kSilentAttenuation);
     if (value < kSilentAttenuation) {
         return kSilentAttenuation;

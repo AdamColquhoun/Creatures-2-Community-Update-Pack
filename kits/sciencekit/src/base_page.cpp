@@ -107,12 +107,11 @@ void CBasePage::SetBackground(HBITMAP hBitmap)
         m_tileHeight = 0;
         m_hBackground = NULL;
     } else {
-        if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0) {
+        if (::GetObject(hBitmap, sizeof(BITMAP), &bm) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0) {
             m_hBackground = hBitmap;
-            // ORIGINAL BUG: width and height are swapped; harmless for a square wallpaper, but a non-square one would be
-            // tiled with gaps or overlaps
-            m_tileWidth = bm.bmHeight;
-            m_tileHeight = bm.bmWidth;
+            // FIXED (was ORIGINAL BUG): store bmWidth in m_tileWidth and bmHeight in m_tileHeight (previously swapped)
+            m_tileWidth = bm.bmWidth;
+            m_tileHeight = bm.bmHeight;
             return;
         }
     }
@@ -124,9 +123,12 @@ void CBasePage::SetBackground(HBITMAP hBitmap)
 BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground != NULL)
+    if (pDC != NULL && m_hBackground != NULL && m_tileWidth > 0 && m_tileHeight > 0)
     {
-        memDC.Attach(::CreateCompatibleDC(pDC->GetSafeHdc()));
+        HDC hMemDC = ::CreateCompatibleDC(pDC->GetSafeHdc());
+        if (hMemDC == NULL)
+            return FALSE;
+        memDC.Attach(hMemDC);
 
         CGdiObject* pOld = CDC::SelectGdiObject(
             memDC.m_hDC, CGdiObject::FromHandle(m_hBackground)->GetSafeHandle());
@@ -142,7 +144,8 @@ BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
             }
         }
 
-        CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
+        if (pOld != NULL)
+            CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
         return TRUE;
     }
     return FALSE;

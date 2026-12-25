@@ -97,28 +97,29 @@ void CLevelBar::OnPaint()
     int width = client.right - client.left;
     int height = client.bottom - client.top;
 
+    int range = m_max - m_min;
     if (m_vertical)
     {
-        int filled = (m_value - m_min) * height / (m_max - m_min);
-        if (m_empty != NULL)
+        int filled = range != 0 ? (m_value - m_min) * height / range : 0;
+        if (m_empty != NULL && m_empty->IsValid())
             m_empty->Paint(&dc, client.left, client.top, 0, 0, width, height - filled);
         else
             dc.FillSolidRect(client.left, client.top, width, height - filled, kEmptyColour);
-        if (m_full != NULL)
+        if (m_full != NULL && m_full->IsValid())
             m_full->Paint(&dc, client.left, client.top + height - filled, 0, height - filled, width, filled);
         else
             dc.FillSolidRect(client.left, client.bottom - filled, width, filled, kFullColour);
     }
     else
     {
-        int filled = (m_value - m_min) * width / (m_max - m_min);
-        if (m_full != NULL)
+        int filled = range != 0 ? (m_value - m_min) * width / range : 0;
+        if (m_full != NULL && m_full->IsValid())
             m_full->Paint(&dc, client.left, client.top, 0, 0, filled, height);
         else
             dc.FillSolidRect(client.left, client.top, filled, height, kFullColour);
-        if (m_empty != NULL)
-            // ORIGINAL QUIRK: the source x adds the client rectangle's left (always 0) to the filled width
-            m_empty->Paint(&dc, client.left + filled, client.top, client.left + filled, 0, width - filled, height);
+        if (m_empty != NULL && m_empty->IsValid())
+            // FIXED (was ORIGINAL QUIRK): use `filled` (not `client.left + filled`) as the source x offset
+            m_empty->Paint(&dc, client.left + filled, client.top, filled, 0, width - filled, height);
         else
             dc.FillSolidRect(client.left + filled, client.top, width - filled, height, kEmptyColour);
     }
@@ -142,7 +143,7 @@ void CLevelBar::OnShowWindow(BOOL bShow, UINT nStatus)
 // 0x004079a0: the window takes the size of the filled picture
 void CLevelBar::SizeToImage()
 {
-    if (m_full == NULL)
+    if (m_full == NULL || !m_full->IsValid())
         return;
 
     RECT rect;

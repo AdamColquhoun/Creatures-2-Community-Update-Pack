@@ -17,6 +17,7 @@
 
 enum {
     IDS_ERROR_READING_FILE = 0x18c8,       // "Error reading from file "%s""
+    IDS_ERROR_WRITING_FILE = 0x18c9,       // "Error writing to file "%s""
     IDS_ERROR_ALLOCATING_MEMORY = 0x18ca,  // "Error allocating memory"
     IDS_UNEXPECTED_END_OF_FILE = 0x18cb,   // "Error: Unexpected end of file while reading "%s""
     IDS_NOT_A_COB_FILE = 0x18fd,           // "Error: "%s" is not a Creatures 2 Cob file"
@@ -32,20 +33,26 @@ CobFile::CobFile(LPCSTR path)
     try
     {
         CFile file(path, CFile::modeRead);
+        DWORD fileLength = file.GetLength();
         m_path = path;
 
-        DWORD signature;
-        file.Read(&signature, sizeof(signature));
-        if (signature != kCobSignature)
+        DWORD signature = 0;
+        if (file.Read(&signature, sizeof(signature)) != sizeof(signature) || signature != kCobSignature)
         {
             char buffer[512];
             throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_NOT_A_COB_FILE, path));
         }
 
         CobBlockHeader header;
-        while (file.Read(&header, sizeof(header)) != 0)
+        while (file.Read(&header, sizeof(header)) == sizeof(header))
         {
-            DWORD blockOffset = file.GetPosition() - sizeof(header);
+            DWORD pos = file.GetPosition();
+            DWORD blockOffset = pos - sizeof(header);
+            if (pos > fileLength || header.size > fileLength - pos)
+            {
+                char buffer[512];
+                throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, path));
+            }
             if (data != NULL && capacity < header.size)
             {
                 delete[] data;
@@ -73,8 +80,7 @@ CobFile::CobFile(LPCSTR path)
             }
             else
             {
-                // ORIGINAL BUG: the block was already read: skipping it again jumps over the data that follows it
-                file.Seek(header.size, CFile::current);
+                // FIXED (was ORIGINAL BUG): block payload was already read above; do not Seek past it again
             }
         }
         if (data != NULL)
@@ -84,15 +90,29 @@ CobFile::CobFile(LPCSTR path)
     {
         if (data != NULL)
             delete[] data;
+        delete medicine;
+        for (int i = 0; i < m_medicines.GetSize(); i++)
+            delete m_medicines[i];
+        m_medicines.RemoveAll();
+        for (int i = 0; i < m_attachments.GetSize(); i++)
+            delete m_attachments[i];
+        m_attachments.RemoveAll();
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path));
     }
-    // ORIGINAL BUG: a medicine whose Add ran out of memory leaks (only the CKitException handler deletes it)
+    // FIXED (was ORIGINAL BUG): also delete in-progress `medicine` and already-added entries on CMemoryException
     catch (CMemoryException* e)
     {
         if (data != NULL)
             delete[] data;
+        delete medicine;
+        for (int i = 0; i < m_medicines.GetSize(); i++)
+            delete m_medicines[i];
+        m_medicines.RemoveAll();
+        for (int i = 0; i < m_attachments.GetSize(); i++)
+            delete m_attachments[i];
+        m_attachments.RemoveAll();
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY));
@@ -102,25 +122,58 @@ CobFile::CobFile(LPCSTR path)
         if (data != NULL)
             delete[] data;
         delete medicine;
+        for (int i = 0; i < m_medicines.GetSize(); i++)
+            delete m_medicines[i];
+        m_medicines.RemoveAll();
+        for (int i = 0; i < m_attachments.GetSize(); i++)
+            delete m_attachments[i];
+        m_attachments.RemoveAll();
         throw;
     }
 }
 
 // Records one attached file (a sprite or sound the agents need) and where its bytes lie in the COB file.
 // 0x00405bb0: a "file" block: CobFileHeader, the file's name, then its contents (not read)
-// ORIGINAL QUIRK: the block size is not used (the name and the contents are not checked against it)
+// FIXED (was ORIGINAL QUIRK): validate header, NUL-terminated name and declared fileSize against block `size`
 void CobFile::AddAttachment(const BYTE* data, UINT size, DWORD blockOffset)
 {
-    CString name;
+    if (size < sizeof(CobFileHeader))
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
     const CobFileHeader* header = (const CobFileHeader*)data;
     WORD type = header->type;
     DWORD fileSize = header->size;
-    name = (LPCSTR)(data + sizeof(CobFileHeader));
-    DWORD dataOffset = blockOffset + sizeof(CobBlockHeader) + sizeof(CobFileHeader) + strlen(name) + 1;
+    const BYTE* nameStart = data + sizeof(CobFileHeader);
+    UINT remain = size - sizeof(CobFileHeader);
+    const void* nul = memchr(nameStart, '\0', remain);
+    if (nul == NULL)
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
+    UINT nameLen = (UINT)((const BYTE*)nul - nameStart);
+    if (fileSize > remain - (nameLen + 1))
+    {
+        char buffer[512];
+        throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_path));
+    }
+
+    CString name((LPCSTR)nameStart);
+    DWORD dataOffset = blockOffset + sizeof(CobBlockHeader) + sizeof(CobFileHeader) + nameLen + 1;
 
     CobAttachment* attachment = new CobAttachment;
-    attachment->Init(this, dataOffset, name, type, fileSize);
-    m_attachments.Add(attachment);
+    try
+    {
+        attachment->Init(this, dataOffset, name, type, fileSize);
+        m_attachments.Add(attachment);
+    }
+    catch (...)
+    {
+        delete attachment;
+        throw;
+    }
 }
 
 // Frees the file's agents and attachments.
@@ -152,29 +205,41 @@ void CobAttachment::Init(CobFile* cob, DWORD dataOffset, LPCSTR name, WORD type,
 // The attached file's bytes are read from the COB file and written to <directory><name> (created or truncated).
 void CobAttachment::Extract(LPCSTR imagesDirectory, LPCSTR soundsDirectory)
 {
+    if (m_cob == NULL)
+        return;
     CString directory;
+    CString destPath;
+    BOOL writing = FALSE;
     BYTE* data = NULL;
     try
     {
         directory = m_type == 0 ? imagesDirectory : soundsDirectory;
+        destPath = directory + m_name;
         data = new BYTE[m_size];
         CFile cob(m_cob->m_path, CFile::modeRead);
         cob.Seek(m_dataOffset, CFile::begin);
-        // ORIGINAL QUIRK: the count read is not checked (a short COB file writes the buffer's unread bytes)
-        cob.Read(data, m_size);
+        // FIXED (was ORIGINAL QUIRK): verify that the full attachment size was read before writing
+        if (cob.Read(data, m_size) != m_size)
+        {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_UNEXPECTED_END_OF_FILE, (LPCSTR)m_cob->m_path));
+        }
         cob.Close();
-        CFile file(directory + m_name, CFile::modeCreate | CFile::modeWrite);
+        writing = TRUE;
+        CFile file(destPath, CFile::modeCreate | CFile::modeWrite);
         file.Write(data, m_size);
         file.Close();
         delete[] data;
     }
-    // ORIGINAL QUIRK: a failure to create or write the extracted file is reported as an error reading the COB file
+    // FIXED (was ORIGINAL QUIRK): report write failures with IDS_ERROR_WRITING_FILE and the destination path
     catch (CFileException* e)
     {
         if (data != NULL)
             delete[] data;
         e->Delete();
         char buffer[512];
+        if (writing)
+            throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_WRITING_FILE, (LPCSTR)destPath));
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, (LPCSTR)m_cob->m_path));
     }
     catch (CMemoryException* e)
@@ -184,5 +249,11 @@ void CobAttachment::Extract(LPCSTR imagesDirectory, LPCSTR soundsDirectory)
         e->Delete();
         char buffer[512];
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY));
+    }
+    catch (CKitException)
+    {
+        if (data != NULL)
+            delete[] data;
+        throw;
     }
 }

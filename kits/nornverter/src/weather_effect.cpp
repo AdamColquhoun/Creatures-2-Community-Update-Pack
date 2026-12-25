@@ -64,18 +64,23 @@ CWeatherEffect::CWeatherEffect()
     m_field24 = 8;
     m_field28 = 0;
     m_field2c = 0;
+    m_bounds.left = 0;
+    m_bounds.top = 0;
+    m_bounds.right = 0;
+    m_bounds.bottom = 0;
     m_kind = DEFAULT_KIND;
 }
 
 // Releases the effect's share of the rain sprite file.
-// ORIGINAL BUG: ReleaseBacking reads the backing's reference count before its NULL check, so destroying an effect
-// that never got a sprite file (m_backing still NULL from the constructor) crashes.
+// FIXED (was ORIGINAL BUG): check m_backing != NULL before calling ReleaseBacking (which also now guards NULL).
 // 0x00412eb0
 // NornVerter.exe only drops the backing (no g_weatherEffects unlinking, no debug text)
 CWeatherEffect::~CWeatherEffect()
 {
-    ReleaseBacking(m_backing);
-    m_backing = NULL;
+    if (m_backing != NULL) {
+        ReleaseBacking(m_backing);
+        m_backing = NULL;
+    }
 }
 
 // Loads an effect pointer from a saved world (MFC's typed extraction operator).

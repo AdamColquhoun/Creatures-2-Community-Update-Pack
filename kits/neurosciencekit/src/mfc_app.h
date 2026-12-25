@@ -173,7 +173,7 @@ public:
     void OnLButtonUp(UINT nFlags, CPoint point) { Default(); }            // afxwin2.inl: WM_LBUTTONUP default
     void OnMouseMove(UINT nFlags, CPoint point) { Default(); }            // afxwin2.inl: WM_MOUSEMOVE default
     void OnDropFiles(HDROP hDropInfo) { Default(); }                      // afxwin2.inl: WM_DROPFILES default (InjectorKit)
-    HWND GetSafeHwnd() const { return this == NULL ? NULL : m_hWnd; }      // afxwin2.inl
+    HWND GetSafeHwnd() const { const volatile void* self = this; return self == NULL ? NULL : m_hWnd; }      // afxwin2.inl
     // afxwin2.inl inlines (one Win32 call each); declared here, the native behavior tests supply them
     CWnd* GetParent() const;                                       // CWnd::FromHandle(:GetParent(m_hWnd))
     void ScreenToClient(POINT* lpPoint) const;                     // ::ScreenToClient(m_hWnd, lpPoint)
@@ -528,7 +528,7 @@ public:
 #endif
     CListCtrl() {}
     virtual ~CListCtrl();  // ordinal 693
-    HWND GetSafeHwnd() const { return this == NULL ? NULL : m_hWnd; }
+    HWND GetSafeHwnd() const { const volatile void* self = this; return self == NULL ? NULL : m_hWnd; }
     int InsertColumn(int nCol, LPCSTR lpszColumnHeading, int nFormat = LVCFMT_LEFT, int nWidth = -1,
                      int nSubItem = -1);  // ordinal 3996
     int InsertItem(UINT nMask, int nItem, LPCSTR lpszItem, UINT nState, UINT nStateMask, int nImage,
@@ -717,7 +717,7 @@ public:
     static void __stdcall EndDrag();
     static BOOL __stdcall DragLeave(CWnd* pWndLock);
     static BOOL __stdcall DragShowNolock(BOOL bShow);
-    HIMAGELIST GetSafeHandle() const { return this == NULL ? NULL : m_hImageList; }
+    HIMAGELIST GetSafeHandle() const { const volatile void* self = this; return self == NULL ? NULL : m_hImageList; }
     // afxcmn.inl inline (ImageList_Draw(m_hImageList, nImage, pDC->GetSafeHdc(), pt.x, pt.y, nStyle)); the native
     // tests supply it
     BOOL Draw(CDC* pDC, int nImage, POINT pt, UINT nStyle);
@@ -751,7 +751,7 @@ public:
     BOOL Attach(HMENU hMenu);  // ordinal 1644
     HMENU Detach();            // ordinal 2455
     BOOL DestroyMenu();        // ordinal 2438
-    HMENU GetSafeHmenu() const { return this == NULL ? NULL : m_hMenu; }
+    HMENU GetSafeHmenu() const { const volatile void* self = this; return self == NULL ? NULL : m_hMenu; }
     BOOL LoadMenu(UINT nIDResource)
     {
         return Attach(::LoadMenu(AfxFindResourceHandle(MAKEINTRESOURCE(nIDResource), RT_MENU), MAKEINTRESOURCE(nIDResource)));
@@ -1003,7 +1003,7 @@ inline BOOL CWnd::KillTimer(int nIDEvent) { return ::KillTimer(m_hWnd, nIDEvent)
 inline BOOL CWnd::RedrawWindow(LPCRECT lpRectUpdate, CRgn* prgnUpdate, UINT flags) { return ::RedrawWindow(m_hWnd, lpRectUpdate, (HRGN)((CGdiObject*)prgnUpdate)->GetSafeHandle(), flags); }  // afxwin2.inl
 inline BOOL CWnd::PostMessage(UINT message, WPARAM wParam, LPARAM lParam) { return ::PostMessage(m_hWnd, message, wParam, lParam); }  // afxwin2.inl
 inline CDC* CWnd::GetDC() { return CDC::FromHandle(::GetDC(m_hWnd)); }  // afxwin2.inl
-inline int CWnd::ReleaseDC(CDC* pDC) { return ::ReleaseDC(m_hWnd, pDC->m_hDC); }  // afxwin2.inl
+inline int CWnd::ReleaseDC(CDC* pDC) { return pDC != NULL ? ::ReleaseDC(m_hWnd, pDC->m_hDC) : 0; }  // afxwin2.inl
 inline CWnd* CWnd::GetParent() const { return CWnd::FromHandle(::GetParent(m_hWnd)); }  // afxwin2.inl
 inline void CWnd::ClientToScreen(LPPOINT lpPoint) const { ::ClientToScreen(m_hWnd, lpPoint); }  // afxwin2.inl
 inline BOOL CPen::CreatePen(int nPenStyle, int nWidth, COLORREF crColor) { return Attach(::CreatePen(nPenStyle, nWidth, crColor)); }  // afxwin1.inl

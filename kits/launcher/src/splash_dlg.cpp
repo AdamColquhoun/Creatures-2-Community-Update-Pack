@@ -42,7 +42,9 @@ static const int kVersionMargin = 15;      // gap between the version text and t
 CSplashDlg::CSplashDlg(CWnd* pParent)
     : CDialog(CSplashDlg::IDD, pParent)
 {
-    m_hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
+    CWinApp* app = AfxGetApp();
+    m_hIcon = (app != NULL) ? app->LoadIcon(IDR_MAINFRAME) : NULL;
+    m_imageLoaded = FALSE;
 }
 
 // Destroys the members (m_image, m_picture, m_version) and the CDialog base. The original's is implicit, emitted with
@@ -95,7 +97,9 @@ BOOL CSplashDlg::OnInitDialog()
     try {
         m_image.LoadBmp(g_titleBitmapFile);
         m_picture.SetBitmap(m_image.hBitmap);
-        SetWindowPos(&wndTopMost, 0, 0, m_image.info->bmiHeader.biWidth, abs(m_image.info->bmiHeader.biHeight), SWP_NOMOVE);
+        if (m_image.info != NULL) {
+            SetWindowPos(&wndTopMost, 0, 0, m_image.info->bmiHeader.biWidth, abs(m_image.info->bmiHeader.biHeight), SWP_NOMOVE);
+        }
         m_imageLoaded = TRUE;
     } catch (...) {
         m_imageLoaded = FALSE;
@@ -133,15 +137,35 @@ HCURSOR CSplashDlg::OnQueryDragIcon()
 // 0x004030a0
 void CSplashDlg::SetVersionText(LPCSTR text)
 {
+    if (text == NULL)
+        text = "";
     m_version.SetWindowText(text);
+    CSize extent;
+    extent.cx = 0;
+    extent.cy = 0;
     CDC* pDC = GetDC();
-    CSize extent = pDC->GetTextExtent(text);
-    ReleaseDC(pDC);
+    if (pDC != NULL) {
+        // FIXED (was ORIGINAL QUIRK): measure with the static control's font and guarantee ReleaseDC even on throw
+        CFont* pFont = m_version.GetFont();
+        CFont* pOldFont = (pFont != NULL) ? pDC->SelectObject(pFont) : NULL;
+        try {
+            extent = pDC->GetTextExtent(text);
+        } catch (...) {
+            if (pOldFont != NULL)
+                pDC->SelectObject(pOldFont);
+            ReleaseDC(pDC);
+            throw;
+        }
+        if (pOldFont != NULL)
+            pDC->SelectObject(pOldFont);
+        ReleaseDC(pDC);
+    }
     CRect client;
     GetClientRect(&client);
     int width = client.Width() - 2 * kVersionMargin;
-    // ORIGINAL QUIRK: the extent is measured on the dialog's DC (its default font), not with the static's font
-    // ORIGINAL BUG: a client area exactly 30 pixels wide divides by zero
+    // FIXED (was ORIGINAL BUG): guard against width <= 0 to prevent division by zero
+    if (width <= 0)
+        return;
     int height = (extent.cx / width + 1) * extent.cy;
     m_version.SetWindowPos(&wndTop, kVersionMargin, client.Height() - height - kVersionMargin, width, height, 0);
     m_version.ShowWindow(SW_SHOWNORMAL);

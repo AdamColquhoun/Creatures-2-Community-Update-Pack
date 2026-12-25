@@ -83,7 +83,7 @@ CBiochemistry::CBiochemistry()
 // 0x00401a40
 CBiochemistry::~CBiochemistry()
 {
-    for (int i = 0; i < m_organCount; i++) {
+    for (int i = 0; i < MAX_ORGANS; i++) {
         delete m_organs[i];
         m_organs[i] = NULL;
     }
@@ -112,6 +112,8 @@ void CBiochemistry::Serialize(CArchive& ar)
         for (i = 0; i < NUM_CHEMICALS; i++)
             ar >> m_chemicals[i].concentration >> m_chemicals[i].halfLife;
         for (i = 0; i < MAX_ORGANS; i++) {
+            delete m_organs[i];
+            m_organs[i] = NULL;
             ar >> m_organs[i];
             if (m_organs[i] != NULL) {
                 m_organs[i]->m_biochemistry = this;
@@ -119,35 +121,76 @@ void CBiochemistry::Serialize(CArchive& ar)
             }
         }
         ar >> m_organCount;
+        if (m_organCount < 0)
+            m_organCount = 0;
+        else if (m_organCount > MAX_ORGANS)
+            m_organCount = MAX_ORGANS;
         ar >> m_type9ClockRate;
         return;
     }
 
     // the first format: one organ, its gene counts and genes saved inline around the chemicals
+    for (i = 0; i < MAX_ORGANS; i++) {
+        delete m_organs[i];
+        m_organs[i] = NULL;
+    }
     m_organs[0] = new COrgan;
-    m_organCount++;
+    m_organCount = 1;
     ar >> m_creature;
     COrgan* organ = m_organs[0];
-    // ORIGINAL BUG: the three counts come from the file unchecked; a count above 128 overruns m_emitters or
-    // m_reactions (128 entries each).
-    ar >> organ->m_emitterCount >> organ->m_receptorCount >> organ->m_reactionCount;
+    // FIXED (was ORIGINAL BUG): bounds-check emitter, receptor and reaction counts so a corrupt file cannot overrun
+    // m_emitters[128] or m_reactions[128]; excess entries are read and discarded to keep the archive stream aligned.
+    int emitterCount, receptorCount, reactionCount;
+    ar >> emitterCount >> receptorCount >> reactionCount;
+    if (emitterCount < 0)
+        emitterCount = 0;
+    if (receptorCount < 0)
+        receptorCount = 0;
+    if (reactionCount < 0)
+        reactionCount = 0;
+    organ->m_emitterCount = emitterCount > 128 ? 128 : emitterCount;
+    organ->m_receptorCount = 0;
+    organ->m_reactionCount = reactionCount > 128 ? 128 : reactionCount;
     for (i = 0; i < NUM_CHEMICALS; i++)
         ar >> m_chemicals[i].concentration >> m_chemicals[i].halfLife;
-    for (i = 0; i < organ->m_emitterCount; i++) {
-        BYTE* gene = &organ->m_emitters[i].organ;
+    for (i = 0; i < emitterCount; i++) {
+        BYTE dummy[EMITTER_SAVED_BYTES];
+        BYTE* gene = (i < 128) ? &organ->m_emitters[i].organ : dummy;
         for (k = 0; k < EMITTER_SAVED_BYTES; k++)
             ar >> gene[k];
     }
-    for (i = 0; i < organ->m_receptorCount; i++) {
+    for (i = 0; i < receptorCount; i++) {
         CReceptor* receptor = new CReceptor;
         for (k = 0; k < RECEPTOR_SAVED_BYTES; k++)
             ar >> receptor->m_settings[k];
-        // ORIGINAL BUG: the receptors all go into group 0, but m_receptorGroupCount stays 0. Every organ loop stops
-        // at that count, so these receptors never get a locus, are not saved again and are never deleted (a leak).
-        organ->m_receptorGroups[0].Add(receptor);
+        // FIXED (was ORIGINAL BUG): group receptors by locus and maintain m_receptorGroupCount so receptors get
+        // resolved, saved and freed instead of being orphaned in group 0 with count 0.
+        int groupIndex = -1;
+        for (int g = 0; g < organ->m_receptorGroupCount; g++) {
+            if (organ->m_receptorGroups[g].GetSize() <= 0)
+                continue;
+            CReceptor* existing = organ->m_receptorGroups[g][0];
+            if (existing != NULL &&
+                existing->m_settings[0] == receptor->m_settings[0] &&
+                existing->m_settings[1] == receptor->m_settings[1] &&
+                existing->m_settings[2] == receptor->m_settings[2]) {
+                groupIndex = g;
+                break;
+            }
+        }
+        if (groupIndex == -1 && organ->m_receptorGroupCount < 255) {
+            groupIndex = organ->m_receptorGroupCount++;
+        }
+        if (groupIndex != -1) {
+            organ->m_receptorGroups[groupIndex].Add(receptor);
+            organ->m_receptorCount++;
+        } else {
+            delete receptor;
+        }
     }
-    for (i = 0; i < organ->m_reactionCount; i++) {
-        BYTE* gene = &organ->m_reactions[i].reactant1Amount;
+    for (i = 0; i < reactionCount; i++) {
+        BYTE dummy[REACTION_SAVED_BYTES];
+        BYTE* gene = (i < 128) ? &organ->m_reactions[i].reactant1Amount : dummy;
         for (k = 0; k < REACTION_SAVED_BYTES; k++)
             ar >> gene[k];
     }
@@ -162,8 +205,12 @@ void CBiochemistry::Serialize(CArchive& ar)
 // 0x00402190
 BYTE* CBiochemistry::FindLocusAddress(int type, BYTE organ, BYTE tissue, BYTE locus)
 {
+    if (m_creature == NULL)
+        return &s_invalidLocus;
     switch (organ) {
     case LOCUS_ORGAN_BRAIN:
+        if (m_creature->m_brain == NULL)
+            return &s_invalidLocus;
         return static_cast<ChemicallyActive*>(m_creature->m_brain)->GetLocusAddress(type, tissue, locus);
     case LOCUS_ORGAN_CREATURE:
         return static_cast<ChemicallyActive*>(m_creature)->GetLocusAddress(type, tissue, locus);

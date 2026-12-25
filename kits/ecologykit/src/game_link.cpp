@@ -29,11 +29,20 @@ BOOL GameLink::Macro(short type, LPCSTR macro, BSTR* reply)
 // 0x00408330
 BOOL GameLink::Connect()
 {
+    if (buffer != NULL) {
+        SysFreeString(buffer);
+        buffer = NULL;
+    }
     buffer = SysAllocStringByteLen(NULL, sizeof(g_macroReply));
     if (buffer == NULL) {
         return FALSE;
     }
-    return CreateDispatch("SFC2.OLE", NULL);
+    if (!CreateDispatch("SFC2.OLE", NULL)) {
+        SysFreeString(buffer);
+        buffer = NULL;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 // Drops the connection to the game and frees the reply buffer.
@@ -67,21 +76,43 @@ LPCSTR GameLink::SendMacro(LPCSTR macro)
 // 0x00408420
 LPCSTR GameLink::SendMacroOnce(LPCSTR macro)
 {
+    if (macro == NULL) {
+        macro = "";
+    }
     BSTR reply = SysAllocString(L"");
     g_macroReply[0] = '\0';
     try {
         if (Macro(1, macro, &reply)) {
-            wcstombs(g_macroReply, reply, sizeof(g_macroReply));  // ORIGINAL BUG: no terminator if the reply is 8192 bytes or longer
+            // FIXED (was ORIGINAL BUG): convert at most sizeof(g_macroReply) - 1 bytes and always NUL-terminate
+            if (reply != NULL) {
+                size_t len = wcstombs(g_macroReply, reply, sizeof(g_macroReply) - 1);
+                g_macroReply[len == (size_t)-1 ? 0 : len] = '\0';
+            }
             SysFreeString(reply);
             return g_macroReply;
         }
+        SysFreeString(reply);
+        reply = NULL;
         char text[512];
         // LOGIC NOTE: the formatted text is copied into the exception by casting the char buffer to CKitException.
         throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro));
     }
+    catch (CException* e) {
+        e->Delete();
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
+        char text2[512];
+        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro));
+    }
     catch (...) {
         // Any failure, including the throw above, is reported again with the same message.
-        // ORIGINAL BUG: the reply BSTR is never freed on a failure path (a small leak per failed attempt).
+        // FIXED (was ORIGINAL BUG): free reply BSTR on failure path to prevent leaking it
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
         char text2[512];
         throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro));
     }

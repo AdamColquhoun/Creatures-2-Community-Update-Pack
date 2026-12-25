@@ -145,6 +145,9 @@ void Voice::Serialize(CArchive& ar)
 // 0x0045c780
 int Voice::PickSyllable(int first, int second, int third)
 {
+    if (first < 0 || first > 26 || second < 0 || second > 26 || third < 0 || third > 26) {
+        return 32;
+    }
     DWORD mask = m_block[2][third] & m_block[1][second] & m_block[0][first];
     if (second == 26) {
         mask &= 0xf;
@@ -184,10 +187,10 @@ void Voice::GetSyllable(char first, char second, char third, int* sound, int* de
     letters[1] = second;
     letters[2] = third;
     for (int i = 0; i < 3; i++) {
-        if (letters[i] == ' ' || letters[i] == '.') {
-            letters[i] = 26;
-        } else {
+        if (letters[i] >= 'a' && letters[i] <= 'z') {
             letters[i] -= 'a';
+        } else {
+            letters[i] = 26;
         }
     }
     int syllable = PickSyllable(letters[0], letters[1], letters[2]);
@@ -197,15 +200,18 @@ void Voice::GetSyllable(char first, char second, char third, int* sound, int* de
         } else if (letters[0] == 26) {
             syllable = (letters[1] + letters[2] + 26) % 7 + 4;
         } else if (letters[2] == 26) {
-            // ORIGINAL BUG: the word-end group is 11 .. 17 (PickSyllable's mask 0x3f800), but this gives 10 .. 16, so the
-            // fallback can play syllable 10 (a word-start sound) and never 17.
-            syllable = (letters[1] + letters[0] + 26) % 7 + 10;
+            // FIXED (was ORIGINAL BUG): the word-end group is 11 .. 17 (PickSyllable's mask 0x3f800), not 10 .. 16.
+            syllable = (letters[1] + letters[0] + 26) % 7 + 11;
         } else {
             syllable = (letters[1] + letters[0] + letters[2]) % 14 + 18;
         }
     }
-    *sound = m_a[syllable];
-    *delay = m_b[syllable];
+    if (sound != NULL) {
+        *sound = m_a[syllable];
+    }
+    if (delay != NULL) {
+        *delay = m_b[syllable];
+    }
 }
 
 // Prepares a sentence to say: lower case, only letters and single spaces kept (no space at the start), with a '.' at
@@ -213,6 +219,12 @@ void Voice::GetSyllable(char first, char second, char third, int* sound, int* de
 // 0x0045c920
 BOOL Voice::SetSentence(const char* text)
 {
+    if (text == NULL) {
+        m_name = "..";
+        m_field24c = 1;
+        m_field250 = 0;
+        return FALSE;
+    }
     CString lower(text);
     lower.MakeLower();
     CString sentence(".");
@@ -241,8 +253,14 @@ BOOL Voice::SetSentence(const char* text)
 // 0x0045ca40
 BOOL Voice::NextSound(int* sound, int* delay)
 {
+    if (sound == NULL || delay == NULL) {
+        return FALSE;
+    }
     *sound = 0;
     *delay = 0;
+    if ((int)m_field24c < 1) {
+        return FALSE;
+    }
     while ((int)m_field24c < m_name.GetLength() - 1) {
         int pos = m_field24c;
         int length = 0;
@@ -278,17 +296,23 @@ int Voice::GetDuration()
 // 0x0045cb50
 void Voice::LoadFile(const char* path)
 {
+    if (path == NULL) {
+        return;
+    }
     CFile file(path, CFile::modeRead);
     for (int i = 0; i < 32; i++) {
-        file.Read(&m_a[i], 4);
-        if (i < 4) {
+        if (file.Read(&m_a[i], 4) != 4 || i < 4) {
             m_a[i] = 0;
         }
-        file.Read(&m_b[i], 4);
+        if (file.Read(&m_b[i], 4) != 4) {
+            m_b[i] = 1;
+        }
     }
     for (int row = 0; row < 3; row++) {
         for (int k = 0; k < 27; k++) {
-            file.Read(&m_block[row][k], 4);
+            if (file.Read(&m_block[row][k], 4) != 4) {
+                m_block[row][k] = 0;
+            }
         }
     }
 }

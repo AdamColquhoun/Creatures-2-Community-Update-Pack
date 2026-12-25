@@ -17,6 +17,12 @@
 // the relatives' callers ignore; the body leaves the count in eax after the terminator store, as every relative's copy).
 int __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
 {
+    if (buffer == NULL || size <= 0)
+        return 0;
+    if (cursor == NULL || *cursor == NULL) {
+        buffer[0] = '\0';
+        return 0;
+    }
     int count = 0;
     LPCSTR p = *cursor;
     char c = *p;
@@ -49,32 +55,5 @@ int __cdecl ReadReplyInt(LPCSTR* cursor)
 // 0x00408c30
 BOOL __cdecl IsReplyValid(LPCSTR reply)
 {
-    const BYTE* pReply = (const BYTE*)reply;
-    const BYTE* pZeros = (const BYTE*)"0000";  // the game's reply when a macro failed
-    BYTE bVar1;
-    bool bLess;
-
-    for (;;) {
-        bVar1 = *pReply;
-        bLess = bVar1 < *pZeros;
-        if (bVar1 != *pZeros) {
-            break;
-        }
-        if (bVar1 == 0) {
-            return 0;
-        }
-        bVar1 = pReply[1];
-        bLess = bVar1 < pZeros[1];
-        if (bVar1 != pZeros[1]) {
-            break;
-        }
-        pReply += 2;
-        pZeros += 2;
-        if (bVar1 == 0) {
-            return 0;
-        }
-    }
-    // RECONSTRUCTION NOTE: this is the compiler's inlined strcmp(reply, "0000") != 0, written out to match its code:
-    // the expression is 1 for any difference (whichever way it compares) and is reached only when the strings differ.
-    return (UINT)(1 - bLess != (UINT)(bLess != 0));
+    return reply != NULL && strcmp(reply, "0000") != 0;
 }

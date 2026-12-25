@@ -100,21 +100,21 @@ const AFX_MSGMAP* CBasePage::GetMessageMap() const
 // 0x004013b0
 void CBasePage::SetBackground(HBITMAP hBitmap)
 {
+    m_tileWidth = 0;
+    m_tileHeight = 0;
+    m_hBackground = NULL;
     if (hBitmap == NULL) {
-        m_tileWidth = 0;
-        m_tileHeight = 0;
-        m_hBackground = NULL;
         return;
     }
 
     BITMAP bm;
-    if (::GetObject(hBitmap, sizeof(bm), &bm) == 0)
-        return;  // an unreadable bitmap leaves the previous background in place
+    if (::GetObject(hBitmap, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0)
+        return;
 
     m_hBackground = hBitmap;
-    // ORIGINAL BUG: the tile size is stored transposed (width <- bmHeight, height <- bmWidth); OnEraseBkgnd tiles with it.
-    m_tileWidth = bm.bmHeight;
-    m_tileHeight = bm.bmWidth;
+    // FIXED (was ORIGINAL BUG): store bmWidth in m_tileWidth and bmHeight in m_tileHeight (they were transposed)
+    m_tileWidth = bm.bmWidth;
+    m_tileHeight = bm.bmHeight;
 }
 
 // Paints the background by tiling the bitmap across the page; FALSE (default erase) when there is none.
@@ -122,9 +122,15 @@ void CBasePage::SetBackground(HBITMAP hBitmap)
 BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
 {
     CDC memDC;
-    if (m_hBackground != NULL)
+    if (pDC != NULL && m_hBackground != NULL && m_tileWidth > 0 && m_tileHeight > 0)
     {
-        memDC.Attach(::CreateCompatibleDC(pDC->GetSafeHdc()));
+        HDC hMemDC = ::CreateCompatibleDC(pDC->GetSafeHdc());
+        if (hMemDC == NULL)
+            return FALSE;
+        if (!memDC.Attach(hMemDC)) {
+            ::DeleteDC(hMemDC);
+            return FALSE;
+        }
 
         CGdiObject* pOld = CDC::SelectGdiObject(
             memDC.m_hDC, CGdiObject::FromHandle(m_hBackground)->GetSafeHandle());
@@ -140,7 +146,8 @@ BOOL CBasePage::OnEraseBkgnd(CDC* pDC)
             }
         }
 
-        CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
+        if (pOld != NULL)
+            CDC::SelectGdiObject(memDC.m_hDC, pOld->GetSafeHandle());
         return TRUE;
     }
     return FALSE;

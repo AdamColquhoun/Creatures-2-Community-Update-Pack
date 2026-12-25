@@ -22,15 +22,19 @@ struct Lobe;
 class CBrain;
 
 // A state-variable rule: a tiny program of 12 opcodes and operands, read from the genome, that the brain runs for
-// every cell or dendrite on every tick. 0x10 bytes. (Read and Clear also zero the byte after the rule, sic: a 17th
-// register byte; see the ORIGINAL BUG note in src/sv_rule.cpp.)
+// every cell or dendrite on every tick. 0x10 bytes.
 struct SVRule {
     BYTE m_phase;            // +0x00 random when constructed; the rule sees it as operand register 24
     BYTE m_codes[12];        // +0x01 genome 0 .. 40: opcodes 0x1e .. 0x28, anything below 0x1e loads that register
-    BYTE m_unused0d;         // +0x0d never set by Read or Clear (saved and loaded, though); see Run
-    BYTE m_registers[2];     // +0x0e zero after Read / Clear (and the byte after the rule); they end the program
+    BYTE m_unused0d;         // +0x0d zeroed by constructor, Read, Clear and LoadRule
+    BYTE m_registers[2];     // +0x0e zero after constructor, Read, Clear and LoadRule
 
-    SVRule() { m_phase = (BYTE)RandomRange(256); }  // inline (the eh vector constructor 0x00407130 of DendriteRules)
+    SVRule() {
+        m_phase = (BYTE)RandomRange(256);
+        m_unused0d = 0;
+        m_registers[0] = 0;
+        m_registers[1] = 0;
+    }  // inline (the eh vector constructor 0x00407130 of DendriteRules)
     ~SVRule() {}                                     // inline (the shared empty function 0x00407210)
     void Read(CGenome* genome);                      // 0x00406da0
     void Clear();                                    // 0x00406de0
@@ -41,20 +45,21 @@ struct SVRule {
 
 // Runs the rule's program and returns the value left in the accumulator. An opcode below 0x1e loads that register into
 // the accumulator; the others do arithmetic on it, all clamped to 0 .. 255. A zero code ends the program.
-// LOGIC NOTE: nothing limits the program to 12 codes. If none of them is 0 the loop runs on into m_unused0d and then
-// m_registers[0], which Read and Clear zero, so that zero is what stops it.
-// ORIGINAL BUG: m_unused0d is never set from the genome (it appears to hold whatever the heap held). If the 12th code
-// is an opcode that takes an operand (0x1f .. 0x21, 0x25, 0x26), that byte is used as a register number and can read up
-// to 214 bytes past the caller's 41-byte register array; if the 12th code is a load, the byte runs as a 13th opcode.
-// Only genomes that fill all 12 codes are affected.
+// FIXED (was ORIGINAL BUG): limit execution to the 12 bytes of m_codes (and bounds-check register indices < 41) so
+// an opcode at the end of m_codes never reads m_unused0d as an operand or 13th opcode, and never indexes past the
+// caller's 41-byte register array.
 inline BYTE SVRule::Run(BYTE* registers)
 {
     registers[24] = m_phase;
     BYTE acc = 0;
     const BYTE* code = m_codes;
-    BYTE op = *code++;
+    const BYTE* const end = m_codes + sizeof(m_codes);
     UINT value;
-    while (op != 0) {
+    while (code < end) {
+        BYTE op = *code++;
+        if (op == 0) {
+            break;
+        }
         if (op < 0x1e) {
             acc = registers[op];
         } else {
@@ -64,17 +69,23 @@ inline BYTE SVRule::Run(BYTE* registers)
                     return 0;
                 }
                 break;
-            case 0x1f:  // add
-                value = registers[*code++] + acc;
+            case 0x1f: {  // add
+                BYTE reg = code < end ? *code++ : 0;
+                value = (reg < 41 ? registers[reg] : 0) + acc;
                 acc = (BYTE)(value > 0xff ? 0xff : value);
                 break;
-            case 0x20:  // subtract
-                value = acc - registers[*code++];
+            }
+            case 0x20: {  // subtract
+                BYTE reg = code < end ? *code++ : 0;
+                value = acc - (reg < 41 ? registers[reg] : 0);
                 acc = (BYTE)((int)value < 0 ? 0 : value);
                 break;
-            case 0x21:  // times / 256
-                acc = (BYTE)((registers[*code++] * acc) >> 8);
+            }
+            case 0x21: {  // times / 256
+                BYTE reg = code < end ? *code++ : 0;
+                acc = (BYTE)(((reg < 41 ? registers[reg] : 0) * acc) >> 8);
                 break;
+            }
             case 0x22:  // increment
                 if (acc != 0xff) {
                     acc++;
@@ -90,31 +101,45 @@ inline BYTE SVRule::Run(BYTE* registers)
                     return 0;
                 }
                 break;
-            case 0x25:  // multiply
-                value = registers[*code++] * acc;
+            case 0x25: {  // multiply
+                BYTE reg = code < end ? *code++ : 0;
+                value = (reg < 41 ? registers[reg] : 0) * acc;
                 acc = (BYTE)(value > 0xff ? 0xff : value);
                 break;
-            case 0x26:  // average
-                acc = (BYTE)((registers[*code++] + acc) >> 1);
+            }
+            case 0x26: {  // average
+                BYTE reg = code < end ? *code++ : 0;
+                acc = (BYTE)(((reg < 41 ? registers[reg] : 0) + acc) >> 1);
                 break;
-            case 0x27:  // move towards a by b / 256
+            }
+            case 0x27: {  // move towards a by b / 256
                 // LOGIC NOTE: when a is below acc the difference wraps round as unsigned, but the low byte of the
                 // shifted product still comes out as the right (negative) step, so this moves down correctly.
-                acc = (BYTE)(acc + (BYTE)(((UINT)(registers[code[0]] - acc) * registers[code[1]]) >> 8));
-                code += 2;
+                BYTE r0 = code < end ? *code++ : 0;
+                BYTE r1 = code < end ? *code++ : 0;
+                BYTE a = r0 < 41 ? registers[r0] : 0;
+                BYTE b = r1 < 41 ? registers[r1] : 0;
+                acc = (BYTE)(acc + (BYTE)(((UINT)(a - acc) * b) >> 8));
                 break;
-            case 0x28:  // a random phase between a and b, added
-                // LOGIC NOTE: if b is below a, the range passed to RandomRange is 0 or negative and the new phase is
-                // an arbitrary byte rather than a value between them.
-                m_phase = (BYTE)(RandomRange(registers[code[1]] - registers[code[0]] + 1) + registers[code[0]]);
+            }
+            case 0x28: {  // a random phase between a and b, added
+                BYTE r0 = code < end ? *code++ : 0;
+                BYTE r1 = code < end ? *code++ : 0;
+                int a = r0 < 41 ? registers[r0] : 0;
+                int b = r1 < 41 ? registers[r1] : 0;
+                if (b < a) {
+                    int tmp = a;
+                    a = b;
+                    b = tmp;
+                }
+                m_phase = (BYTE)(RandomRange(b - a + 1) + a);
                 registers[24] = m_phase;
                 value = acc + registers[24];
                 acc = (BYTE)(value > 0xff ? 0xff : value);
-                code += 2;
                 break;
             }
+            }
         }
-        op = *code++;
     }
     return acc;
 }

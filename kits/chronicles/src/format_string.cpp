@@ -12,9 +12,17 @@
 // 0x00406860: vsprintf of a literal format into `buffer`; returns `buffer`.
 char* __cdecl FormatString(char* buffer, const char* format, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
+    if (format == NULL) {
+        buffer[0] = '\0';
+        return buffer;
+    }
     va_list args;
     va_start(args, format);
-    vsprintf(buffer, format, args);
+    _vsnprintf(buffer, 512, format, args);
+    buffer[511] = '\0';
     va_end(args);
     return buffer;
 }
@@ -24,15 +32,20 @@ char* __cdecl FormatString(char* buffer, const char* format, ...)
 static char g_formatBuffer[0x100];  // 0x004116fc, the original buffer: the link binds it
 
 // Formats a string from the program's string table (e.g. an error message) into the caller's buffer.
-// ORIGINAL BUG: vsprintf has no length limit, so a long argument (such as a macro text) overruns a 512-byte caller buffer.
-// 0x00406880: loads string resource `id` (max 255 chars) into g_formatBuffer, formats it
-// with the variadic arguments into `buffer` (no bounds check, as in the original), returns `buffer`.
+// FIXED (was ORIGINAL BUG): use _vsnprintf capped at 512 bytes with explicit NUL termination so long arguments cannot overrun the caller buffer
+// 0x00406880: loads string resource `id` (max 255 chars) into g_formatBuffer, formats it into `buffer`, returns `buffer`.
 char* __cdecl FormatResourceString(char* buffer, UINT id, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
     va_list ap;
-    LoadStringA((HINSTANCE)0, id, g_formatBuffer, 0x100);
+    if (LoadStringA((HINSTANCE)0, id, g_formatBuffer, 0x100) == 0) {
+        g_formatBuffer[0] = '\0';
+    }
     va_start(ap, id);
-    vsprintf(buffer, g_formatBuffer, ap);
+    _vsnprintf(buffer, 512, g_formatBuffer, ap);
+    buffer[511] = '\0';
     va_end(ap);
     return buffer;
 }

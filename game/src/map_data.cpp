@@ -122,29 +122,42 @@ void MapData::Serialize(CArchive& ar)
         ar >> m_year;
         ar >> m_backing;
         ar >> m_count;
+        if (m_count < 0) m_count = 0;
+        else if (m_count > 300) m_count = 300;
+        if (m_timeOfDay < 0 || m_timeOfDay >= 5) m_timeOfDay = 0;
+        if (m_day < 0 || m_day >= 16) m_day = 0;
         for (int k = 0; k < 300; k++) {
             ar >> (CRoom*&)m_slots[k];
         }
         return;
     }
-    // ORIGINAL BUG: the old-format room count and the world width come from the file / the world, but the stack arrays
-    // below are fixed at 40 rooms and 256 skipped words. A file with more than 40 rooms, or a world wider than 8192
-    // pixels (256 * 32), writes past the end of these arrays and corrupts the stack.
+    // FIXED (was ORIGINAL BUG): support up to 300 old-format rooms (matching m_slots), discard any beyond 300
+    // while keeping the stream aligned, and skip world-width words without a fixed-size stack buffer.
     struct OldRoom {
         RECT rect;
         DWORD type;
-    } rooms[40];
-    DWORD skipped[256];
+    } rooms[300];
     ar >> m_field04;
     ar >> m_timeOfDay;
     ar >> m_backing;
-    ar >> m_count;
-    for (int i = 0; i < m_count; i++) {
-        ar.Read(&rooms[i].rect, sizeof(RECT));
-        ar >> rooms[i].type;
+    int savedCount = 0;
+    ar >> savedCount;
+    if (savedCount < 0) {
+        savedCount = 0;
     }
-    for (int i = 0; i < g_defaultEntityField10 / 32; i++) {  // one word per 32 pixels of world width, not used now
-        ar >> skipped[i];
+    m_count = savedCount > 300 ? 300 : savedCount;
+    for (int i = 0; i < savedCount; i++) {
+        OldRoom tmp;
+        ar.Read(&tmp.rect, sizeof(RECT));
+        ar >> tmp.type;
+        if (i < 300) {
+            rooms[i] = tmp;
+        }
+    }
+    int skipCount = g_defaultEntityField10 / 32;
+    for (int i = 0; i < skipCount; i++) {  // one word per 32 pixels of world width, not used now
+        DWORD dummy = 0;
+        ar >> dummy;
     }
     CBacterium bacteria[100];
     for (int k = 0; k < 100; k++) {
@@ -175,40 +188,54 @@ BOOL MapData::IsRunning()
     return m_running;
 }
 
-// Finds the height of the ground below x: from `room` (or the room at the top of the world at x) it follows the
-// doors in the room's floor downwards until it reaches a room of type 1 (outdoors), and returns that room's floor y at x.
-// Used by the "grnd" script command (src/macro.cpp).
-// ORIGINAL BUG: with room == NULL and no room covering (x, 0), RoomAt returns NULL and the next line dereferences it,
-// crashing the game. A script can trigger this with "grnd" at such an x.
-// LOGIC NOTE: the search does not stop when a deeper call finds ground: a later floor door's result replaces an
-// earlier one, so with several doors in a floor the last door's answer wins.
-// 0x0042fe90
-int MapData::FindGroundY(int x, CRoom* room)
+static int FindGroundYImpl(MapData* map, int x, CRoom* room, int depth)
 {
+    int y = g_defaultEntityField14 / 3;  // a third of the world height when no ground is found
+    if (depth > 300) {
+        return y;
+    }
     CRoom* current = room;
-    if (room == NULL) {
-        current = RoomAt(x, 0);
+    if (current == NULL) {
+        current = map->RoomAt(x, 0);
+        if (current == NULL) {
+            return y;
+        }
     }
     int count = current->GetDoorCount(3);  // side 3: doors in the floor (0 left, 1 right, 2 ceiling, 3 floor)
     int i = 0;
-    int y = g_defaultEntityField14 / 3;  // a third of the world height when no ground is found
     if (0 < count) {
         CRoom* below;
         while (true) {
             CDoor* door = current->GetDoor(3, &i);
-            below = (CRoom*)m_slots[door->m_link];
-            if (*below->GetType() == 1) {
-                break;
+            if (door != NULL && door->m_link >= 0 && door->m_link < 300) {
+                below = (CRoom*)map->m_slots[door->m_link];
+                if (below != NULL && below != current) {
+                    if (*below->GetType() == 1) {
+                        return below->GetFloorY(x, 0, NULL, NULL);
+                    }
+                    y = FindGroundYImpl(map, x, below, depth + 1);
+                }
             }
-            y = FindGroundY(x, below);
             i = i + 1;
             if (count <= i) {
                 return y;
             }
         }
-        y = below->GetFloorY(x, 0, NULL, NULL);
     }
     return y;
+}
+
+// Finds the height of the ground below x: from `room` (or the room at the top of the world at x) it follows the
+// doors in the room's floor downwards until it reaches a room of type 1 (outdoors), and returns that room's floor y at x.
+// Used by the "grnd" script command (src/macro.cpp).
+// FIXED (was ORIGINAL BUG): return the fallback height if RoomAt(x, 0) is NULL, validate door links, and bound
+// recursion depth so cyclic floor links cannot overflow the stack.
+// LOGIC NOTE: the search does not stop when a deeper call finds ground: a later floor door's result replaces an
+// earlier one, so with several doors in a floor the last door's answer wins.
+// 0x0042fe90
+int MapData::FindGroundY(int x, CRoom* room)
+{
+    return FindGroundYImpl(this, x, room, 0);
 }
 
 // Finds which room slot contains the point (x wrapped round the world). Where rooms overlap the lowest slot wins.
@@ -295,15 +322,23 @@ void MapData::UpdateRooms()
 // 0x004302b0
 CRoom* MapData::NewRoom(int slot)
 {
+    if (slot < 0 || slot >= 300) {
+        return NULL;
+    }
     try {
+        bool hadRoom = (m_slots[slot] != NULL);
         delete m_slots[slot];
+        m_slots[slot] = NULL;
         CRoom* room = new CRoom;
         m_slots[slot] = room;
         room->m_id = slot;
         room->m_map = this;
-        m_count++;
+        if (!hadRoom) {
+            m_count++;
+        }
     } catch (CException* e) {
         e->ReportError(0, 0);
+        e->Delete();
     }
     return (CRoom*)m_slots[slot];
 }
@@ -313,6 +348,9 @@ CRoom* MapData::NewRoom(int slot)
 // 0x00430360
 void MapData::DeleteRoom(int slot)
 {
+    if (slot < 0 || slot >= 300) {
+        return;
+    }
     try {
         CRoom* room = (CRoom*)m_slots[slot];
         if (room == NULL) {
@@ -321,13 +359,15 @@ void MapData::DeleteRoom(int slot)
         delete room;
         m_slots[slot] = NULL;
         // the objects that were in the room find their limits again
-        // ORIGINAL BUG: the do/while takes the first object before testing the position, so an empty object map faults
-        // (deleting a room in a world with no objects crashes).
+        // FIXED (was ORIGINAL BUG): test pos != NULL before calling GetNextAssoc so an empty g_objects does not fault.
         POSITION pos = g_objects.GetStartPosition();
-        do {
+        while (pos != NULL) {
             DWORD handle;
             Object* object;
             g_objects.GetNextAssoc(pos, handle, object);
+            if (object == NULL) {
+                continue;
+            }
             if (object->m_value1ec == NULL && object->m_value14 != 3) {
                 object->UpdateLimits();
             }
@@ -344,10 +384,13 @@ void MapData::DeleteRoom(int slot)
                     creature->m_room260 = RoomAt(creature->m_point258.x, creature->m_point258.y);
                 }
             }
-        } while (pos != NULL);
+        }
         int count = g_handleObjects.GetSize();
         for (int i = 0; i < count; i++) {
             Object* object = (Object*)g_handleObjects.GetAt(i);
+            if (object == NULL) {
+                continue;
+            }
             if (object->m_value1ec == NULL && object->m_value14 != 3) {
                 object->UpdateLimits();
             }
@@ -358,6 +401,7 @@ void MapData::DeleteRoom(int slot)
         m_count--;
     } catch (CException* e) {
         e->ReportError(0, 0);
+        e->Delete();
     }
 }
 
@@ -407,14 +451,20 @@ BOOL MapData::CanSee(int x1, int y1, int x2, int y2, int permeability, int range
         }
         if (target != NULL) {
             // from room to room through the doors the line leaves by
+            int steps = 0;
             while (room != target) {
+                if (++steps > 300 || room == NULL) {
+                    return FALSE;
+                }
                 int position;
-                // ORIGINAL BUG: FindExit returns side 4 (and position -1) when the line meets no edge, and that is
-                // passed straight to DoorAt, which then reads m_doors[4], one past the end of the four door arrays
-                // (the bytes of m_type and the following fields). What comes back is unpredictable.
+                // FIXED (was ORIGINAL BUG): check that FindExit returned a valid side (0..3) before calling DoorAt,
+                // and validate door->m_link before indexing m_slots.
                 int side = room->FindExit(x1, y1, x2, y2, &position);  // the wall the line leaves by, and where
+                if (side < 0 || side > 3) {
+                    return FALSE;
+                }
                 CDoor* door = room->DoorAt(side, position);
-                if (door == NULL) {
+                if (door == NULL || door->m_link < 0 || door->m_link >= 300) {
                     return FALSE;
                 }
                 visible = door->m_flags >= permeability;
@@ -442,7 +492,7 @@ BOOL MapData::CanSee(int x1, int y1, int x2, int y2, int permeability, int range
                 }
                 WrapX(&x1);
                 room = (CRoom*)m_slots[door->m_link];
-                if (!visible) {
+                if (!visible || room == NULL) {
                     return FALSE;
                 }
             }
@@ -475,47 +525,61 @@ CArchive& __stdcall operator>>(CArchive& ar, MapData*& pOb)
 // in the room it is in. The chance grows when the population is large (over half the MaxNorns setting).
 // LOGIC NOTE: maxNorns / population is integer division, so the odds move in coarse steps: 1 in 251 while the
 // population is above half of MaxNorns and up to MaxNorns, then 1 in 1 (every call) once it is above MaxNorns.
-// ORIGINAL QUIRK: it uses the global g_map rather than `this` (the same object in practice).
+// FIXED (was ORIGINAL QUIRK): use `this->RoomAt(x, y)` rather than global `g_map`.
 // 0x00430080
 void MapData::Update430080()
 {
-    if (g_creatures.GetSize() == 0) {
+    if (g_creatures.GetSize() == 0 || g_app == NULL) {
         return;
     }
     int chance = 500;
     int maxNorns = *(int*)(g_app + 0xb48);  // the application's MaxNorns setting
-    if (maxNorns / 2 < g_creatureList.GetSize()) {
+    if (g_creatureList.GetSize() > 0 && maxNorns > 0 && maxNorns / 2 < g_creatureList.GetSize()) {
         chance = maxNorns / g_creatureList.GetSize() * 250;
     }
+    if (chance < 0) {
+        chance = 0;
+    }
     Object* creature = (Object*)g_creatures.GetAt(RandomRange(g_creatures.GetSize()));
+    if (creature == NULL) {
+        return;
+    }
     int y = creature->Slota4();
     int x = creature->Slota0();
-    CRoom* room = g_map->RoomAt(x, y);
+    CRoom* room = RoomAt(x, y);
     if (RandomRange(chance + 1) == 0 && room != NULL) {
         room->GetBacteria()[RandomRange(100)].Infect(reinterpret_cast<Creature*>(creature));
     }
 }
 
-// How far (signed, round the world) the creature is from a usable lift on the given side; -1 when none.
-// ORIGINAL BUG: it does not keep the nearest lift: each matching lift overwrites `distance`, so the answer is for
-// whichever matching lift comes last in g_objects' hash order. A creature can be sent towards a far lift.
-// ORIGINAL QUIRK: the left / right test compares x positions directly, without wrapping round the world, while the
-// distance itself is wrapped (WorldDeltaX), so near the world's seam a lift can be put on the wrong side.
+// How far (round the world) the creature is from the nearest usable lift on the given side; -1 when none.
+// FIXED (was ORIGINAL BUG): keep the smallest distance across all matching lifts instead of overwriting with the last one.
+// FIXED (was ORIGINAL QUIRK): determine left/right using wrapped signed WorldDeltaX instead of raw x comparison.
 // 0x0042ff40
 int __stdcall FindLiftDistance(int side, Creature* creature)
 {
+    if (creature == NULL || creature->m_limbs[0] == NULL) {
+        return -1;
+    }
     int distance = 0x7fffffff;
     POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
         DWORD handle;
         Object* object;
         g_objects.GetNextAssoc(pos, handle, object);
+        if (object == NULL || object->m_killed) {
+            continue;
+        }
         if (object->m_classifier.m_ids != 0x20a || object->m_vars[2] != 0) {  // 0x20a: a lift (genus 10)
             continue;
         }
         if (creature->m_limbs[0]->m_field14 <= object->Slota4() && creature->CanSee(object, 300)) {
-            if ((side == 0 && object->GetCentre().x < creature->m_x) || (side == 1 && creature->m_x < object->GetCentre().x)) {
-                distance = WorldDeltaX(creature->m_x, object->GetCentre().x, TRUE);
+            int dx = WorldDeltaX(object->GetCentre().x, creature->m_x, FALSE);
+            if ((side == 0 && dx < 0) || (side == 1 && dx > 0)) {
+                int absDist = dx < 0 ? -dx : dx;
+                if (absDist < distance) {
+                    distance = absDist;
+                }
             }
         }
     }

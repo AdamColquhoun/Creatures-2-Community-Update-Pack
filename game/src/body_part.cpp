@@ -81,6 +81,11 @@ void BodyPart::Serialize(CArchive& ar)
     }
     m_field24 = *(int*)ar.m_lpBufCur;
     ar.m_lpBufCur = ar.m_lpBufCur + 4;
+    if (m_field24 < 0) {
+        m_field24 = 0;
+    } else if (m_field24 > 9) {
+        m_field24 = 9;
+    }
 }
 
 // Works out which of the part's 10 sprite frames to show. Each part's sprite file holds 4 side views facing one way
@@ -107,6 +112,11 @@ void BodyPart::UpdateFrame(int mode)
         if (m_field20 == 5) {
             m_field24 = 9;
         }
+    }
+    if (m_field24 < 0) {
+        m_field24 = 0;
+    } else if (m_field24 > 9) {
+        m_field24 = 9;
     }
     m_flag8 = m_flag9 + (char)m_field24;  // the frame shown = the part's first frame in the gallery + the offset
 }

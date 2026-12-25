@@ -100,8 +100,9 @@ BOOL CLauncherApp::InitInstance()
     }
 
     static CSplashDlg splash;
+    if (!splash.Create(CSplashDlg::IDD))
+        return FALSE;
     m_pMainWnd = &splash;
-    splash.Create(CSplashDlg::IDD);
     splash.SetWindowText(kAppTitle);
 
     try {
@@ -109,14 +110,15 @@ BOOL CLauncherApp::InitInstance()
         CFileException error;
         splash.m_version.ShowWindow(SW_HIDE);
         if (versionFile.Open(kVersionFile, CFile::modeRead, &error)) {
-            char version[256];
-            // ORIGINAL BUG: ReadString's NULL (empty file) is not checked: the uninitialised buffer is shown
-            versionFile.ReadString(version, sizeof version);
-            splash.SetVersionText(version);
+            char version[256] = "";
+            // FIXED (was ORIGINAL BUG): check ReadString's return value so an empty file does not show uninitialised data
+            if (versionFile.ReadString(version, sizeof version) != NULL)
+                splash.SetVersionText(version);
         }
     } catch (CFileException* e) {
-        // ORIGINAL BUG: the caught exception is never deleted (no e->Delete())
+        // FIXED (was ORIGINAL BUG): delete the caught MFC exception to prevent leaking it
         e->ReportError();
+        e->Delete();
     }
     return TRUE;
 }
@@ -139,23 +141,27 @@ BOOL CLauncherApp::OnIdle(LONG lCount)
             CRegistry registry(kRegistryCompany, kRegistryProduct, kRegistryVersion);
             if (IsGameRunning()) {
                 AfxMessageBox(IDS_ALREADY_RUNNING, MB_ICONEXCLAMATION);
-                m_pMainWnd->UpdateWindow();
+                if (m_pMainWnd != NULL)
+                    m_pMainWnd->UpdateWindow();
             } else {
-                DWORD crashed;
+                DWORD crashed = 0;
                 registry.GetDword(TRUE, kCrashDetector, &crashed, 0);
                 if (crashed) {
                     AfxMessageBox(IDS_GAME_CRASHED, MB_ICONEXCLAMATION);
-                    m_pMainWnd->UpdateWindow();
+                    if (m_pMainWnd != NULL)
+                        m_pMainWnd->UpdateWindow();
                 }
                 BeginWaitCursor();
-                // ORIGINAL QUIRK: bitwise & of bool and BOOL: the game starts after a failed applet; a TRUE other than 1 fails
-                BOOL started = RunApplets() & StartGame();
+                // FIXED (was ORIGINAL QUIRK): use logical && instead of bitwise & so a failed applet does not start
+                // the game and any nonzero BOOL from StartGame succeeds
+                BOOL started = RunApplets() && StartGame();
                 EndWaitCursor();
                 if (!started)
                     AfxMessageBox(IDS_STARTUP_FAILED, MB_ICONEXCLAMATION);
             }
         }
-        m_pMainWnd->DestroyWindow();
+        if (m_pMainWnd != NULL)
+            m_pMainWnd->DestroyWindow();
         PostQuitMessage(0);
     }
     return CWinApp::OnIdle(lCount);
@@ -170,21 +176,42 @@ bool CLauncherApp::RunApplets()
         return false;
 
     DWORD length = list.GetLength();
-    char* text = new char[length];
+    if (length == 0)
+        return true;
+    if (length > 16UL * 1024UL * 1024UL)
+        return false;
+    char* text = new char[length + 1];
     if (text == NULL)
         return false;
-    CArchive archive(&list, CArchive::load);
-    archive.Read(text, length);
-
     bool allFinished = true;
-    // ORIGINAL BUG: the text is not NUL-terminated: after a final '|' strchr runs past the buffer and runs what it finds
-    // ORIGINAL QUIRK: text after the last '|' is ignored
-    char* separator;
-    for (char* entry = text; (separator = strchr(entry, kAppletSeparator)) != NULL; entry = separator + 1) {
-        *separator = '\0';
-        CFileStatus status;
-        if (CFile::GetStatus(entry, status))
-            allFinished &= RunAndWait(entry);
+    try {
+        CArchive archive(&list, CArchive::load);
+        UINT bytesRead = archive.Read(text, length);
+        if (bytesRead > length)
+            bytesRead = length;
+        text[bytesRead] = '\0';
+
+        // FIXED (was ORIGINAL BUG): allocate length + 1 and NUL-terminate text so strchr never runs past the buffer
+        // FIXED (was ORIGINAL QUIRK): also handle a trailing entry without a final '|' separator
+        char* entry = text;
+        while (*entry != '\0') {
+            char* separator = strchr(entry, kAppletSeparator);
+            if (separator != NULL)
+                *separator = '\0';
+            if (*entry != '\0') {
+                CFileStatus status;
+                if (CFile::GetStatus(entry, status)) {
+                    if (!RunAndWait(entry))
+                        allFinished = false;
+                }
+            }
+            if (separator == NULL)
+                break;
+            entry = separator + 1;
+        }
+    } catch (...) {
+        delete[] text;
+        throw;
     }
     delete[] text;
     return allFinished;
@@ -208,16 +235,21 @@ BOOL CLauncherApp::StartGame()
 // 0x00402c50
 BOOL CLauncherApp::RunAndWait(LPCSTR path)
 {
+    if (path == NULL || path[0] == '\0')
+        return FALSE;
     STARTUPINFO startup = {sizeof(STARTUPINFO)};
     // ORIGINAL QUIRK: size and show state are ignored, dwFlags sets neither STARTF_USESIZE nor STARTF_USESHOWWINDOW
     startup.dwXSize = kIgnoredWindowSize;
     startup.dwYSize = kIgnoredWindowSize;
     startup.wShowWindow = SW_SHOW;
-    PROCESS_INFORMATION process;
+    PROCESS_INFORMATION process = {0};
     if (!CreateProcess(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
         return FALSE;
-    // ORIGINAL BUG: the process and thread handles are never closed
-    return WaitForSingleObject(process.hProcess, kStartTimeout) == WAIT_OBJECT_0;
+    // FIXED (was ORIGINAL BUG): close both process and thread handles after waiting
+    BOOL finished = (WaitForSingleObject(process.hProcess, kStartTimeout) == WAIT_OBJECT_0);
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return finished;
 }
 
 // TRUE when Creatures 2 is already running (its named mutex exists).

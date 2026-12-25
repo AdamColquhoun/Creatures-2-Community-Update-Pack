@@ -19,7 +19,7 @@ class Creature;
 class Object;
 
 // Globals the document reads or updates.
-extern int g_buildNumber;          // 0x00480520 atoi("37")
+extern int g_buildNumber;          // 0x00480520 atoi("38")
 extern DWORD g_nextSpeakTick;      // 0x004805bc the speech toolbar's text is said again from this tick on
 extern int g_mutationCount;        // 0x00479c28 (0x80bc "Reset mutation counter")
 extern int g_forcedExpression;     // 0x00470b58 -1 (none) when a document is constructed; 0x80e6 cycles it 0 .. 5, -1

@@ -17,13 +17,15 @@
 
 static const char kThemesKey[] = "Themes";
 static const UINT IDS_DEFAULT_THEME = 0x190f;  // name of the theme made when the registry holds none
-static const int kDefaultThemeSlots = 4;
+static const int kDefaultThemeSlots = 6;
 
 // Reads every theme from the "Themes" registry key (creating it if needed); makes a default theme if there is none.
 // 0x00405680
 BOOL CThemeList::Load(HKEY settings)
 {
-    int defaults[kDefaultThemeSlots] = {-1, -1, -1, -1};
+    if (settings == NULL)
+        return FALSE;
+    int defaults[kDefaultThemeSlots] = {-1, -1, -1, -1, -1, -1};
     HKEY key;
     DWORD disposition;
     if (RegCreateKeyEx(settings, kThemesKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ, NULL, &key, &disposition)
@@ -38,8 +40,8 @@ BOOL CThemeList::Load(HKEY settings)
     {
         char name[64];
         char value[64];
-        DWORD nameSize = sizeof name;
-        DWORD valueSize = sizeof value;
+        DWORD nameSize = sizeof name - 1;
+        DWORD valueSize = sizeof value - 1;
         DWORD type;
         int count = 0;
         for (DWORD index = 0;
@@ -48,20 +50,21 @@ BOOL CThemeList::Load(HKEY settings)
         {
             if (type == REG_SZ || type == REG_EXPAND_SZ)
             {
+                name[nameSize < sizeof name ? nameSize : sizeof name - 1] = '\0';
+                value[valueSize < sizeof value ? valueSize : sizeof value - 1] = '\0';
                 m_names.SetAtGrow(count, name);
                 m_values.SetAtGrow(count, value);
                 count++;
             }
-            nameSize = sizeof name;
-            valueSize = sizeof value;
+            nameSize = sizeof name - 1;
+            valueSize = sizeof value - 1;
         }
     }
     RegCloseKey(key);
 
     if (m_names.GetSize() <= 0)
     {
-        // ORIGINAL QUIRK: the default theme gets 4 empty slots although the page plots 6 ("-1|-1|-1|-1|"); GetValues
-        // leaves the last two at -1 anyway.
+        // FIXED (was ORIGINAL QUIRK): initialise all 6 empty slots matching the biochemistry page's 6 graph slots
         CString name;
         name.LoadString(IDS_DEFAULT_THEME);
         Add(name, defaults, kDefaultThemeSlots);
@@ -73,6 +76,8 @@ BOOL CThemeList::Load(HKEY settings)
 // 0x00405840
 BOOL CThemeList::Save(HKEY settings)
 {
+    if (settings == NULL)
+        return FALSE;
     HKEY key;
     DWORD disposition;
     if (RegCreateKeyEx(settings, kThemesKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, NULL, &key, &disposition)
@@ -95,11 +100,8 @@ BOOL CThemeList::Save(HKEY settings)
     }
     for (int i = 0; i < m_names.GetSize(); i++)
     {
-        // ORIGINAL BUG: the data size is the string length without its terminating zero, so the value is stored
-        // unterminated. Load reads it back into a reused 64-byte buffer and ignores the returned length, so stray bytes
-        // (left from the previous, longer theme or from the stack) can follow the last '|'. GetValues stops after the
-        // fields it wants, so the graph is not affected, but the stray text is saved again with the theme.
-        RegSetValueEx(key, m_names[i], 0, REG_SZ, (const BYTE*)(LPCSTR)m_values[i], m_values[i].GetLength());
+        // FIXED (was ORIGINAL BUG): include the terminating NUL byte in the REG_SZ data length (and NUL-terminate on Load)
+        RegSetValueEx(key, m_names[i], 0, REG_SZ, (const BYTE*)(LPCSTR)m_values[i], m_values[i].GetLength() + 1);
     }
     RegCloseKey(key);
     return TRUE;
@@ -109,6 +111,8 @@ BOOL CThemeList::Save(HKEY settings)
 // 0x00405940
 CString CThemeList::GetName(int index) const
 {
+    if (index < 0 || index >= m_names.GetSize())
+        return CString();
     return m_names.GetAt(index);
 }
 
@@ -116,16 +120,21 @@ CString CThemeList::GetName(int index) const
 // 0x00405960
 void CThemeList::GetValues(int index, int* values, int count) const
 {
+    if (values == NULL || count <= 0)
+        return;
     CString field;
     CString text;
     for (int i = 0; i < count; i++)
         values[i] = -1;
 
+    if (index < 0 || index >= m_values.GetSize())
+        return;
     text = m_values.GetAt(index);
     for (int i = 0; i < count && text.GetLength() != 0; i++)
     {
         field = text.SpanExcluding("|");
-        text = text.Right(text.GetLength() - field.GetLength() - 1);
+        int remain = text.GetLength() - field.GetLength() - 1;
+        text = remain > 0 ? text.Right(remain) : "";
         values[i] = atoi(field);
     }
 }
@@ -138,10 +147,13 @@ int CThemeList::Add(CString name, const int* values, int count)
     int index = m_names.GetSize();
     m_names.SetAtGrow(index, name);
     m_values.SetAtGrow(index, "");
-    for (int i = 0; i < count; i++)
+    if (values != NULL)
     {
-        field.Format("%d|", values[i]);
-        m_values[index] += field;
+        for (int i = 0; i < count; i++)
+        {
+            field.Format("%d|", values[i]);
+            m_values[index] += field;
+        }
     }
     return index;
 }
@@ -150,6 +162,8 @@ int CThemeList::Add(CString name, const int* values, int count)
 // 0x00405b90
 void CThemeList::SetValues(int index, const int* values, int count)
 {
+    if (index < 0 || index >= m_values.GetSize() || values == NULL)
+        return;
     CString field;
     m_values[index].Empty();
     for (int i = 0; i < count; i++)
@@ -163,6 +177,9 @@ void CThemeList::SetValues(int index, const int* values, int count)
 // 0x00405c30
 void CThemeList::Remove(int index)
 {
+    if (index < 0 || index >= m_names.GetSize())
+        return;
     m_names.RemoveAt(index);
-    m_values.RemoveAt(index);
+    if (index < m_values.GetSize())
+        m_values.RemoveAt(index);
 }

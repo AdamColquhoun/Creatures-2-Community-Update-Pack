@@ -123,9 +123,8 @@ void Object::Init()
     m_value20 = 0;
     m_value1c = 0;
     m_value24 = g_defaultEntityField10;
-    // ORIGINAL QUIRK: the bottom limit starts at the world width, not the height (g_defaultEntityField14). The
-    // width is larger, so the limit is simply generous; UpdateLimits replaces it anyway.
-    m_value28 = g_defaultEntityField10;
+    // FIXED (was ORIGINAL QUIRK): use world height (g_defaultEntityField14) rather than width for the bottom limit.
+    m_value28 = g_defaultEntityField14;
     m_value2c = 0;
     m_value34 = 0;
     m_gallery = NULL;
@@ -216,9 +215,8 @@ Object::~Object()
     //  - prologue: SEH frame (ExceptionList, handler 0x00461313, state = 1)
     //  - this->vfptr = Object_vftable (0x00464948), before the body runs
     if (m_sound >= 0) {
-        // ORIGINAL QUIRK: the sound handle is passed as the "fade" argument, so the fade flag is whatever the
-        // handle number happens to be (0 only for handle 0). Harmless: the sound stops either way.
-        this->StopSound(m_sound);
+        // FIXED (was ORIGINAL QUIRK): pass 0 (immediate stop, no fade) instead of the sound handle as the fade flag.
+        this->StopSound(0);
     }
     if (m_gallery != NULL) {
         ReleaseBacking(m_gallery);
@@ -286,10 +284,16 @@ int Object::GetGenusIndex()
 // 0x0043a770
 const char* Object::Slotc0(const char* text, int a)
 {
-    // LOGIC NOTE: assumes the text has a ']'; there is no end-of-string check (the script reader supplies it).
-    while (*text++ != ']')
-        ;
-    return text + 1;
+    if (text == NULL) {
+        return NULL;
+    }
+    while (*text != '\0' && *text != ']') {
+        text++;
+    }
+    if (*text == ']') {
+        return text[1] != '\0' ? text + 2 : text + 1;
+    }
+    return text;
 }
 
 // Pose script command for a plain Object: nothing to do; reports success.
@@ -339,7 +343,9 @@ void Object::StopSound(int fade)
 void Object::CancelSound()
 {
     if (m_sound >= 0) {
-        g_objectSounds->Stop(m_sound, 0);
+        if (g_objectSounds != NULL) {
+            g_objectSounds->Stop(m_sound, 0);
+        }
         m_sound = -1;
         if (m_value40 == 0) {
             m_value3c = 0;
@@ -433,7 +439,7 @@ void __cdecl Object::ForgetAll(Object* object)
         Object* other;
         g_objects.GetNextAssoc(pos, handle, other);
         if (other == NULL) {
-            break;
+            continue;
         }
         if (other->m_killed) {
             continue;
@@ -473,7 +479,9 @@ void __cdecl Object::DeleteKilled(BOOL force)
             int count = g_handleObjects.GetSize();
             for (int i = 0; i < count;) {
                 Object* object = (Object*)g_handleObjects[i];
-                if (!object->m_killed) {
+                if (object == NULL) {
+                    i++;
+                } else if (!object->m_killed) {
                     object->m_handle = i | 0x80000000;
                     i++;
                 } else {
@@ -495,15 +503,18 @@ Object* __cdecl Object::FindByHandle(DWORD handle)
     Object* object;
 
     if (handle & 0x80000000) {
-        // ORIGINAL BUG: the index is not checked against the array size. A stale high-bit handle kept from before
-        // DeleteKilled closed up g_handleObjects reads past its end, or finds whichever object now has that index.
-        object = (Object*)g_handleObjects[handle & 0x7fffffff];
-        if (object->m_killed) {
+        // FIXED (was ORIGINAL BUG): range-check the index against g_handleObjects.GetSize() before indexing.
+        int index = (int)(handle & 0x7fffffff);
+        if (index < 0 || index >= g_handleObjects.GetSize()) {
+            return NULL;
+        }
+        object = (Object*)g_handleObjects[index];
+        if (object == NULL || object->m_killed) {
             return NULL;
         }
         return object;
     }
-    if (g_objects.Lookup(handle, object) && !object->m_killed) {
+    if (g_objects.Lookup(handle, object) && object != NULL && !object->m_killed) {
         return object;
     }
     return NULL;
@@ -525,7 +536,7 @@ void Object::AddToUpdateList()
 // 0x0043a830
 void Object::RemoveFromUpdateList()
 {
-    if ((m_flags & 0x80) && m_updateIndex != -1 && g_updateList.GetSize() != 0) {
+    if ((m_flags & 0x80) && m_updateIndex >= 0 && m_updateIndex < g_updateList.GetSize()) {
         g_updateList.RemoveAt(m_updateIndex, 1);
         int count = g_updateList.GetSize();
         for (int i = m_updateIndex; i < count; i++)
@@ -565,7 +576,7 @@ void Object::Forget(Object* object)
 // 0x00441230
 BOOL Object::Overlaps(Object* other)
 {
-    if (this == other) {
+    if (other == NULL || this == other) {
         return FALSE;
     }
 
@@ -594,6 +605,14 @@ BOOL Object::Overlaps(Object* other)
 // 0x0043a090
 void Object::GetSoundLevels(int* attenuation, int* pan)
 {
+    if (attenuation == NULL || pan == NULL) {
+        return;
+    }
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        *attenuation = -5000;
+        *pan = 0;
+        return;
+    }
     int x = Slota0();
     int y = Slota4();
     ViewCamera* camera = g_mainView->m_camera;
@@ -608,6 +627,12 @@ void Object::GetSoundLevels(int* attenuation, int* pan)
         dx = dx - g_defaultEntityField10;
     }
     int width = camera->m_view.right - camera->m_view.left;
+    int height = bottom - top;
+    if (width <= 0 || height <= 0) {
+        *attenuation = -5000;
+        *pan = 0;
+        return;
+    }
     int dy = y - (top + bottom) / 2;
     // half a view width off centre gives a pan of 2500
     int panValue = (dx * 5000) / width;
@@ -628,7 +653,6 @@ void Object::GetSoundLevels(int* attenuation, int* pan)
     } else {
         dx = dx - width / 2;
     }
-    int height = bottom - top;
     if (dy < height / 2) {
         dy = 0;
     } else {
@@ -647,6 +671,9 @@ void Object::GetSoundLevels(int* attenuation, int* pan)
 // 0x0043a1d0
 int Object::GetAudibility()
 {
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return 0;
+    }
     RECT view = g_mainView->m_camera->m_view;
     RECT bound;
     GetBound(&bound);
@@ -671,11 +698,9 @@ int Object::GetAudibility()
     if (nearRect.top < 0) {
         nearRect.top = 0;
     }
-    // ORIGINAL QUIRK: the bottom is clamped to the world width rather than its height (g_defaultEntityField14);
-    // the width is the larger, so the clamp never has any effect. The right edge is not wrapped either, but
-    // WorldRectsOverlap copes with a rectangle that runs past the width.
-    if (g_defaultEntityField10 < nearRect.bottom) {
-        nearRect.bottom = g_defaultEntityField10;
+    // FIXED (was ORIGINAL QUIRK): clamp nearRect.bottom to world height (g_defaultEntityField14), not world width.
+    if (g_defaultEntityField14 < nearRect.bottom) {
+        nearRect.bottom = g_defaultEntityField14;
     }
 
     return WorldRectsOverlap(&bound, &nearRect) ? 2 : 0;
@@ -687,7 +712,7 @@ int Object::GetAudibility()
 // 0x0043a2c0
 void Object::UpdateSound()
 {
-    if (m_value3c != 0) {
+    if (m_value3c != 0 && g_objectSounds != NULL) {
         if (m_sound < 0) {
             if (GetAudibility()) {
                 int attenuation, pan, handle;
@@ -737,6 +762,9 @@ void Object::PlaySound(unsigned int id, int mode)
 // 0x00441020
 void Object::StartSound(unsigned int id, int loop)
 {
+    if (g_objectSounds == NULL) {
+        return;
+    }
     if (GetAudibility()) {
         int attenuation, pan, handle;
         GetSoundLevels(&attenuation, &pan);
@@ -772,14 +800,16 @@ int Object::TestMoveX(int* delta, int x, int y, int flags, BOOL* wall)
         return 1;
     }
     int result = 0;
-    if (*delta == 0) {
+    if (delta == NULL || *delta == 0) {
         return 0;
     }
     RECT bound;
     GetBound(&bound);
-    *wall = FALSE;
+    BOOL localWall = FALSE;
+    BOOL* wallOut = wall != NULL ? wall : &localWall;
+    *wallOut = FALSE;
     int permeability = 0;
-    CRoom* room = g_map->RoomAt(x, y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(x, y) : NULL;
     int from = x;
     int side;
     int edge;
@@ -795,10 +825,10 @@ int Object::TestMoveX(int* delta, int x, int y, int flags, BOOL* wall)
             if (m_value14 != 3) {
                 edge = room->GetRect()->left;
                 if ((flags & 2) != 0) {
-                    found = room->GetEdge(x, y, 0, wall);
+                    found = room->GetEdge(x, y, 0, wallOut);
                 }
             }
-            if (*wall == 0) {
+            if (*wallOut == 0) {
                 CDoor* door = room->DoorAt(side, y);
                 if (door != NULL) {
                     permeability = door->m_flags;
@@ -818,10 +848,10 @@ int Object::TestMoveX(int* delta, int x, int y, int flags, BOOL* wall)
             if (m_value14 != 3) {
                 edge = room->GetRect()->right;
                 if ((flags & 2) != 0) {
-                    found = room->GetEdge(x, y, 1, wall);
+                    found = room->GetEdge(x, y, 1, wallOut);
                 }
             }
-            if (*wall == 0) {
+            if (*wallOut == 0) {
                 CDoor* door = room->DoorAt(side, y);
                 if (door != NULL) {
                     permeability = door->m_flags;
@@ -861,10 +891,7 @@ int Object::TestMoveX(int* delta, int x, int y, int flags, BOOL* wall)
             return result;
         }
     } else {
-        if (side != 1) {
-            return result;
-        }
-        // ORIGINAL QUIRK: the `side != 1` test just above can never succeed here (side is 0 or 1).
+        // FIXED (was ORIGINAL QUIRK): removed dead `if (side != 1)` branch (side is always 1 here).
         if (*delta + from < edge) {
             return result;
         }
@@ -887,14 +914,16 @@ int Object::TestMoveX(int* delta, int x, int y, int flags, BOOL* wall)
 int Object::TestMoveY(int* delta, int x, int y, int flags, BOOL* floor)
 {
     int result = 0;
-    if (*delta == 0) {
+    if (delta == NULL || *delta == 0) {
         return 0;
     }
     RECT bound;
     GetBound(&bound);
-    *floor = FALSE;
+    BOOL localFloor = FALSE;
+    BOOL* floorOut = floor != NULL ? floor : &localFloor;
+    *floorOut = FALSE;
     BYTE permeability = 0;
-    CRoom* room = g_map->RoomAt(x, y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(x, y) : NULL;
     int from = y;
     BOOL exact = (flags & 1) != 0;
     int side, edge;
@@ -908,7 +937,7 @@ int Object::TestMoveY(int* delta, int x, int y, int flags, BOOL* floor)
         if (room != NULL && m_value14 != 3 && (m_flags & 0x40)) {
             edge = room->GetRect()->bottom;
             if (flags & 2) {
-                found = room->GetFloorY(x, y, floor, NULL);
+                found = room->GetFloorY(x, y, floorOut, NULL);
             }
         }
     } else {
@@ -922,7 +951,7 @@ int Object::TestMoveY(int* delta, int x, int y, int flags, BOOL* floor)
         }
     }
     if (room != NULL) {
-        if (*floor) {
+        if (*floorOut) {
             edge = found;
             permeability = *room->GetValue70();
         } else {
@@ -953,6 +982,9 @@ int Object::TestMoveY(int* delta, int x, int y, int flags, BOOL* floor)
 // 0x0043c7d0
 BOOL Object::FindFloorTop(int* top)
 {
+    if (g_map == NULL || top == NULL) {
+        return FALSE;
+    }
     RECT bound;
     GetBound(&bound);
 
@@ -1034,6 +1066,9 @@ void Object::Handle14(void* message)
 // 0x00441150
 BOOL Object::CanSee(Object* other, int range)
 {
+    if (other == NULL || g_map == NULL) {
+        return FALSE;
+    }
     if (range == -1) {
         range = m_value1e8;
     }
@@ -1076,6 +1111,9 @@ Object* Object::FindObjectUnder(DWORD mask, DWORD value)
         // RECONSTRUCTION NOTE: the pointer is a SimpleObject-derived class; +0x218 is its sprite (m_part), +0x250 /
         // +0x254 the tip offset within the sprite (fields of the pointer class, not reconstructed)
         BYTE* part = *reinterpret_cast<BYTE**>(pointer + 0x218);
+        if (part == NULL) {
+            return NULL;
+        }
         hot.x = *reinterpret_cast<int*>(part + 0x10) + *reinterpret_cast<int*>(pointer + 0x250);
         hot.y = *reinterpret_cast<int*>(part + 0x14) + *reinterpret_cast<int*>(pointer + 0x254);
     } else {
@@ -1090,7 +1128,7 @@ Object* Object::FindObjectUnder(DWORD mask, DWORD value)
         Object* other;
         g_objects.GetNextAssoc(pos, handle, other);
         if (other == NULL)
-            break;
+            continue;
         if (other->m_killed)
             continue;
         if (other != this && (other->m_flags & mask) == value && bestPlane < other->Slot94()) {
@@ -1118,15 +1156,14 @@ BOOL Object::IsUnreferenced()
         DWORD handle;
         Object* other;
         g_objects.GetNextAssoc(pos, handle, other);
-        if (other == NULL) break;
+        if (other == NULL) continue;
         if (other->m_killed) continue;
         if (other->RefersTo(this)) return FALSE;
     }
-    // ORIGINAL BUG: the first g_macroCount slots, not the live macros: g_macros can hold a free (NULL) slot below the
-    // count (a macro that ended), and Macro::RefersTo then reads NULL + 0x1fc (0x0042d694), a crash. Confirmed on
-    // real Windows XP through a direct call.
-    for (int i = 0; i < g_macroCount; i++) {
-        if (g_macros[i]->RefersTo(this)) return FALSE;
+    // FIXED (was ORIGINAL BUG): scan all 320 slots of g_macros and skip NULL (free) slots rather than
+    // indexing only [0..g_macroCount) without a NULL check.
+    for (int i = 0; i < (int)(sizeof(g_macros) / sizeof(g_macros[0])); i++) {
+        if (g_macros[i] != NULL && g_macros[i]->RefersTo(this)) return FALSE;
     }
     return TRUE;
 }
@@ -1246,14 +1283,14 @@ void Object::UpdateLimits()
     if (m_value1ec != NULL)
         oldType = *m_value1ec->GetType();
     CPoint position = GetPosition();
-    CRoom* room = g_map->RoomAt(position.x, position.y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(position.x, position.y) : NULL;
     m_value1ec = room;
     switch (m_value14) {
     case 0:
         if ((bound.left == 0 && bound.right == 0 && bound.top == 0 && bound.bottom == 0) || (m_flags & 0x40) == 0) {
             // m_value1c .. m_value28 are laid out like a RECT (left, top, right, bottom).
-            // ORIGINAL QUIRK: the bottom is the world width again, not the height (harmless, as in Init).
-            SetRect(reinterpret_cast<RECT*>(&m_value1c), 0, 0, g_defaultEntityField10, g_defaultEntityField10);
+            // FIXED (was ORIGINAL QUIRK): use world height (g_defaultEntityField14) rather than width for the bottom limit.
+            SetRect(reinterpret_cast<RECT*>(&m_value1c), 0, 0, g_defaultEntityField10, g_defaultEntityField14);
         } else if (room != NULL) {
             RECT* rect = room->GetRect();
             m_value1c = rect->left;
@@ -1263,12 +1300,7 @@ void Object::UpdateLimits()
         }
         break;
     case 1:
-    {
-        // ORIGINAL QUIRK: this room lookup is wasted: case 1 falls through into case 2, which sets m_value1ec to NULL.
-        // The fall-through is the original's (no break).
-        CPoint again = GetPosition();
-        m_value1ec = g_map->RoomAt(again.x, again.y);
-    }
+    // FIXED (was ORIGINAL QUIRK): removed wasted RoomAt() call in case 1 that was immediately overwritten with NULL below.
     case 2:
         m_value20 = 0;
         m_value1c = 0;
@@ -1278,16 +1310,20 @@ void Object::UpdateLimits()
         break;
     case 3:
         // resting on a compound object: the carrier's carrying area
-        m_value2c->GetCompoundBound(reinterpret_cast<RECT*>(&m_value1c));
-        m_value1ec = m_value2c->m_value1ec;
+        if (m_value2c != NULL) {
+            m_value2c->GetCompoundBound(reinterpret_cast<RECT*>(&m_value1c));
+            m_value1ec = m_value2c->m_value1ec;
+        }
         break;
     case 4:
         // held by a carrier: the carrier's own limits
-        m_value1c = m_value2c->m_value1c;
-        m_value20 = m_value2c->m_value20;
-        m_value24 = m_value2c->m_value24;
-        m_value28 = m_value2c->m_value28;
-        m_value1ec = m_value2c->m_value1ec;
+        if (m_value2c != NULL) {
+            m_value1c = m_value2c->m_value1c;
+            m_value20 = m_value2c->m_value20;
+            m_value24 = m_value2c->m_value24;
+            m_value28 = m_value2c->m_value28;
+            m_value1ec = m_value2c->m_value1ec;
+        }
         break;
     }
     if (m_value1ec != NULL && oldType != 2 && *m_value1ec->GetType() == 2) {
@@ -1303,13 +1339,16 @@ void Object::UpdateLimits()
 void Object::Drop()
 {
     CPoint position = GetPosition();
-    CRoom* room = g_map->RoomAt(position.x, position.y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(position.x, position.y) : NULL;
+    int privilege = g_app != NULL ? *reinterpret_cast<int*>(g_app + 0xc8) : 0;
     // RECONSTRUCTION NOTE: the int at g_app +0xc8 is a field of the application object whose meaning is not known yet
-    if (room == NULL || (room->m_value568 == 0 && *reinterpret_cast<int*>(g_app + 0xc8) == 0)) {
+    if (room == NULL || (room->m_value568 == 0 && privilege == 0)) {
         m_value214 = 5;
         g_object480030 = this;
         // The value 0x6c637865 is "excl" as a four-character sound name (stored back to front)
-        g_pointer->PlaySound(0x6c637865, 0);
+        if (g_pointer != NULL) {
+            g_pointer->PlaySound(0x6c637865, 0);
+        }
         return;
     }
     if (m_flags & 0x20)
@@ -1317,7 +1356,7 @@ void Object::Drop()
     UpdateLimits();
     // message 8: Bump (Dispatch)
     PostObjectMessage(this, this, 8, 0, 0, 0);
-    if (*reinterpret_cast<int*>(g_app + 0xc8) == 0)
+    if (privilege == 0)
         Slot5c(0);
     g_object4805b0 = NULL;
 }
@@ -1562,8 +1601,11 @@ CPoint Object::GetFriction()
 // 0x0043a620
 Bubble* Object::MakeBubble(const char* text, BYTE duration, BOOL typing, int a, int plane)
 {
-    const RECT& view = g_mainView->m_camera->m_view;
-    int middle = (view.right - view.left) / 2 + view.left;
-    BOOL left = Slota0() <= middle;
+    BOOL left = FALSE;
+    if (g_mainView != NULL && g_mainView->m_camera != NULL) {
+        const RECT& view = g_mainView->m_camera->m_view;
+        int middle = (view.right - view.left) / 2 + view.left;
+        left = Slota0() <= middle;
+    }
     return new Bubble(this, duration, text, typing, left, a, plane);
 }

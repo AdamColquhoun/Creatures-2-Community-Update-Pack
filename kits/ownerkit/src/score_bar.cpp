@@ -32,7 +32,8 @@ void CScoreBar::OnPaint()
     CString text;
     CPaintDC dc(this);
 
-    m_image.Paint(&dc, 0, 0, 0, 0, -1, -1);
+    if (m_image.IsValid())
+        m_image.Paint(&dc, 0, 0, 0, 0, -1, -1);
     text.Format("%d", m_score);
     dc.SetBkMode(TRANSPARENT);
     dc.SetTextColor(kShadowColour);

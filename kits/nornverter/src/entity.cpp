@@ -105,12 +105,15 @@ void Entity::Serialize(CArchive& ar)
     ar >> m_flag8 >> m_flag9;
     ar >> m_field0c >> m_field10 >> m_field14;
     ar >> hasAnimation;
+    operator delete(m_buffer);
+    m_buffer = NULL;
+    m_bufferEnd = NULL;
     if (!hasAnimation) {
-        m_bufferEnd = NULL;
-        m_buffer = NULL;
         return;
     }
     ar >> cursor;
+    if (cursor >= ANIMATION_LENGTH)
+        cursor = ANIMATION_LENGTH - 1;
     m_buffer = (BYTE*)operator new(ANIMATION_LENGTH);
     m_bufferEnd = m_buffer + cursor;
     for (i = 0; i < ANIMATION_LENGTH; i++)

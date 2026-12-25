@@ -53,8 +53,8 @@ public:
     virtual CRuntimeClass* GetRuntimeClass() const;    // vtable +0x00, 0x00457050
 
     int m_burble;            // +0xc4  registry "Burble" (default 1)
-    // developer mode chosen by the hidden "Privileges" password; 0 for ordinary players
-    int m_privilege;         // +0xc8  2: "The Coconut Grove", 1: "BlueBerry4$" (registry "Privileges"), else 0
+    // developer mode chosen by the "Privileges" registry value; defaults to 1 (developer mode on)
+    int m_privilege;         // +0xc8  2: "The Coconut Grove", 0: "Off"/"0", else 1 (default / "BlueBerry4$")
     BOOL m_metric;           // +0xcc  the user locale measures in metric (LOCALE_IMEASURE "0")
     // the OLE server that lets other programs create the world document
     COleTemplateServer m_server;  // +0xd0

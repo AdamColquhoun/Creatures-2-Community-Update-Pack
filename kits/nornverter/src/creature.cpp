@@ -103,12 +103,14 @@ void Creature::Serialize(CArchive& ar)
     if (ar.IsLoading()) {
         for (i = 0; i < NUM_WORDS; i++) {
             CreatureEntry38& entry = m_entries[i];
-            // ORIGINAL BUG: no length check on either strcpy; a word over 24 characters (spoken form over 26) from a
-            // damaged file overruns the entry.
+            // FIXED (was ORIGINAL BUG): copy with strncpy and NUL-terminate so long strings from a damaged file
+            // cannot overrun m_word or m_spoken.
             ar >> text;
-            strcpy(entry.m_word, text);
+            strncpy(entry.m_word, text, sizeof(entry.m_word) - 1);
+            entry.m_word[sizeof(entry.m_word) - 1] = '\0';
             ar >> text;
-            strcpy(entry.m_spoken, text);
+            strncpy(entry.m_spoken, text, sizeof(entry.m_spoken) - 1);
+            entry.m_spoken[sizeof(entry.m_spoken) - 1] = '\0';
             ar >> entry.m_strength;
         }
         for (i = 0; i < NUM_SLOTS; i++)
@@ -121,10 +123,16 @@ void Creature::Serialize(CArchive& ar)
             for (j = 0; j < 4; j++)
                 ar >> stimulus.m_chemicals[j] >> stimulus.m_amounts[j];
         }
+        delete m_brain;
+        m_brain = NULL;
+        delete m_biochemistry;
+        m_biochemistry = NULL;
         ar >> m_brain;
         ar >> m_biochemistry;
-        m_brain->m_biochemistry = m_biochemistry;
-        m_brain->ResolveLoci();
+        if (m_brain != NULL) {
+            m_brain->m_biochemistry = m_biochemistry;
+            m_brain->ResolveLoci();
+        }
         ar >> m_value44d9 >> m_lifeStage;
         ar >> m_value4428;
         ar >> m_value44dc >> m_value44e0;
@@ -136,10 +144,25 @@ void Creature::Serialize(CArchive& ar)
             for (i = 0; i < NUM_DRIVES; i++)
                 ar >> m_drives[i];
         }
-        // ORIGINAL BUG: the instinct count comes from the file unchecked; above MAX_OBJECTS (20) it overruns m_objects.
-        ar >> m_objectCount >> m_value44d4;
-        for (i = 0; i < m_objectCount; i++)
-            ar >> m_objects[i];
+        // FIXED (was ORIGINAL BUG): bounds-check instinct count against MAX_OBJECTS (20) and delete any excess
+        // instincts read from the archive so m_objects cannot be overrun while keeping the archive stream aligned.
+        for (i = 0; i < m_objectCount && i < MAX_OBJECTS; i++) {
+            delete m_objects[i];
+            m_objects[i] = NULL;
+        }
+        int instinctCount;
+        ar >> instinctCount >> m_value44d4;
+        if (instinctCount < 0)
+            instinctCount = 0;
+        m_objectCount = instinctCount > MAX_OBJECTS ? MAX_OBJECTS : instinctCount;
+        for (i = 0; i < instinctCount; i++) {
+            CInstinct* instinct = NULL;
+            ar >> instinct;
+            if (i < MAX_OBJECTS)
+                m_objects[i] = instinct;
+            else
+                delete instinct;
+        }
         for (i = 0; i < NUM_SLOTS; i++)
             for (j = 0; j < NUM_ASSOCIATED_CHEMICALS; j++)
                 ar >> m_associations[i][j];
@@ -210,6 +233,9 @@ void Creature::Init(BOOL hatched)
     m_value1a9c = 0;
     m_value1a9e = kNoAction;
     m_pendingObject = NO_PENDING_OBJECT;
+    m_pendingVerb = 0;
+    m_pendingStrength = 0;
+    m_pendingDelay = 0;
     for (i = 0; i < NUM_STIMULI; i++)
         m_stimuli[i] = *g_stimulusTemplates[i];
 
@@ -220,10 +246,14 @@ void Creature::Init(BOOL hatched)
     m_senses[SENSE_1F] = kSenseHalf;
     m_senses[SENSE_20] = kSenseHalf;
     memset(m_drives, 0, sizeof m_drives);
+    m_value447f = 0;
 
+    memset(m_objects, 0, sizeof m_objects);
     m_objectCount = 0;
     m_value44d4 = 0;
+    m_value1dc0 = 0;
     m_lifeStage = 0;
+    m_value44d9 = 0;
     m_value44e0 = 0;
     m_value44dc = 0;
     m_value4428 = 0;
@@ -246,8 +276,10 @@ Creature::~Creature()
 {
     delete m_brain;
     delete m_biochemistry;
-    for (int i = 0; i < m_objectCount; i++)
+    for (int i = 0; i < m_objectCount && i < MAX_OBJECTS; i++) {
         delete m_objects[i];
+        m_objects[i] = NULL;
+    }
 }
 
 // Gives the biochemistry the address of a creature "locus": a byte a receptor (type 0) writes or an emitter (type 1)

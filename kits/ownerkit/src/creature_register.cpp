@@ -45,12 +45,21 @@ CRuntimeClass* CCreatureRegister::GetRuntimeClass() const
 // 0x00403d70
 CCreatureRegister::CCreatureRegister()
 {
+    m_value04 = 0;
+    m_motherMoniker = 0;
+    m_fatherMoniker = 0;
     m_birthTime = CTime::GetCurrentTime();
     m_birthText = m_birthTime.Format("%H:%M %b %d %Y");
     m_state = 0;
+    m_sex = 0;
     m_value3c = 0;
     m_value44 = -1;
+    m_time48.m_time = 0;
+    m_time50.m_time = 0;
     m_value54 = 0;
+    m_genus = 0;
+    m_lifeStage = 0;
+    memset(m_bytes, 0, sizeof(m_bytes));
 }
 
 // Members clean themselves up.
@@ -144,7 +153,7 @@ void CCreatureRegister::Serialize(CArchive& ar)
 // 0x00404540
 int CCreatureRegister::FormatRecord(CString& text)
 {
-    text.Format("%d|%s|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|", m_value04, (LPCSTR)m_name, m_motherMoniker, (LPCSTR)m_mother, m_fatherMoniker,
+    text.Format("%lu|%s|%lu|%s|%lu|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|", m_value04, (LPCSTR)m_name, m_motherMoniker, (LPCSTR)m_mother, m_fatherMoniker,
                 (LPCSTR)m_father, (LPCSTR)m_birthText, (LPCSTR)m_text20, (LPCSTR)m_ownerName, (LPCSTR)m_ownerHomepage, (LPCSTR)m_ownerNotes,
                 (LPCSTR)m_ownerEmail, m_state, m_sex, m_value3c);
     return text.GetLength();
@@ -154,6 +163,8 @@ int CCreatureRegister::FormatRecord(CString& text)
 // 0x004045a0
 void CCreatureRegister::ParseRecord(LPCSTR text)
 {
+    if (text == NULL)
+        return;
     m_value04 = strtoul(ReadRecordField(&text), NULL, 10);
     m_name = ReadRecordField(&text);
     m_motherMoniker = strtoul(ReadRecordField(&text), NULL, 10);

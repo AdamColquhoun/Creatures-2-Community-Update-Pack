@@ -1001,6 +1001,7 @@ inline UINT CWnd::SetTimer(UINT nIDEvent, UINT nElapse, void (CALLBACK* lpfnTime
 inline BOOL CWnd::KillTimer(int nIDEvent) { return ::KillTimer(m_hWnd, nIDEvent); }  // afxwin2.inl
 inline BOOL CWnd::PostMessage(UINT message, WPARAM wParam, LPARAM lParam) { return ::PostMessage(m_hWnd, message, wParam, lParam); }  // afxwin2.inl
 inline CDC* CWnd::GetDC() { return CDC::FromHandle(::GetDC(m_hWnd)); }  // afxwin2.inl
+inline int CWnd::ReleaseDC(CDC* pDC) { return pDC ? ::ReleaseDC(m_hWnd, pDC->m_hDC) : 0; }  // afxwin2.inl
 inline void CWnd::InvalidateRect(LPCRECT lpRect, BOOL bErase) { ::InvalidateRect(m_hWnd, lpRect, bErase); }  // afxwin2.inl
 inline void CWnd::Invalidate(BOOL bErase) { ::InvalidateRect(m_hWnd, NULL, bErase); }  // afxwin2.inl
 inline int CListBox::GetCurSel() const { return (int)::SendMessage(m_hWnd, LB_GETCURSEL, 0, 0); }  // afxwin2.inl

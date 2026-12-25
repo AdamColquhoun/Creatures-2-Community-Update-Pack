@@ -18,11 +18,14 @@ void __cdecl JoinByte(BYTE* value, BYTE evenHalf);    // 0x00401c00
 void __cdecl EncodePassword(CString& password)
 {
     CString encoded;
+    int length = password.GetLength();
     LPSTR text = password.GetBuffer(0);
+    if (text == NULL)
+        return;
     // ORIGINAL QUIRK: `<=` also encodes the terminating NUL, so the result ends in the scrambled pair of a zero byte
-    for (short i = 0; i <= password.GetLength(); i++) {
+    for (int i = 0; i <= length; i++) {
         BYTE evenHalf = 0;
-        BYTE oddHalf = text[i];
+        BYTE oddHalf = (BYTE)text[i];
         SplitByte(&oddHalf, &evenHalf);
         encoded = encoded + (char)oddHalf;
         encoded = encoded + (char)evenHalf;
@@ -36,13 +39,17 @@ void __cdecl EncodePassword(CString& password)
 void __cdecl DecodePassword(CString& password)
 {
     CString decoded;
+    int length = password.GetLength();
     LPSTR text = password.GetBuffer(0);
-    for (short i = 0; i <= password.GetLength(); i++) {
-        BYTE value = text[i++];
-        // ORIGINAL BUG: the last pair starts at the terminator (i == length), so this reads the byte after it, past the
-        // end of the string, and appends one more character. Harmless in practice: it follows the decoded terminator,
-        // so the C-string comparisons made on the result stop before it
-        JoinByte(&value, text[i]);
+    if (text == NULL)
+        return;
+    // FIXED (was ORIGINAL BUG): stop before reading past length (require a full pair i + 1 < length) and stop at
+    // the decoded NUL terminator
+    for (int i = 0; i + 1 < length; i += 2) {
+        BYTE value = (BYTE)text[i];
+        JoinByte(&value, (BYTE)text[i + 1]);
+        if (value == '\0')
+            break;
         decoded = decoded + (char)value;
     }
     password.ReleaseBuffer();

@@ -124,6 +124,8 @@ public:
     void OnLinkHomePage();                              // 0x0042f6f0 0x8109 / 0x8040 OpenLink(4)
     void OnLinkOnlineSupport();                        // 0x0042f700 0x80f4 OpenLink(3)
     void OnLinkProductNews();                          // 0x0042f710 0x80f2 OpenLink(1)
+    void OnLinkLifeKit1Help();                         // official 1.0.38: 0x811a OpenLink(5)
+    void OnUpdateLinkLifeKit1Help(CCmdUI* pCmdUI);     // official 1.0.38: 0x811a enabled when Current World key exists
     void OnEnterMenuLoop(BOOL bIsTrackPopupMenu);      // 0x0042f720
     void OnExitMenuLoop(BOOL bIsTrackPopupMenu);       // 0x0042f730
 

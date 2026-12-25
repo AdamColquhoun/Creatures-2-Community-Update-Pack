@@ -31,8 +31,7 @@ const AFX_MSGMAP CProgressDialog::messageMap = {&CProgressDialog_GetBaseMessageM
 
 // Sets up an empty counter and, unless nMessageID is (UINT)-1, loads the message text. The window itself is created
 // later (by CProgressThread).
-// ORIGINAL QUIRK: the caught CMemoryException is reported but never deleted (here and below), a small leak if it
-// ever happens.
+// FIXED (was ORIGINAL QUIRK): delete caught CMemoryException objects after ReportError() here and in SetLabel/UpdateText.
 // 0x00444af0
 CProgressDialog::CProgressDialog(CWnd* pParentWnd, UINT nMessageID)
     : CBitmapDialog(0xcd, CString((LPCSTR)(g_app + 0x738)) + "wallpaper.bmp", pParentWnd)
@@ -48,6 +47,7 @@ CProgressDialog::CProgressDialog(CWnd* pParentWnd, UINT nMessageID)
             m_message.LoadString(nMessageID);
         } catch (CMemoryException* e) {
             e->ReportError();
+            e->Delete();
         }
     }
 }
@@ -94,6 +94,7 @@ void CProgressDialog::SetLabel(UINT nID)
         UpdateText();
     } catch (CMemoryException* e) {
         e->ReportError();
+        e->Delete();
     }
 }
 
@@ -156,5 +157,6 @@ void CProgressDialog::UpdateText()
         m_counterText.SetWindowText(text);
     } catch (CMemoryException* e) {
         e->ReportError();
+        e->Delete();
     }
 }

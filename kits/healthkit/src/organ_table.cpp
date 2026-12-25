@@ -16,8 +16,8 @@
 // RE_HOOK(Load, 0x0040bf30)
 // RE_HOOK(Update, 0x0040c0c0)
 
-// ORIGINAL QUIRK: the macro lacks the comma after "inst" that every other macro of the kit has
-static const char kOrganMacro[] = "inst dde: getb orgn,endm";
+// FIXED (was ORIGINAL QUIRK): add the comma after "inst" to match every other macro of the kit
+static const char kOrganMacro[] = "inst,dde: getb orgn,endm";
 
 // An empty table.
 // 0x0040bed0
@@ -50,16 +50,22 @@ void OrganTable::Clear()
 // 0x0040bf30
 void OrganTable::Load(GameLink* game)
 {
-    CString unused;  // ORIGINAL QUIRK: constructed and never used
+    if (game == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): removed unused CString local
     try
     {
-        // ORIGINAL BUG: tests m_count, not m_organs, so the array of an empty table (new Organ[0]) leaks here
-        if (m_count != 0)
-            Clear();
-        // ORIGINAL QUIRK: the macro goes through a temporary CString
-        LPCSTR reply = game->SendMacro(CString(kOrganMacro));
-        m_count = ReadReplyInt(&reply);
-        m_organs = new Organ[m_count];
+        // FIXED (was ORIGINAL BUG): always call Clear() (checks m_organs != NULL) so even an empty allocation does not leak
+        Clear();
+        // FIXED (was ORIGINAL QUIRK): pass kOrganMacro directly without a temporary CString
+        LPCSTR reply = game->SendMacro(kOrganMacro);
+        if (!IsReplyValid(reply))
+            return;
+        int count = ReadReplyInt(&reply);
+        if (count <= 0)
+            return;
+        m_organs = new Organ[count];
+        m_count = count;
         for (int i = 0; i < m_count; i++)
             m_organs[i].Read(&reply);
     }
@@ -76,8 +82,10 @@ void OrganTable::Load(GameLink* game)
 // 0x0040c0c0: the same number of organs is reread in place; a changed number reloads the table
 void OrganTable::Update(GameLink* game)
 {
-    // ORIGINAL QUIRK: the macro goes through a temporary CString
-    LPCSTR reply = game->SendMacro(CString(kOrganMacro));
+    if (game == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): pass kOrganMacro directly without a temporary CString
+    LPCSTR reply = game->SendMacro(kOrganMacro);
     if (!IsReplyValid(reply))
         return;
     if (ReadReplyInt(&reply) != m_count)

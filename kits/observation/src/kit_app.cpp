@@ -84,6 +84,7 @@ int CObservationKitApp::ExitInstance()
 {
     if (m_pSheet != NULL) {
         delete m_pSheet;
+        m_pSheet = NULL;
     }
     return CWinApp::ExitInstance();
 }
@@ -97,8 +98,8 @@ BOOL CObservationKitApp::RegisterTool()
     RegistryKey key;
     CString keyName;
     try {
-        // ORIGINAL QUIRK: the key name goes through a temporary CString
-        keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
+        // FIXED (was ORIGINAL QUIRK): assign string literal directly without constructing a temporary CString
+        keyName = "Software\\CyberLife Technology\\Creatures 2\\1.0";
         key.Open(HKEY_CURRENT_USER, keyName);
         CString value;
         CString name;
@@ -121,7 +122,9 @@ void CObservationKitApp::WinHelp(DWORD dwData, UINT nCmd)
 {
     try {
         CString helpFile;
-        FindLocalisedFile(".\\", "Help", ".chm", helpFile);
+        if (!FindLocalisedFile(".\\", "Help", ".chm", helpFile)) {
+            return;
+        }
 
         CWinThread* pThread = AfxGetThread();
         CWnd* pMainWnd = pThread != NULL ? pThread->GetMainWnd() : NULL;

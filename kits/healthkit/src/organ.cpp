@@ -13,10 +13,6 @@
 // RE_HOOK(GetState, 0x0040be80)
 // (not paired in HealthKit.exe: GetName, ScienceKit.exe 0x0040b5a0)
 
-static const UINT IDS_FIRST_ORGAN = 0x18d8;      // "Brain", "Heart", ... one string per organ type
-static const UINT IDS_UNKNOWN_ORGAN = 0x190e;    // "<Unclassified>"
-static const int kOrganTypes = 21;
-
 static const BYTE kStoppedClockRate = 3;         // below it the organ counts as stopped
 static const double kInjuredFraction = 0.05;     // of the initial life force
 static const double kDeadLifeForce = 0.5;
@@ -25,15 +21,14 @@ static const double kDeadLifeForce = 0.5;
 // 0x0040bc80
 Organ::~Organ()
 {
-    int i;
-    for (i = 0; i < m_receptors.GetSize(); i++)
+    for (int i = 0; i < m_receptors.GetSize(); i++)
         delete m_receptors[i];
     m_receptors.RemoveAll();
-    // ORIGINAL BUG: the index is not reset, so the first emitters and reactions are never deleted (leak)
-    for (; i < m_emitters.GetSize(); i++)
+    // FIXED (was ORIGINAL BUG): reset loop index to 0 for m_emitters and m_reactions so they are not leaked
+    for (int i = 0; i < m_emitters.GetSize(); i++)
         delete m_emitters[i];
     m_emitters.RemoveAll();
-    for (; i < m_reactions.GetSize(); i++)
+    for (int i = 0; i < m_reactions.GetSize(); i++)
         delete m_reactions[i];
     m_reactions.RemoveAll();
 }
@@ -42,8 +37,8 @@ Organ::~Organ()
 // 0x0040bdd0: the 16 fields of one organ, in the order "getb orgn" sends them
 void Organ::Read(LPCSTR* reply)
 {
-    // ORIGINAL QUIRK: the type is cut to a byte before it is stored in the int field
-    m_type = (BYTE)ReadReplyInt(reply);
+    // FIXED (was ORIGINAL QUIRK): store the full int organ type without truncating through BYTE
+    m_type = ReadReplyInt(reply);
     m_clockRate = (BYTE)ReadReplyInt(reply);
     m_clock = (BYTE)ReadReplyInt(reply);
     m_ticks = ReadReplyInt(reply);

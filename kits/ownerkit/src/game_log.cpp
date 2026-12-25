@@ -60,6 +60,8 @@ CRuntimeClass* CGameLog::GetRuntimeClass() const
 // 0x00404990: the directory always ends in a path separator afterwards
 void CGameLog::SetDirectory(LPCSTR directory)
 {
+    if (directory == NULL)
+        return;
     m_directory = directory;
     if (strcmp(m_directory.Right(1), "/") != 0 && strcmp(m_directory.Right(1), "\\") != 0)
         m_directory += '\\';
@@ -81,7 +83,9 @@ CString __cdecl CGameLog::MonikerString(DWORD moniker)
 // 0x00404b40
 void CGameLog::Load(DWORD moniker, CObject* object)
 {
-    CString unused;  // ORIGINAL QUIRK: a local CString that is never used (constructed and destroyed)
+    if (object == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString.
     CFile file(m_directory + "cr_" + MonikerString(moniker), CFile::modeRead);
     CArchive ar(&file, CArchive::load, 0x1000);
     object->Serialize(ar);
@@ -136,15 +140,15 @@ void CGameLog::Scan()
     do {
         if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             // the four characters after "cr_", the first in the lowest byte (as MonikerString writes them)
-            const char* name = found.cFileName + kRegisterPrefixLength;
-            // ORIGINAL QUIRK: "cr_????" also matches shorter names such as "cr_ab" (a trailing ? may match
-            // nothing), and then the missing characters come from stale bytes after the name's NUL.
-            // ORIGINAL QUIRK: the characters are sign-extended chars, so one above 0x7f sets every higher byte
-            DWORD moniker = (DWORD)name[3];
-            moniker = moniker << 8 | (DWORD)name[2];
-            moniker = moniker << 8 | (DWORD)name[1];
-            moniker = moniker << 8 | (DWORD)name[0];
-            m_monikers.Add(moniker);
+            // FIXED (was ORIGINAL QUIRK): require an exact 7-char "cr_XXXX" filename so shorter names are skipped, and cast chars to BYTE to avoid sign-extension.
+            if (strlen(found.cFileName) == (size_t)(kRegisterPrefixLength + 4)) {
+                const char* name = found.cFileName + kRegisterPrefixLength;
+                DWORD moniker = (DWORD)(BYTE)name[3];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[2];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[1];
+                moniker = (moniker << 8) | (DWORD)(BYTE)name[0];
+                m_monikers.Add(moniker);
+            }
         }
     } while (FindNextFile(search, &found));
 
@@ -171,6 +175,8 @@ int CGameLog::GetCount()
 // 0x00404fd0
 DWORD CGameLog::GetMoniker(int index)
 {
+    if (index < 0 || index >= m_monikers.m_nSize)
+        return 0;
     return m_monikers.m_pData[index];
 }
 

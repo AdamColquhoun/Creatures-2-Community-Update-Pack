@@ -171,15 +171,19 @@ BOOL CInjectorPage::OnInitDialog()
     {
         SetBackground(m_sheet->m_background.hBitmap);
         CRect rect;
-        GetDlgItem(IDC_PICTURE_FRAME)->GetWindowRect(&rect);
-        ScreenToClient(&rect);
-        if (m_picture.Create("", kPictureStyle, rect, this))
+        CWnd* frame = GetDlgItem(IDC_PICTURE_FRAME);
+        if (frame != NULL)
         {
-            m_picture.GetClientRect(&rect);
-            m_canvas.Create(rect.Width(), rect.Height(), kCanvasFormat);
-            m_picture.SetBitmap(m_canvas.hBitmap);
-            RefreshAgentList();
-            EnableTimer(TRUE);
+            frame->GetWindowRect(&rect);
+            ScreenToClient(&rect);
+            if (m_picture.Create("", kPictureStyle, rect, this))
+            {
+                m_picture.GetClientRect(&rect);
+                m_canvas.Create(rect.Width(), rect.Height(), kCanvasFormat);
+                m_picture.SetBitmap(m_canvas.hBitmap);
+                RefreshAgentList();
+                EnableTimer(TRUE);
+            }
         }
     }
     catch (CKitException e)
@@ -217,11 +221,9 @@ void CInjectorPage::RefreshAgentList()
         return;
     FillAgentList();
     int selected = kNoAgent;
-    // LOGIC NOTE: GetItemData returns a DWORD, so LB_ERR (-1) is compared as 0xffffffff; this works and is how an empty
-    // list is detected (the compiler's signed / unsigned warning here is expected).
-    if (m_agents.GetItemData(0) != LB_ERR)
+    if (m_agents.GetItemData(0) != (DWORD)LB_ERR)
     {
-        selected = m_agents.GetItemData(0);
+        selected = (int)m_agents.GetItemData(0);
         m_agents.SetCurSel(0);
     }
     SelectAgent(selected);
@@ -232,6 +234,8 @@ void CInjectorPage::RefreshAgentList()
 // One list entry per agent of the cabinet; the list box sorts them, so each keeps its cabinet index as item data.
 void CInjectorPage::FillAgentList()
 {
+    if (m_sheet == NULL)
+        return;
     MedicineCabinet& cabinet = m_sheet->m_cabinet;
     m_agents.ResetContent();
     for (int i = 0; i < cabinet.m_medicines.GetSize(); i++)
@@ -257,18 +261,22 @@ void CInjectorPage::OnSelchangeAgentList()
 // 0x00407fc0
 void CInjectorPage::SelectAgent(int index)
 {
-    m_selected = index;
-    if (index != kNoAgent)
+    if (m_sheet == NULL)
+        return;
+    // FIXED (was ORIGINAL QUIRK): validate index against the cabinet size
+    if (index >= 0 && index < m_sheet->m_cabinet.m_medicines.GetSize())
     {
-        // ORIGINAL QUIRK: the index (the list's item data) is not checked against the cabinet's size
+        m_selected = index;
         m_description.SetWindowText(m_sheet->m_cabinet.m_medicines[index]->m_description);
         UpdatePicture();
         UpdateControls();
     }
     else
     {
+        m_selected = kNoAgent;
         m_description.SetWindowText("");
-        // ORIGINAL QUIRK: the picture is not cleared here: it keeps the last agent until the next timer update
+        // FIXED (was ORIGINAL QUIRK): clear the picture immediately instead of waiting for the next timer tick
+        UpdatePicture();
         UpdateControls();
     }
 }
@@ -281,8 +289,11 @@ void CInjectorPage::SelectAgent(int index)
 // (with an agent) the controls are updated.
 void CInjectorPage::UpdatePicture()
 {
+    if (!m_canvas.IsValid() || m_sheet == NULL)
+        return;
+
     CString text;
-    if (m_selected == kNoAgent)
+    if (m_selected < 0 || m_selected >= m_sheet->m_cabinet.m_medicines.GetSize())
     {
         m_canvas.FillRect(0, 0, m_canvas.info->bmiHeader.biWidth, abs(m_canvas.info->bmiHeader.biHeight), kBackground);
         m_picture.RedrawWindow(NULL, NULL, kRedrawFlags);
@@ -300,9 +311,8 @@ void CInjectorPage::UpdatePicture()
         else
             sprite.DrawBlended(&m_canvas, m_spriteX, m_spriteY, kUnavailableAlpha);
 
-        // ORIGINAL QUIRK: an agent with no doses left but no wait is "not available", so it shows a countdown of "0".
-        // The second test is redundant: time remaining already makes the agent unavailable.
-        if (!medicine->IsAvailable() || remaining.GetTotalSeconds() > 0)
+        // FIXED (was ORIGINAL QUIRK): only draw a countdown overlay when there is actual wait time remaining
+        if (remaining.GetTotalSeconds() > 0)
         {
             CRect rect;
             m_picture.GetClientRect(&rect);
@@ -365,11 +375,14 @@ BOOL CInjectorPage::OnKillActive()
 // 0x004083f0
 void CInjectorPage::OnTimer(UINT nIDEvent)
 {
-    // ORIGINAL QUIRK: every timer message is counted, whatever its id (HealthKit's pages check theirs)
-    if (++m_ticks >= kTicksPerUpdate)
+    // FIXED (was ORIGINAL QUIRK): only count ticks from our own picture timer
+    if (nIDEvent == m_timer)
     {
-        m_ticks = 0;
-        UpdatePicture();
+        if (++m_ticks >= kTicksPerUpdate)
+        {
+            m_ticks = 0;
+            UpdatePicture();
+        }
     }
     CBasePage::OnTimer(nIDEvent);
 }
@@ -380,8 +393,10 @@ void CInjectorPage::OnTimer(UINT nIDEvent)
 // agent is available, Remove when it has a removal script.
 void CInjectorPage::UpdateControls()
 {
+    if (m_sheet == NULL)
+        return;
     CString quantity;
-    if (m_selected == kNoAgent)
+    if (m_selected < 0 || m_selected >= m_sheet->m_cabinet.m_medicines.GetSize())
     {
         m_quantity.SetWindowText("");
         m_injectButton.EnableWindow(FALSE);
@@ -415,8 +430,10 @@ void CInjectorPage::UpdateControls()
 // shown. The picture is updated either way.
 void CInjectorPage::OnInject()
 {
+    if (m_sheet == NULL)
+        return;
     GameLink* game = &m_sheet->m_game;
-    if (m_selected == kNoAgent)
+    if (m_selected < 0 || m_selected >= m_sheet->m_cabinet.m_medicines.GetSize())
         return;
     try
     {
@@ -454,8 +471,10 @@ void CInjectorPage::OnLButtonDown(UINT nFlags, CPoint point)
 // The agent's removal script is sent; a CKitException is shown. The picture is updated either way.
 void CInjectorPage::OnRemove()
 {
+    if (m_sheet == NULL)
+        return;
     GameLink* game = &m_sheet->m_game;
-    if (m_selected == kNoAgent)
+    if (m_selected < 0 || m_selected >= m_sheet->m_cabinet.m_medicines.GetSize())
         return;
     try
     {

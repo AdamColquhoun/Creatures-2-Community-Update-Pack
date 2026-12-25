@@ -17,11 +17,17 @@
 // the other kits' callers ignore; the body leaves the count in eax after the terminator store, as every relative's copy).
 int __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
 {
+    if (cursor == NULL || *cursor == NULL) {
+        if (buffer != NULL && size > 0) {
+            buffer[0] = '\0';
+        }
+        return 0;
+    }
     int count = 0;
     LPCSTR p = *cursor;
     char c = *p;
     while (c != '\0' && c != '|') {
-        if (count < size - 1) {
+        if (buffer != NULL && count < size - 1) {
             buffer[count] = c;
             count++;
         }
@@ -32,7 +38,9 @@ int __cdecl ReadReplyField(LPCSTR* cursor, char* buffer, int size)
         p++;
     }
     *cursor = p;
-    buffer[count] = '\0';
+    if (buffer != NULL && size > 0) {
+        buffer[count] = '\0';
+    }
     return count;
 }
 

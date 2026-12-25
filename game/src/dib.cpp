@@ -2,6 +2,7 @@
 // and tinting part of it. The same library code as Hatchery.exe / ChroniclesKit.exe's src/dib.cpp.
 // Class declaration and description: src/dib.h. Error messages are thrown as CKitException (src/kit.h).
 #include <windows.h>
+#include <string.h>
 #include "dib.h"
 #include "kit.h"
 #include "mfc_min.h"
@@ -33,6 +34,7 @@ Dib::Dib()
     bits = NULL;          // +0x14
     info = NULL;          // +0x18
     infoSize = 0;         // +0x1c
+    origin = NULL;        // +0x08
     format = 0;           // +0x0c
     pitch = 0;            // +0x04
     bytesPerPixel = 0;    // +0x00
@@ -47,51 +49,75 @@ Dib::~Dib()
 
 // Loads a 16, 24 or 32-bit .bmp file into a new DIB section. On any failure everything is freed and a
 // CKitException carrying a readable error message is thrown.
-// ORIGINAL BUG: the pixel data is read with the size "file length minus header offset", which is never checked
-// against the size of the DIB section that CreateDIBSection allocated. A .bmp file with extra bytes after the
-// image would be read past the end of the bitmap memory. Likewise, a malformed file whose bfOffBits leaves room for
-// less than a BITMAPINFOHEADER makes the biBitCount / biCompression checks read past the end of `info`.
+// FIXED (was ORIGINAL BUG): validate bfOffBits against BITMAPFILEHEADER + BITMAPINFOHEADER and file length,
+// validate BITMAPINFOHEADER fields, and clamp the pixel read size to the allocated DIB section size.
 // 0x00401680
 void Dib::LoadBmp(LPCSTR path)
 {
     char buffer[512];  // the error message is built here, then thrown as a 512-byte CKitException
     BITMAPFILEHEADER header;
+    const char* safePath = (path != NULL) ? path : "";
+
+    Destroy();
 
     try {
+        if (path == NULL)
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
         CFile file(path, CFile::modeRead);
         DWORD length = file.GetLength();
 
         if (file.Read(&header, sizeof(BITMAPFILEHEADER)) != sizeof(BITMAPFILEHEADER))
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
         if (header.bfType != BITMAP_FILE_TYPE)
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
 
         // Everything between the file header and the pixel data: BITMAPINFOHEADER + masks / palette.
-        infoSize = header.bfOffBits - sizeof(BITMAPFILEHEADER);
+        if (header.bfOffBits < sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) || header.bfOffBits > length)
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+        infoSize = (int)(header.bfOffBits - sizeof(BITMAPFILEHEADER));
         info = (BITMAPINFO*)GlobalAlloc(ALLOC_FIXED, infoSize);
         if (info == NULL)
             throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_ALLOCATING_MEMORY);
 
         if (file.Read(info, infoSize) != (UINT)infoSize)
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
 
         // Palettized bitmaps are not supported.
         if (info->bmiHeader.biBitCount <= 8)
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
 
         DWORD compression = info->bmiHeader.biCompression;
         if (compression != COMPRESSION_NONE && compression != COMPRESSION_BITFIELDS)
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+
+        if (info->bmiHeader.biWidth <= 0 || info->bmiHeader.biHeight == 0)
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+
+        DWORD absHeight = info->bmiHeader.biHeight < 0 ? (DWORD)(-(__int64)info->bmiHeader.biHeight)
+                                                       : (DWORD)info->bmiHeader.biHeight;
+        unsigned __int64 rowBits = (unsigned __int64)(DWORD)info->bmiHeader.biWidth * (unsigned __int64)(DWORD)info->bmiHeader.biBitCount;
+        if (rowBits == 0 || rowBits > 0x7fffffffULL * 8ULL)
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+        DWORD stride = (DWORD)(((rowBits + 31ULL) / 32ULL) * 4ULL);
+        if (stride == 0 || absHeight > 0x7fffffffU / stride)
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+        UINT dibSize = (UINT)(stride * absHeight);
 
         hBitmap = CreateDIBSection(NULL, info, COLOURS_RGB, &bits, NULL, 0);
-        if (hBitmap == NULL)
+        if (hBitmap == NULL || bits == NULL)
             throw *(CKitException*)FormatString(buffer, "Internal error: CreateDibSection() failed");
 
         UINT dataSize = length - header.bfOffBits;
-        if (file.Read(bits, dataSize) != dataSize) {
+        if (dataSize > dibSize)
+            dataSize = dibSize;
+        if (dataSize > 0 && file.Read(bits, dataSize) != dataSize) {
             DeleteObject(hBitmap);
             hBitmap = NULL;
-            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+            bits = NULL;
+            throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
+        }
+        if (dataSize < dibSize) {
+            memset((BYTE*)bits + dataSize, 0, dibSize - dataSize);
         }
 
         UpdateLayout();
@@ -106,7 +132,7 @@ void Dib::LoadBmp(LPCSTR path)
     catch (CFileException* e) {
         e->Delete();
         Destroy();
-        throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, path);
+        throw *(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_FILE, safePath);
     }
 }
 
@@ -117,6 +143,9 @@ void Dib::LoadBmp(LPCSTR path)
 void Dib::UpdateLayout()
 {
     BITMAPINFO* bmi = info;
+    if (bmi == NULL || bits == NULL) {
+        return;
+    }
     switch (bmi->bmiHeader.biBitCount) {
     case 1:
         format = 1;
@@ -134,23 +163,27 @@ void Dib::UpdateLayout()
         bytesPerPixel = 1;
         break;
     case 0x10:
-        // 16-bit: the three DWORD colour masks that follow the header tell 5-5-5 from 5-6-5.
-        // ORIGINAL BUG: the masks are read whether or not the file uses BI_BITFIELDS. A plain 16-bit BI_RGB file
-        // (which is 5-5-5 by definition) has no masks, so these reads go 12 bytes past the end of `info` and the
-        // format normally ends up as 0 ("other") instead of 4.
-        if (((DWORD*)bmi->bmiColors)[0] == 0x7c00 &&
-            ((DWORD*)bmi->bmiColors)[1] == 0x3e0 &&
-            ((DWORD*)bmi->bmiColors)[2] == 0x1f) {
+        // 16-bit: plain BI_RGB is 5-5-5 by definition; BI_BITFIELDS provides three DWORD colour masks.
+        // FIXED (was ORIGINAL BUG): only read bmiColors masks when biCompression == BI_BITFIELDS and infoSize is large
+        // enough; treat plain 16-bit BI_RGB directly as 5-5-5 (format 4).
+        bytesPerPixel = 2;
+        if (bmi->bmiHeader.biCompression == COMPRESSION_NONE) {
             format = 4;
-            bytesPerPixel = 2;
-        } else if (((DWORD*)bmi->bmiColors)[0] == 0xf800 &&
-                   ((DWORD*)bmi->bmiColors)[1] == 0x7e0 &&
-                   ((DWORD*)bmi->bmiColors)[2] == 0x1f) {
-            format = 5;
-            bytesPerPixel = 2;
+        } else if (bmi->bmiHeader.biCompression == COMPRESSION_BITFIELDS &&
+                   infoSize >= (int)(sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD))) {
+            if (((DWORD*)bmi->bmiColors)[0] == 0x7c00 &&
+                ((DWORD*)bmi->bmiColors)[1] == 0x3e0 &&
+                ((DWORD*)bmi->bmiColors)[2] == 0x1f) {
+                format = 4;
+            } else if (((DWORD*)bmi->bmiColors)[0] == 0xf800 &&
+                       ((DWORD*)bmi->bmiColors)[1] == 0x7e0 &&
+                       ((DWORD*)bmi->bmiColors)[2] == 0x1f) {
+                format = 5;
+            } else {
+                format = 0;
+            }
         } else {
             format = 0;
-            bytesPerPixel = 2;
         }
         break;
     case 0x18:
@@ -164,13 +197,11 @@ void Dib::UpdateLayout()
     }
 
     int rowBytes;
-    // ORIGINAL QUIRK: for 1 and 4-bit images the row size is rounded down rather than up, which would give a wrong
-    // pitch for widths that are not a multiple of 8 (or 2). It does not matter: LoadBmp refuses images of 8 bits
-    // or fewer, so these branches are never used.
+    // FIXED (was ORIGINAL QUIRK): round up row byte counts for 1-bit and 4-bit formats.
     if (format == 1) {
-        rowBytes = (int)(bmi->bmiHeader.biWidth + (bmi->bmiHeader.biWidth >> 31 & 7U)) >> 3;
+        rowBytes = (bmi->bmiHeader.biWidth + 7) / 8;
     } else if (format == 2) {
-        rowBytes = bmi->bmiHeader.biWidth / 2;
+        rowBytes = (bmi->bmiHeader.biWidth + 1) / 2;
     } else {
         rowBytes = bmi->bmiHeader.biWidth * bytesPerPixel;
     }
@@ -199,6 +230,7 @@ void Dib::Destroy()
         hBitmap = NULL;
         bits = NULL;
     }
+    origin = NULL;
     format = 0;
     pitch = 0;
     bytesPerPixel = 0;
@@ -206,106 +238,95 @@ void Dib::Destroy()
 
 // Tints the rectangle (x, y, w, h), clipped to the bitmap. Each colour channel of `colour` is an offset with 0x80
 // meaning "no change": a pixel channel becomes pixel + colour - 0x80, clamped to 0..255.
-// Only 24-bit images (format 6) are tinted correctly; see the bug notes below for 16-bit and other formats.
 // 0x00401b50
 void Dib::Tint(int x, int y, int w, int h, COLORREF colour)
 {
-    // ORIGINAL BUG: local565 / local555 are function-scope locals that are never given a starting value. The 16-bit
-    // store packs the new pixel from these themselves instead of from the tinted channels c0..c2, so the tint
-    // result is thrown away and each 16-bit pixel is overwritten with a value made from uninitialised stack data
-    // (and then from the previous pixel's garbage). Tinting a 16-bit image therefore scrambles it.
-    UINT local565;
-    UINT local555;
-
-    // ORIGINAL BUG: `pixel` is only loaded for formats 4, 5 and 6. For any other format (such as 32-bit, format 7) it
-    // keeps a stale value, and the 16-bit store below writes a WORD into a pixel of a different size.
-    UINT pixel = (UINT)x;
+    // FIXED (was ORIGINAL BUG): removed uninitialized local565/local555 packing, added proper 32-bit (format 7)
+    // support and early exit for unsupported formats, and scale 16-bit channels to 8-bit before tinting and pack
+    // from the tinted c0..c2 channels.
+    if (info == NULL || origin == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+    if (format != 4 && format != 5 && format != 6 && format != 7) {
+        return;
+    }
     if (x < 0) {  // clip the left edge: shorten w by the part left of column 0
+        w += x;
         x = 0;
-        w = w + pixel;
     }
     int limit = info->bmiHeader.biWidth;
-    if (limit < x + w) {
+    if (x >= limit) {
+        return;
+    }
+    if (w > limit - x) {
         w = limit - x;
     }
     if (0 < w) {
         if (y < 0) {
-            h = h + y;
+            h += y;
             y = 0;
         }
         int height = info->bmiHeader.biHeight;
-        int sign = height >> 31;  // abs(height): bottom-up DIBs have a positive height, top-down a negative one
-        int absHeight = (height ^ sign) - sign;
-        if (absHeight < y + h) {
+        int absHeight = height < 0 ? -height : height;
+        if (y >= absHeight) {
+            return;
+        }
+        if (h > absHeight - y) {
             h = absHeight - y;
         }
-        if (0 < h && y < y + h) {  // ORIGINAL QUIRK: the second test repeats the first
+        if (0 < h) {  // FIXED (was ORIGINAL QUIRK): removed redundant `y < y + h` check
             int xEnd = w + x;
-            pixel = (UINT)x;
-            int row = y;
-            do {
-                if (x < xEnd) {
-                    int col = x;
-                    do {
-                        // Read the pixel into 0x00bbggrr form (channel 0 = red).
-                        if (format == 6) {
-                            BYTE* p = origin + pitch * row + bytesPerPixel * col;  // stored as blue, green, red
-                            pixel = (UINT)(((UINT)p[0] << 16) | ((UINT)p[1] << 8) | (UINT)p[2]);
-                        // ORIGINAL QUIRK: the 16-bit channels are not scaled up to 8 bits (they stay 0..31 or
-                        // 0..63), so "- 0x80" would push them to 0. Harmless only because the result is unused.
-                        } else if (format == 4) {
-                            WORD v = *(WORD*)(origin + pitch * row + bytesPerPixel * col);
-                            UINT lo = (v >> 5 & 0x1f) | (UINT)(v & 0x1f) << 8;
-                            pixel = lo << 8 | ((UINT)(v >> 10) & 0x1f);
-                        } else if (format == 5) {
-                            WORD v = *(WORD*)(origin + pitch * row + bytesPerPixel * col);
-                            UINT lo = (v >> 5 & 0x3f) | (UINT)(v & 0x1f) << 8;
-                            pixel = lo << 8 | ((UINT)(v >> 11) & 0x1f);
-                        }
+            for (int row = y; row < y + h; row++) {
+                for (int col = x; col < xEnd; col++) {
+                    BYTE* p = origin + pitch * row + bytesPerPixel * col;
+                    int r = 0, g = 0, b = 0;
+                    if (format == 6 || format == 7) {
+                        b = p[0];
+                        g = p[1];
+                        r = p[2];
+                    } else if (format == 4) {
+                        // FIXED (was ORIGINAL QUIRK): scale 5-bit channels up to 8 bits before tinting.
+                        WORD v = *(WORD*)p;
+                        int r5 = (v >> 10) & 0x1f;
+                        int g5 = (v >> 5) & 0x1f;
+                        int b5 = v & 0x1f;
+                        r = (r5 << 3) | (r5 >> 2);
+                        g = (g5 << 3) | (g5 >> 2);
+                        b = (b5 << 3) | (b5 >> 2);
+                    } else if (format == 5) {
+                        WORD v = *(WORD*)p;
+                        int r5 = (v >> 11) & 0x1f;
+                        int g6 = (v >> 5) & 0x3f;
+                        int b5 = v & 0x1f;
+                        r = (r5 << 3) | (r5 >> 2);
+                        g = (g6 << 2) | (g6 >> 4);
+                        b = (b5 << 3) | (b5 >> 2);
+                    }
 
-                        // Apply the tint to red (c0), green (c1) and blue (c2), clamping each to 0..255.
-                        int c0 = ((int)(pixel & 0xff) - 0x80) + (int)(colour & 0xff);
-                        if (c0 < 0) {
-                            c0 = 0;
-                        } else if (0xff < c0) {
-                            c0 = 0xff;
-                        }
-                        int c1 = ((int)(pixel >> 8 & 0xff) - 0x80) + (int)(colour >> 8 & 0xff);
-                        if (c1 < 0) {
-                            c1 = 0;
-                        } else if (0xff < c1) {
-                            c1 = 0xff;
-                        }
-                        int c2 = ((int)(pixel >> 16 & 0xff) - 0x80) + (int)(colour >> 16 & 0xff);
-                        if (c2 < 0) {
-                            c2 = 0;
-                        } else if (0xff < c2) {
-                            c2 = 0xff;
-                        }
+                    // Apply the tint to red (c0), green (c1) and blue (c2), clamping each to 0..255.
+                    int c0 = (r - 0x80) + (int)(colour & 0xff);
+                    if (c0 < 0) c0 = 0;
+                    else if (c0 > 0xff) c0 = 0xff;
 
-                        if (format == 6) {
-                            BYTE* p = origin + pitch * row + bytesPerPixel * col;
-                            p[0] = (BYTE)c2;
-                            p[2] = (BYTE)c0;
-                            p[1] = (BYTE)c1;
-                        } else {
-                            WORD out;
-                            if (format == 5) {
-                                local565 = (UINT)((BYTE)((char)(local565 >> 8) >> 7) >> 3) |
-                                           ((local565 >> 8 & 0xfc | (local565 & 0xf8) << 5) << 3);
-                                out = (WORD)local565;
-                            } else {
-                                local555 = (UINT)((BYTE)((char)(local555 >> 8) >> 7) >> 3) |
-                                           ((local555 >> 8 & 0xf8 | (local555 & 0xf8) << 5) << 2);
-                                out = (WORD)local555;
-                            }
-                            *(WORD*)(origin + pitch * row + bytesPerPixel * col) = out;
-                        }
-                        col++;
-                    } while (col < xEnd);
+                    int c1 = (g - 0x80) + (int)((colour >> 8) & 0xff);
+                    if (c1 < 0) c1 = 0;
+                    else if (c1 > 0xff) c1 = 0xff;
+
+                    int c2 = (b - 0x80) + (int)((colour >> 16) & 0xff);
+                    if (c2 < 0) c2 = 0;
+                    else if (c2 > 0xff) c2 = 0xff;
+
+                    if (format == 6 || format == 7) {
+                        p[0] = (BYTE)c2;
+                        p[1] = (BYTE)c1;
+                        p[2] = (BYTE)c0;
+                    } else if (format == 5) {
+                        *(WORD*)p = (WORD)(((c0 & 0xf8) << 8) | ((c1 & 0xfc) << 3) | (c2 >> 3));
+                    } else {
+                        *(WORD*)p = (WORD)(((c0 & 0xf8) << 7) | ((c1 & 0xf8) << 2) | (c2 >> 3));
+                    }
                 }
-                row++;
-            } while (row < y + h);
+            }
         }
     }
 }

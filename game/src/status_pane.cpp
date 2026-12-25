@@ -86,7 +86,7 @@ CPane::CPane(int spacing, int colourCount, BOOL animating, int rate, int firstCo
     m_colourCount = colourCount;
     m_rate = rate;
     m_lastColour = colourCount - 1;
-    m_colours = new DWORD[colourCount];
+    m_colours = (colourCount > 0) ? new DWORD[colourCount] : NULL;
     va_list colours;
     va_start(colours, firstColour);
     for (int k = 0; k < colourCount; ++k) {
@@ -107,7 +107,7 @@ CPane::CPane(const CPane& other)
     m_colour = other.m_colour;
     m_firstColour = other.m_firstColour;
     m_lastColour = other.m_lastColour;
-    m_colours = new DWORD[m_colourCount];
+    m_colours = (m_colourCount > 0) ? new DWORD[m_colourCount] : NULL;
     for (int k = 0; k < m_colourCount; ++k) {
         m_colours[k] = other.m_colours[k];
     }
@@ -122,10 +122,7 @@ CPane::CPane(const CPane& other)
 // 0x00403280
 CPane::~CPane()
 {
-    // RECONSTRUCTION NOTE: m_colours came from new[]. For a plain DWORD array MSVC 5 compiles delete[] to a bare call of
-    // operator delete, which is what the binary contains, so the code is written that way. Harmless with MSVC's heap;
-    // modern compilers warn about the mismatch.
-    operator delete(m_colours); // MSVC 5: unguarded operator delete (POD)
+    delete[] m_colours;
     int count = m_items.GetSize();
     if (count > 0) {
         do {
@@ -167,20 +164,35 @@ void CPane::Serialize(CArchive& ar)
     }
 
     ar >> m_spacing;
-    ar >> (DWORD&)m_colourCount;
+    int colourCount = 0;
+    ar >> (DWORD&)colourCount;
     ar >> (DWORD&)m_animating;
     ar >> (DWORD&)m_rate;
     ar >> (DWORD&)m_colour;
     ar >> (DWORD&)m_firstColour;
     ar >> (DWORD&)m_lastColour;
-    // ORIGINAL BUG: loading reuses m_colours and m_items as they are: a stored pane with more colours or items overruns them
+    // FIXED (was ORIGINAL BUG): reallocate m_colours and rebuild m_items to match the loaded counts instead of
+    // overrunning existing buffers.
+    if (colourCount < 0) {
+        colourCount = 0;
+    }
+    delete[] m_colours;
+    m_colourCount = colourCount;
+    m_colours = (m_colourCount > 0) ? new DWORD[m_colourCount] : NULL;
     for (k = 0; k < m_colourCount; ++k) {
         ar >> m_colours[k];
     }
-    DWORD count;
+    DWORD count = 0;
     ar >> count;
+    while (m_items.GetSize() > 0) {
+        CPaneItem* oldItem = (CPaneItem*)m_items.GetAt(0);
+        m_items.RemoveAt(0, 1);
+        delete oldItem;
+    }
     for (k = 0; k < (int)count; ++k) {
-        ((CPaneItem*)m_items.GetAt(k))->Serialize(ar);
+        CPaneItem* item = new CPaneItem;
+        item->Serialize(ar);
+        m_items.SetAtGrow(k, item);
     }
 }
 
@@ -203,11 +215,11 @@ int CPane::AddItem()
 BOOL CPane::SetItemFrames(int index, int frameCount, BOOL transparent, BOOL animating, int rate, int firstFrame, ...)
 {
     CPaneItem* item = (CPaneItem*)m_items.GetAt(index);
-    // ORIGINAL BUG: any earlier frame list of the item is overwritten without being freed (a small leak if an item's frames
-    // are ever set twice; the game sets each once).
-    item->m_frames = new DWORD[frameCount];
+    // FIXED (was ORIGINAL BUG): free any earlier frame array before allocating a new one.
+    delete[] item->m_frames;
+    item->m_frames = (frameCount > 0) ? new DWORD[frameCount] : NULL;
     // ORIGINAL QUIRK: MFC's operator new throws CMemoryException instead of returning NULL, so this check never fires.
-    if (item->m_frames == NULL) {
+    if (frameCount > 0 && item->m_frames == NULL) {
         return FALSE;
     }
     item->m_transparent = transparent;
@@ -287,7 +299,7 @@ BOOL CPane::Update(UINT tick)
     BOOL redrawn = FALSE;
     RECT pane;
     g_statusBar->GetItemRect(m_index, &pane);
-    if (tick % (UINT)(10 / m_rate) == 0) {
+    if (m_rate > 0 && 10 / m_rate > 0 && tick % (UINT)(10 / m_rate) == 0) {
         if (m_animating != 0) {
             m_colour = m_colour + 1;
             // the cycle always restarts at colour 0, not at m_firstColour

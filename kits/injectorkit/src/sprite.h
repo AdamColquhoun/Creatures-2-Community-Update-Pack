@@ -15,7 +15,7 @@ public:
 
     // No out-of-line constructor exists; OwnerKit.exe 0x0040b910 zeroes pixels/mask right after
     // operator new(0x14), i.e. this inline constructor.
-    Sprite() : pixels(NULL), mask(NULL) {}
+    Sprite() : pixels(NULL), mask(NULL), width(0), height(0), rgb565(FALSE) {}
     ~Sprite();
     void Create(const WORD* srcPixels, int srcWidth, int srcHeight, BOOL srcRgb565, BOOL buildMask);
     void Load(LPCSTR path, int index, BOOL buildMask);  // OwnerKit.exe 0x0040b240: one image of a .s16 file (not linked here)

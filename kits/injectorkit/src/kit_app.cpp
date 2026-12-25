@@ -92,9 +92,11 @@ BOOL CInjectorKitApp::InitInstance()
     title.LoadString(IDS_KIT_NAME);
 
     m_pSheet = new CInjectorSheet(title, NULL);
+    // FIXED (was ORIGINAL BUG): check m_pSheet for NULL before calling Create
+    if (m_pSheet == NULL) {
+        return FALSE;
+    }
     m_pMainWnd = m_pSheet;
-    // ORIGINAL BUG: the result of `new` is not checked: when it fails, Create is called on NULL
-    // (in practice MFC 4.2's operator new throws CMemoryException instead of returning NULL, so this cannot happen).
     // LOGIC NOTE: the kit returns Create's result, so a sheet that fails to open ends the program at once.
     return m_pSheet->Create(NULL, SHEET_STYLE, 0);
 }
@@ -123,8 +125,8 @@ BOOL CInjectorKitApp::RegisterTool()
     CString keyName;
 
     try {
-        // ORIGINAL QUIRK: the key name goes through a temporary CString
-        keyName = CString("Software\\CyberLife Technology\\Creatures 2\\1.0");
+        // FIXED (was ORIGINAL QUIRK): assign string literal directly without a temporary CString
+        keyName = "Software\\CyberLife Technology\\Creatures 2\\1.0";
         key.Open(HKEY_CURRENT_USER, keyName);
 
         CString value;

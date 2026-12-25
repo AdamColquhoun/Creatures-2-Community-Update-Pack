@@ -93,9 +93,13 @@ RegistryKey::~RegistryKey()
 void RegistryKey::Create(HKEY hParent, LPCSTR lpSubKey, DWORD* lpdwDisposition)
 {
     char buffer[512];
+    char emptyClass[] = "";
     DWORD disposition;
 
-    if (RegCreateKeyExA(hParent, lpSubKey, 0, "", 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
+    if (hKey != 0) {
+        Close();
+    }
+    if (RegCreateKeyExA(hParent, lpSubKey, 0, emptyClass, 0, KEY_ALL_ACCESS, NULL, &hKey, &disposition) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_OPENING_KEY, lpSubKey));
     }
     if (lpdwDisposition != NULL) {
@@ -118,6 +122,9 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 {
     char buffer[512];
 
+    if (hKey != 0) {
+        Close();
+    }
     if (RegOpenKeyExA(hParent, lpSubKey, 0, KEY_ALL_ACCESS, &hKey) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_OPENING_KEY, lpSubKey));
     }
@@ -128,8 +135,10 @@ void RegistryKey::Open(HKEY hParent, LPCSTR lpSubKey)
 // 0x00408880
 void RegistryKey::Close()
 {
-    RegCloseKey(hKey);
-    hKey = 0;
+    if (hKey != 0) {
+        RegCloseKey(hKey);
+        hKey = 0;
+    }
 }
 
 // Reads a text value.
@@ -140,7 +149,7 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
     char buffer[512];
     BYTE data[2048];
     DWORD type;
-    DWORD size = sizeof(data);
+    DWORD size = sizeof(data) - 1;
 
     LONG status = RegQueryValueExA(hKey, lpValueName, NULL, &type, data, &size);
     if (status == ERROR_FILE_NOT_FOUND) {
@@ -149,6 +158,7 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
     if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_REGISTRY));
     }
+    data[size < sizeof(data) ? size : sizeof(data) - 1] = '\0';
     value = (char*)data;
     return TRUE;
 }
@@ -159,15 +169,18 @@ BOOL RegistryKey::QueryString(LPCSTR lpValueName, CString& value)
 BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
 {
     char buffer[512];
-    BYTE data[8];
+    BYTE data[8] = {};
     DWORD type;
     DWORD size = sizeof(data);
 
+    if (lpData == NULL) {
+        return FALSE;
+    }
     LONG status = RegQueryValueExA(hKey, lpValueName, NULL, &type, data, &size);
     if (status == ERROR_FILE_NOT_FOUND) {
         return FALSE;
     }
-    if (status != ERROR_SUCCESS || type != REG_BINARY) {
+    if (status != ERROR_SUCCESS || type != REG_BINARY || size != sizeof(data)) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_READING_REGISTRY));
     }
     memcpy(lpData, data, sizeof(data));
@@ -179,8 +192,11 @@ BOOL RegistryKey::QueryBinary8(LPCSTR lpValueName, BYTE* lpData)
 void RegistryKey::SetString(LPCSTR lpValueName, LPCSTR lpValue)
 {
     char buffer[512];
+    if (lpValue == NULL) {
+        lpValue = "";
+    }
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue)) != 0) {
+    if (RegSetValueExA(hKey, lpValueName, 0, REG_SZ, (const BYTE*)lpValue, strlen(lpValue) + 1) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_WRITING_REGISTRY));
     }
     return;
@@ -192,7 +208,7 @@ void RegistryKey::SetBinary8(LPCSTR lpValueName, BYTE* lpData)
 {
     char buffer[512];
 
-    if (RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
+    if (lpData == NULL || RegSetValueExA(hKey, lpValueName, 0, REG_BINARY, lpData, 8) != 0) {
         throw CKitException(*(CKitException*)FormatResourceString(buffer, IDS_ERROR_WRITING_REGISTRY));
     }
     return;
@@ -206,7 +222,7 @@ BOOL RegistryKey::QueryDword(LPCSTR lpValueName, DWORD* lpData)
 {
     char buffer[512];
     DWORD exceptionCopy[128];
-    DWORD value;
+    DWORD value = 0;
     DWORD size;
     DWORD type;
     BOOL found;
@@ -215,11 +231,14 @@ BOOL RegistryKey::QueryDword(LPCSTR lpValueName, DWORD* lpData)
     DWORD* dst;
     int count;
 
+    if (lpData == NULL) {
+        return FALSE;
+    }
     found = FALSE;
     size = 4;
     status = RegQueryValueExA(hKey, lpValueName, NULL, &type, (LPBYTE)&value, &size);
     if (status == 0) {
-        if (type != REG_DWORD) {
+        if (type != REG_DWORD || size != 4) {
 fail:
             // RECONSTRUCTION NOTE: the 512-byte message is copied by hand, the shape the original by-value throw compiled to
             src = (const DWORD*)FormatResourceString(buffer, 0x18cf);

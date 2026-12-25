@@ -58,14 +58,15 @@ CTipDlg::CTipDlg(CWnd* pParent)
 {
     CString strPath;
     m_bStartup = TRUE;
+    // FIXED (was ORIGINAL BUG): initialise m_pStream to NULL before early returns.
+    m_pStream = NULL;
     // The startup flag and file position are kept in the registry (HKCU)
     g_registry.GetDword(FALSE, szIntStartup, (DWORD*)&m_bStartup, 1);
-    UINT iFilePos;
+    UINT iFilePos = 0;
     g_registry.GetDword(FALSE, szIntFilePos, (DWORD*)&iFilePos, 0);
 
     // Now try to open the tips file
     if (!FindLocalizedFile(".\\", "tips", ".txt", strPath)) {
-        // ORIGINAL BUG: m_pStream is left uninitialised (OnInitDialog and the destructor then use it)
         m_strTip.LoadString(IDS_FILE_ABSENT);
         return;
     }
@@ -78,13 +79,14 @@ CTipDlg::CTipDlg(CWnd* pParent)
     // If the stored time stamp differs from the tips file's, the file has been modified: start again from the
     // beginning and store the new time stamp
     struct _stat buf;
-    _fstat(_fileno(m_pStream), &buf);
+    const char* timeStr = (_fstat(_fileno(m_pStream), &buf) == 0) ? ctime(&buf.st_ctime) : NULL;
     // LOGIC NOTE: on Windows st_ctime is the file's creation time, not its last change
-    CString strCurrentTime = ctime(&buf.st_ctime);
+    CString strCurrentTime = (timeStr != NULL) ? timeStr : "";
     strCurrentTime.TrimRight();
     CString strStoredTime;
     char szStoredTime[256];
     g_registry.GetString(FALSE, szTimeStamp, szStoredTime, sizeof(szStoredTime), "NULL");
+    szStoredTime[sizeof(szStoredTime) - 1] = '\0';
     strStoredTime = szStoredTime;
     if (strCurrentTime.Compare(strStoredTime) != 0) {
         iFilePos = 0;
@@ -102,8 +104,12 @@ CTipDlg::CTipDlg(CWnd* pParent)
 CTipDlg::~CTipDlg()
 {
     if (m_pStream != NULL) {
-        g_registry.SetDword(FALSE, szIntFilePos, ftell(m_pStream));
+        long pos = ftell(m_pStream);
+        if (pos >= 0) {
+            g_registry.SetDword(FALSE, szIntFilePos, (DWORD)pos);
+        }
         fclose(m_pStream);
+        m_pStream = NULL;
     }
 }
 
@@ -134,23 +140,41 @@ void CTipDlg::OnNextTip()
 
 // Reads the next tip into `strNext`: the next line that is not blank, indented or a ';' comment, going back to the
 // start of the file at the end.
-// ORIGINAL BUG: a tips file with no usable line (empty, or only comments) makes this loop for ever and hangs the game;
-// so does one whose seek keeps failing (a message box each time round).
+// FIXED (was ORIGINAL BUG): wrap at most once and stop on fseek failure or full wrap-around so an empty,
+// comment-only, or unreadable tips file cannot hang the game in an infinite loop.
 // 0x0045af80
 void CTipDlg::GetNextTipString(CString& strNext)
 {
+    if (m_pStream == NULL) {
+        return;
+    }
     LPSTR lpsz = strNext.GetBuffer(1000);
+    lpsz[0] = '\0';
 
-    // Read lines until one is found that is not blank or a comment.
-    do
-    {
-        while (fgets(lpsz, 1000, m_pStream) == NULL)
-        {
-            // End of file: wrap back to the start.
-            if (fseek(m_pStream, 0, SEEK_SET) != 0)
+    BOOL wrapped = FALSE;
+    long startPos = ftell(m_pStream);
+    for (;;) {
+        if (fgets(lpsz, 1000, m_pStream) == NULL) {
+            if (wrapped) {
+                lpsz[0] = '\0';
+                break;
+            }
+            wrapped = TRUE;
+            if (fseek(m_pStream, 0, SEEK_SET) != 0) {
                 AfxMessageBox(0x6f, 0, (UINT)-1);  // IDS_FILE_CORRUPT
+                lpsz[0] = '\0';
+                break;
+            }
+            continue;
         }
-    } while (*lpsz == ' ' || *lpsz == '\t' || *lpsz == '\n' || *lpsz == ';');
+        if (*lpsz != ' ' && *lpsz != '\t' && *lpsz != '\n' && *lpsz != '\r' && *lpsz != ';' && *lpsz != '\0') {
+            break;
+        }
+        if (wrapped && startPos >= 0 && ftell(m_pStream) >= startPos) {
+            lpsz[0] = '\0';
+            break;
+        }
+    }
 
     strNext.ReleaseBuffer(-1);
 }
@@ -159,7 +183,7 @@ void CTipDlg::GetNextTipString(CString& strNext)
 // 0x0045b000
 HBRUSH CTipDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 {
-    if (pWnd->GetDlgCtrlID() == 0x3ec)
+    if (pWnd != NULL && pWnd->GetDlgCtrlID() == 0x3ec)
         return (HBRUSH)GetStockObject(WHITE_BRUSH);
     return CBitmapDialog::OnCtlColor(pDC, pWnd, nCtlColor);
 }
@@ -178,7 +202,10 @@ BOOL CTipDlg::OnInitDialog()
 {
     CBitmapDialog::OnInitDialog();
     if (m_pStream == NULL) {
-        GetDlgItem(0x3ea)->EnableWindow(FALSE);
+        CWnd* nextBtn = GetDlgItem(0x3ea);
+        if (nextBtn != NULL) {
+            nextBtn->EnableWindow(FALSE);
+        }
     }
     return TRUE;
 }
@@ -193,6 +220,9 @@ void CTipDlg::OnPaint()
     // Get paint area for the big static control
     RECT rect;
     CWnd* pStatic = GetDlgItem(0xffff);
+    if (pStatic == NULL) {
+        return;
+    }
     ::GetWindowRect(pStatic->m_hWnd, &rect);
     ScreenToClient(&rect);
 
@@ -203,20 +233,26 @@ void CTipDlg::OnPaint()
 
     // Load bitmap and get dimensions of the bitmap
     CBitmap bitmap;
-    bitmap.LoadBitmap(IDB_LIGHTBULB);
     BITMAP bm;
-    bitmap.GetBitmap(&bm);
+    memset(&bm, 0, sizeof(bm));
+    if (bitmap.LoadBitmap(IDB_LIGHTBULB)) {
+        bitmap.GetBitmap(&bm);
 
-    // Draw bitmap in top corner (inset by BULB_MARGIN)
-    CDC memDC;
-    memDC.CreateCompatibleDC(&dc);
-    memDC.SelectObject(&bitmap);
-    // ORIGINAL QUIRK: the bulb's height is measured from the panel's top before the 16 pixel inset is added, so the bottom
-    // 16 rows of the bulb are cut off. The copy is also as wide as the panel, not the bitmap.
-    rect.bottom = bm.bmHeight + rect.top;
-    rect.top += BULB_MARGIN;
-    rect.left += BULB_MARGIN;
-    dc.BitBlt(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, &memDC, 0, 0, SRCCOPY);
+        // Draw bitmap in top corner (inset by BULB_MARGIN)
+        CDC memDC;
+        if (memDC.CreateCompatibleDC(&dc)) {
+            CBitmap* pOldBitmap = memDC.SelectObject(&bitmap);
+            // FIXED (was ORIGINAL QUIRK): apply BULB_MARGIN before setting rect.bottom and blit the bitmap's actual width/height.
+            rect.top += BULB_MARGIN;
+            rect.left += BULB_MARGIN;
+            rect.bottom = rect.top + bm.bmHeight;
+            dc.BitBlt(rect.left, rect.top, bm.bmWidth, bm.bmHeight, &memDC, 0, 0, SRCCOPY);
+            memDC.SelectObject(pOldBitmap);
+        }
+    } else {
+        rect.top += BULB_MARGIN;
+        rect.left += BULB_MARGIN;
+    }
 
     // Draw out "Did you know..." message next to the bitmap
     CFont font;
@@ -242,7 +278,9 @@ void CTipDlg::OnTimer(UINT nIDEvent)
 // letters and any third, then no language. Returns TRUE with the path found.
 BOOL CTipDlg::FindLocalizedFile(LPCSTR dir, LPCSTR name, LPCSTR ext, CString& path)
 {
-    char lang[4];
+    if (dir == NULL || name == NULL || ext == NULL)
+        return FALSE;
+    char lang[4] = {0};
     WIN32_FIND_DATA fd;
     if (!GetLocaleInfo(LOCALE_USER_DEFAULT, LOCALE_SABBREVLANGNAME, lang, sizeof(lang)))
         return FALSE;

@@ -121,10 +121,15 @@ void CBetterStatusBar::Serialize(CArchive& ar)
         int count = *(int*)ar.m_lpBufCur;
         ar.m_lpBufCur += 4;
         for (int k = 0; k < count; ++k) {
-            // ORIGINAL BUG: the Lookup result is ignored. With no pane at index k, `pane` is still the previous one (or NULL on the
-            // first pass) and the next line serialises into the wrong pane or dereferences NULL.
-            m_panes.Lookup((WORD)k, (void*&)pane);
-            pane->Serialize(ar);
+            // FIXED (was ORIGINAL BUG): check Lookup's return value; if no pane exists at index k, consume its
+            // archive data into a temporary CPane instead of reusing a stale pointer or dereferencing NULL.
+            CPane* found = NULL;
+            if (m_panes.Lookup((WORD)k, (void*&)found) && found != NULL) {
+                found->Serialize(ar);
+            } else {
+                CPane dummy(4);
+                dummy.Serialize(ar);
+            }
         }
     }
 }
@@ -160,14 +165,15 @@ void CBetterStatusBar::SetPane(int index, UINT id, UINT style, int width, const 
     m_panes[(WORD)index] = pane;
 }
 
-// The pane object drawing status bar pane `index`.
-// ORIGINAL BUG: `pane` is not initialised and Lookup leaves it alone when there is no such pane, so a missing index
-// returns stack garbage. Every caller in the game asks for a pane that exists, so it does not bite in practice.
+// The pane object drawing status bar pane `index`, or NULL when there is no such pane.
+// FIXED (was ORIGINAL BUG): initialise `pane` to NULL and check Lookup's return value.
 // 0x00402920
 CPane* CBetterStatusBar::GetPane(int index)
 {
-    void* pane;
-    m_panes.Lookup((WORD)index, pane);
+    void* pane = NULL;
+    if (!m_panes.Lookup((WORD)index, pane)) {
+        return NULL;
+    }
     return (CPane*)pane;
 }
 
@@ -192,8 +198,7 @@ void CBetterStatusBar::Update()
 }
 
 // Starts pane `index`'s colour cycling (used, for example, to flash the health pane) and redraws it.
-// ORIGINAL QUIRK: this and the two functions below use the global g_statusBar instead of `this`; they are the same
-// object in the shipped game.
+// FIXED (was ORIGINAL QUIRK): use `this` instead of the global g_statusBar in StartPane, StopPane and SetPaneColour.
 // 0x004029d0
 void CBetterStatusBar::StartPane(int index)
 {
@@ -202,8 +207,8 @@ void CBetterStatusBar::StartPane(int index)
     if (m_panes.Lookup((WORD)index, found)) {
         CPane* pane = (CPane*)found;
         pane->m_animating = TRUE;
-        g_statusBar->GetItemRect(index, &rect);
-        InvalidateRect(g_statusBar->m_hWnd, &rect, FALSE);
+        GetItemRect(index, &rect);
+        InvalidateRect(m_hWnd, &rect, FALSE);
     }
 }
 
@@ -215,8 +220,8 @@ void CBetterStatusBar::StopPane(int index)
     if (m_panes.Lookup((WORD)index, (void*&)pane)) {
         pane->m_animating = FALSE;
         RECT rect;
-        g_statusBar->GetItemRect(index, &rect);
-        InvalidateRect(g_statusBar->m_hWnd, &rect, FALSE);
+        GetItemRect(index, &rect);
+        InvalidateRect(m_hWnd, &rect, FALSE);
     }
 }
 
@@ -224,12 +229,12 @@ void CBetterStatusBar::StopPane(int index)
 // 0x00402a90
 void CBetterStatusBar::SetPaneColour(int index, int colour)
 {
-    void* pane;
+    void* pane = NULL;
     if (m_panes.Lookup((WORD)index, pane)) {
         ((CPane*)pane)->m_colour = colour;
         RECT rect;
-        g_statusBar->GetItemRect(index, &rect);
-        InvalidateRect(g_statusBar->m_hWnd, &rect, FALSE);
+        GetItemRect(index, &rect);
+        InvalidateRect(m_hWnd, &rect, FALSE);
     }
 }
 
@@ -350,7 +355,8 @@ void CBetterStatusBar::OnPaint()
     const int count = (int)SendMessage(m_hWnd, 0x406, 0, 0);  // 0x406 = SB_GETPARTS: the number of parts
     int horz, vert, spacing;
     GetStatusBarCtrl().GetBorders(horz, vert, spacing);
-    RECT rect;
+    RECT rect = {0, 0, 0, 0};
+    BOOL hasPart = FALSE;
     int i = 0;
     if (0 < count)
     {
@@ -363,6 +369,7 @@ void CBetterStatusBar::OnPaint()
                 break;
             }
             rect = pane;
+            hasPart = TRUE;
             const UINT style = GetPaneStyle(i);
             if ((style & 0x4000000) == 0)  // 0x4000000 = SBPS_DISABLED: a disabled pane is left blank
             {
@@ -385,7 +392,7 @@ void CBetterStatusBar::OnPaint()
             i = i + 1;
         } while (i < count);
     }
-    GetSystemMetrics(SM_CXFRAME);  // ORIGINAL QUIRK: the result is thrown away
+    // FIXED (was ORIGINAL QUIRK): removed discarded GetSystemMetrics(SM_CXFRAME) call.
     const int scroll = GetSystemMetrics(SM_CXVSCROLL);
     RECT client;
     ::GetClientRect(m_hWnd, &client);
@@ -395,10 +402,8 @@ void CBetterStatusBar::OnPaint()
     // the last part (plus half a scroll bar width and the border).
     CPen highlightPen(PS_SOLID, 1, GetSysColor(COLOR_BTNHIGHLIGHT));
     CPen shadowPen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
-    // ORIGINAL BUG: `rect` is only set inside the loop. With no parts, or with an empty first part (e.g. a bar of zero
-    // width), the size grip loop below compares against an uninitialised rect.right and may draw garbage or spin for a
-    // long time.
-    if (rect.right + scroll / 2 + horz < x)
+    // FIXED (was ORIGINAL BUG): zero-initialise `rect` and track whether any non-empty part was drawn before drawing the grip.
+    if (hasPart && rect.right + scroll / 2 + horz < x)
     {
         do
         {

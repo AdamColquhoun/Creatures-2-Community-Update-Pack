@@ -29,11 +29,11 @@ Organ::~Organ()
     for (i = 0; i < m_receptors.GetSize(); i++)
         delete m_receptors[i];
     m_receptors.RemoveAll();
-    // ORIGINAL BUG: the index is not reset, so the first emitters and reactions are never deleted (leak)
-    for (; i < m_emitters.GetSize(); i++)
+    // FIXED (was ORIGINAL BUG): reset the loop index to 0 before deleting m_emitters and m_reactions
+    for (i = 0; i < m_emitters.GetSize(); i++)
         delete m_emitters[i];
     m_emitters.RemoveAll();
-    for (; i < m_reactions.GetSize(); i++)
+    for (i = 0; i < m_reactions.GetSize(); i++)
         delete m_reactions[i];
     m_reactions.RemoveAll();
 }
@@ -42,8 +42,8 @@ Organ::~Organ()
 // 0x0040b4a0: the 16 fields of one organ, in the order "getb orgn" sends them
 void Organ::Read(LPCSTR* reply)
 {
-    // ORIGINAL QUIRK: the type is cut to a byte before it is stored in the int field
-    m_type = (BYTE)ReadReplyInt(reply);
+    // FIXED (was ORIGINAL QUIRK): store the full int organ type instead of truncating to BYTE
+    m_type = ReadReplyInt(reply);
     m_clockRate = (BYTE)ReadReplyInt(reply);
     m_clock = (BYTE)ReadReplyInt(reply);
     m_ticks = ReadReplyInt(reply);

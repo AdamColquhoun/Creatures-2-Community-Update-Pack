@@ -31,7 +31,7 @@ public:
     virtual void Serialize(CArchive& ar);             // (class 151) vtable +0x08 0x004026f0 the count and every pane
     // (class 151) 0x00402800 pane `index` becomes a copy of `pane` (owner drawn; width 0: the pane's items' widths)
     void SetPane(int index, UINT id, UINT style, int width, const CPane& pane);
-    CPane* GetPane(int index);                        // (class 151) 0x00402920 (uninitialised when missing, sic)
+    CPane* GetPane(int index);                        // (class 151) 0x00402920 returns NULL when missing
     void Update();                                    // (class 151) 0x00402950 every pane's Update(s_tick), then the tick
     void StartPane(int index);                        // (class 151) 0x004029d0 the pane's colours animate; redrawn
     void StopPane(int index);                         // (class 151) 0x00402a30

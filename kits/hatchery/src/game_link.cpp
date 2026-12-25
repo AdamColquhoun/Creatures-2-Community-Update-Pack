@@ -26,16 +26,24 @@ BOOL GameLink::Macro(short type, LPCSTR macro, BSTR* reply)
 }
 
 // Connects to the running game's automation server.
-// ORIGINAL QUIRK: buffer is allocated here and freed by Disconnect but never used; if CreateDispatch fails it is
-// not freed (Disconnect only runs once connected).
+// FIXED (was ORIGINAL QUIRK): free `buffer` if CreateDispatch fails (or if already allocated) so it cannot leak.
 // 0x00404c70
 BOOL GameLink::Connect()
 {
+    if (buffer != NULL) {
+        SysFreeString(buffer);
+        buffer = NULL;
+    }
     buffer = SysAllocStringByteLen(NULL, sizeof(g_macroReply));
     if (buffer == NULL) {
         return FALSE;
     }
-    return CreateDispatch("SFC2.OLE", NULL);
+    if (!CreateDispatch("SFC2.OLE", NULL)) {
+        SysFreeString(buffer);
+        buffer = NULL;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 // Releases the game's automation object.
@@ -72,18 +80,34 @@ LPCSTR GameLink::SendMacroOnce(LPCSTR macro)
     g_macroReply[0] = '\0';
     try {
         if (Macro(1, macro, &reply)) {
-            // ORIGINAL BUG: a reply of 8192 characters or more is left without a terminator (Hatchery's replies are short)
-            wcstombs(g_macroReply, reply, sizeof(g_macroReply));
+            // FIXED (was ORIGINAL BUG): pass sizeof(g_macroReply) - 1 and NUL-terminate so long replies cannot leave
+            // g_macroReply unterminated.
+            size_t converted = (reply != NULL) ? wcstombs(g_macroReply, reply, sizeof(g_macroReply) - 1) : 0;
+            if (converted == (size_t)-1) {
+                g_macroReply[0] = '\0';
+            } else {
+                g_macroReply[converted] = '\0';
+            }
             SysFreeString(reply);
             return g_macroReply;
         }
-        // ORIGINAL BUG: on failure the reply BSTR is never freed (a small leak per failed attempt)
-        char text[512];
-        throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro));
+        // FIXED (was ORIGINAL BUG): free the reply BSTR on failure and on exception so it does not leak.
+        SysFreeString(reply);
+        reply = NULL;
+    }
+    catch (CException* e) {
+        e->Delete();
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
     }
     catch (...) {
-        // any failure, including the throw above, is reported again with the same message
-        char text2[512];
-        throw CKitException(*(CKitException*)FormatResourceString(text2, 0x18cd, macro));
+        if (reply != NULL) {
+            SysFreeString(reply);
+            reply = NULL;
+        }
     }
+    char text[512];
+    throw CKitException(*(CKitException*)FormatResourceString(text, 0x18cd, macro));
 }

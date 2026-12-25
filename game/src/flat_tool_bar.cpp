@@ -83,6 +83,7 @@ CFlatToolBar::CFlatToolBar()
     m_buttonSize.cx = 0;
     m_buttonSize.cy = 0;
     m_showText = FALSE;
+    m_textId = 0;
     m_cxDefaultGap = 0;
 }
 
@@ -96,8 +97,8 @@ BOOL CFlatToolBar::LoadToolBar(UINT id, UINT textId, const SIZE& imageSize)
     const BOOL loaded = LoadToolBar(MAKEINTRESOURCE(id));
     const BOOL texts = LoadButtonText(textId);
     CalcSizes();
-    // ORIGINAL QUIRK: the two results are combined bitwise, so a LoadButtonText result other than 0 / 1 can read as failure
-    return loaded & 1 & texts;
+    // FIXED (was ORIGINAL QUIRK): combine boolean results with && instead of bitwise &.
+    return loaded && texts;
 }
 
 // Loads a toolbar resource and switches on the flat style.
@@ -168,29 +169,39 @@ BOOL CFlatToolBar::SetButtonTexts(LPCSTR texts)
 
 // Sets the caption of button `index` (plain buttons only) and widens or heightens the caption area to fit it. Texts
 // 60 pixels wide or more are not allowed to widen the buttons.
-// ORIGINAL BUG: the window DC taken with GetDC is never released; one DC leaks per caption set (dozens at start-up,
-// when every toolbar loads its captions).
+// FIXED (was ORIGINAL BUG): release the window DC taken with GetDC after restoring the old font.
 // 0x0041f480
 BOOL CFlatToolBar::SetButtonText(int index, LPCSTR text)
 {
-    CDC* dc = CDC::FromHandle(::GetDC(m_hWnd));
-    CFont* oldFont = dc->SelectObject((CFont*)CGdiObject::FromHandle((HGDIOBJ)SendMessage(m_hWnd, WM_GETFONT, 0, 0)));
+    if (text == NULL) {
+        text = "";
+    }
     BOOL result = FALSE;
     if (GetButtonStyle(index) == TBBS_BUTTON) {
-        SIZE size;
         result = CToolBar::SetButtonText(index, text);
-        {
-            CString string(text);
-            GetTextExtentPoint32(dc->m_hAttribDC, string, string.GetLength(), &size);
-        }
-        if (size.cx > m_buttonWidth && size.cx < 60) {
-            m_buttonWidth = size.cx;
-        }
-        if (size.cy > m_textHeight) {
-            m_textHeight = size.cy;
+        HDC hDC = ::GetDC(m_hWnd);
+        if (hDC != NULL) {
+            CDC* dc = CDC::FromHandle(hDC);
+            if (dc != NULL) {
+                HGDIOBJ hFont = (HGDIOBJ)SendMessage(m_hWnd, WM_GETFONT, 0, 0);
+                CFont* font = (hFont != NULL) ? (CFont*)CGdiObject::FromHandle(hFont) : NULL;
+                CFont* oldFont = (font != NULL) ? dc->SelectObject(font) : NULL;
+                SIZE size = {0, 0};
+                CString string(text);
+                GetTextExtentPoint32(dc->m_hAttribDC, string, string.GetLength(), &size);
+                if (size.cx > m_buttonWidth && size.cx < 60) {
+                    m_buttonWidth = size.cx;
+                }
+                if (size.cy > m_textHeight) {
+                    m_textHeight = size.cy;
+                }
+                if (oldFont != NULL) {
+                    dc->SelectObject(oldFont);
+                }
+            }
+            ::ReleaseDC(m_hWnd, hDC);
         }
     }
-    dc->SelectObject(oldFont);
     return result;
 }
 
@@ -199,6 +210,9 @@ BOOL CFlatToolBar::SetButtonText(int index, LPCSTR text)
 // 0x0041f560
 void CFlatToolBar::DrawGripper(CDC* dc, RECT* rect)
 {
+    if (dc == NULL || rect == NULL) {
+        return;
+    }
     RECT gripper;
     gripper.left = rect->left;
     gripper.top = rect->top;
@@ -340,7 +354,7 @@ void CFlatToolBar::OnNcPaint()
 void CFlatToolBar::OnNcCalcSize(BOOL calcValidRects, NCCALCSIZE_PARAMS* params)
 {
     CToolBar::OnNcCalcSize(calcValidRects, params);
-    if (m_dwStyle & CBRS_FLOATING) {
+    if (params == NULL || (m_dwStyle & CBRS_FLOATING)) {
         return;
     }
     if (m_dwStyle & CBRS_ORIENT_HORZ) {
@@ -431,7 +445,7 @@ CSize CFlatToolBar::CalcDynamicLayout(int length, DWORD mode)
 
 // Tells the toolbar control the picture size and the current button size, lets it resize itself, and has the frame
 // lay out its bars again.
-// ORIGINAL QUIRK: TB_SETBUTTONWIDTH takes a minimum and maximum width; it is given the width and the height.
+// FIXED (was ORIGINAL QUIRK): pass MAKELONG(width, width) to TB_SETBUTTONWIDTH (min and max width) instead of (width, height).
 // 0x0041fb10
 void CFlatToolBar::UpdateSizes()
 {
@@ -439,9 +453,11 @@ void CFlatToolBar::UpdateSizes()
     const int width = button.cx;
     const int height = button.cy;
     SendMessage(m_hWnd, TB_SETBITMAPSIZE, 0, MAKELONG(m_imageSize.cx, m_imageSize.cy));
-    const LPARAM size = MAKELONG(width, height);
-    SendMessage(m_hWnd, TB_SETBUTTONSIZE, 0, size);
-    SendMessage(m_hWnd, TB_SETBUTTONWIDTH, 0, size);
+    SendMessage(m_hWnd, TB_SETBUTTONSIZE, 0, MAKELONG(width, height));
+    SendMessage(m_hWnd, TB_SETBUTTONWIDTH, 0, MAKELONG(width, width));
     SendMessage(m_hWnd, TB_AUTOSIZE, 0, 0);
-    GetParentFrame()->RecalcLayout();
+    CFrameWnd* frame = GetParentFrame();
+    if (frame != NULL) {
+        frame->RecalcLayout();
+    }
 }

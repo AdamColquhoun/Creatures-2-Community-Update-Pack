@@ -39,6 +39,36 @@
 #include "biochemistry.h"
 #include "score.h"
 
+// Appends src to dst without exceeding dstSize bytes (always NUL-terminated).
+static void AppendStr(char* dst, size_t dstSize, const char* src)
+{
+    if (dst == NULL || dstSize == 0 || src == NULL) {
+        return;
+    }
+    size_t len = strlen(dst);
+    if (len + 1 >= dstSize) {
+        return;
+    }
+    lstrcpynA(dst + len, src, (int)(dstSize - len));
+}
+
+// Appends a creature's spoken name and a space to a bounded buffer.
+static void AppendSpokenName(char* dst, size_t dstSize, const char* spoken)
+{
+    AppendStr(dst, dstSize, spoken);
+    AppendStr(dst, dstSize, " ");
+}
+
+// Appends a random "very" adjective (entries 77 .. 81) and a trailing space when non-empty.
+static void AppendVeryWord(char* dst, size_t dstSize, const CreatureEntry38* entries)
+{
+    const char* adj = entries[77 + RandomRange(5)].m_spoken;
+    if (adj[0] != '\0') {
+        AppendStr(dst, dstSize, adj);
+        AppendStr(dst, dstSize, " ");
+    }
+}
+
 // RE_CLASS(Creature)
 // RE_HOOK(AgeUp, 0x00418190)
 // RE_HOOK(SetInstantGoal, 0x00415980)
@@ -213,7 +243,7 @@ void Creature::Handle2c(void* message)
             }
             // LOGIC NOTE: a creature is heard saying the word as it was taught (m_word), not its own baby-talk
             // pronunciation, so creatures pass on correct words to each other.
-            if (HIBYTE(from->m_classifier.m_ids) == 4) {  // family 4: a creature
+            if (HIBYTE(from->m_classifier.m_ids) == 4 && m[3] < 86) {  // family 4: a creature
                 Hear(from, (const char*)&static_cast<Creature*>(from)->m_entries[m[3]]);
             }
         }
@@ -232,11 +262,13 @@ void Creature::Handle30(void* message)
             if (from->m_classifier.m_ids == 0x0303) {  // a blackboard (family 3, genus 3)
                 Blackboard* board = static_cast<Blackboard*>(from);
                 int current = board->m_vars[0];
-                LearnWord(board->m_words[current], board->GetWordId(), from);
+                if (current >= 0 && current < 48) {
+                    LearnWord(board->m_words[current], board->GetWordId(), from);
+                }
                 return;
             }
-            if (HIBYTE(from->m_classifier.m_ids) == 4) {
-                LearnWord((const char*)&static_cast<Creature*>(from)->m_entries[m[3]], m[3], from);
+            if (HIBYTE(from->m_classifier.m_ids) == 4 && m[3] < 86) {
+                LearnWord((const char*)&static_cast<Creature*>(from)->m_entries[m[3]], (int)m[3], from);
             }
         }
     }
@@ -278,7 +310,7 @@ const char g_soundChanges[18][2][4] = {{"ph", "f"}, {"ss", "s"}, {"sh", "th"}, {
 // 0x00413980
 void Creature::LearnWord(const char* word, int id, Object* from)
 {
-    if (m_value352 != 0 || m_value354 != 0 || m_value44e4 != 0) {
+    if (m_value352 != 0 || m_value354 != 0 || m_value44e4 != 0 || word == NULL || id < 0 || id >= 86) {
         return;
     }
     CreatureEntry38& entry = m_entries[id];
@@ -294,32 +326,7 @@ void Creature::LearnWord(const char* word, int id, Object* from)
             Pronounce(id);
         }
         if (entry.m_strength > 0x9f) {
-            // inlined strcpy(entry.m_spoken, entry.m_word)
-            UINT len = 0xffffffff;
-            const char* scan = entry.m_word;
-            const char* end;
-            char c;
-            do {
-                end = scan;
-                if (len == 0) break;
-                len = len - 1;
-                end = scan + 1;
-                c = *scan;
-                scan = end;
-            } while (c != '\0');
-            len = ~len;
-            const char* src = end - len;
-            char* dst = entry.m_spoken;
-            for (UINT n = len >> 2; n != 0; n--) {
-                *(DWORD*)dst = *(const DWORD*)src;
-                src += 4;
-                dst += 4;
-            }
-            for (UINT n = len & 3; n != 0; n--) {
-                *dst = *src;
-                src++;
-                dst++;
-            }
+            lstrcpynA(entry.m_spoken, entry.m_word, sizeof(entry.m_spoken));
         }
     } else {
         // a different word for the same thing: the old one fades by 45 (not below 0)
@@ -328,41 +335,16 @@ void Creature::LearnWord(const char* word, int id, Object* from)
     }
     if (entry.m_strength < 1) {
         // the old word is forgotten: the new one takes its place, in baby talk, at strength 60
-        // ORIGINAL BUG: there is no length check. m_word holds 24 characters, but the hand's typed line (PointerTool::
-        // m_text) can hold 36, so a long typed word runs on into m_spoken (which BabyTalk then rewrites).
-        // inlined strcpy(entry.m_word, word)
-        UINT len = 0xffffffff;
-        const char* scan = word;
-        const char* end;
-        char c;
-        do {
-            end = scan;
-            if (len == 0) break;
-            len = len - 1;
-            end = scan + 1;
-            c = *scan;
-            scan = end;
-        } while (c != '\0');
-        len = ~len;
-        const char* src = end - len;
-        char* dst = entry.m_word;
-        for (UINT n = len >> 2; n != 0; n--) {
-            *(DWORD*)dst = *(const DWORD*)src;
-            src += 4;
-            dst += 4;
-        }
-        for (UINT n = len & 3; n != 0; n--) {
-            *dst = *src;
-            src++;
-            dst++;
-        }
+        // FIXED (was ORIGINAL BUG): bound the copy to sizeof(entry.m_word) (25 bytes) so long typed words cannot
+        // overrun into m_spoken.
+        lstrcpynA(entry.m_word, word, sizeof(entry.m_word));
         BabyTalk(id);
         entry.m_strength = 60;
     }
     if (from == g_pointer || before != entry.m_strength || RandomRange(6) == 0) {
         Say(entry.m_spoken);
     }
-    if (from == g_pointer) {
+    if (from == g_pointer && id >= 16 && id < 56 && m_brain != NULL) {
         m_brain->AddToOutput(2, id - 16, 30);  // taught by the hand: the object's attention cell (object words are 16 +)
     }
 }
@@ -372,144 +354,64 @@ void Creature::LearnWord(const char* word, int id, Object* from)
 // 0x00413b40
 void Creature::BabyTalk(int id)
 {
-    char* pCVar9 = m_entries[id].m_word;
-    char* pCVar1 = m_entries[id].m_spoken;
-    char* pCVar4;
-    char* pCVar5;
-    char* ptr;
-    char c;
-    unsigned int uVar6;
-    unsigned int uVar7;
-    int iVar8;
-    unsigned char* puVar3;
-    char local_c[12];
+    if (id < 0 || id >= 86) {
+        return;
+    }
+    char* word = m_entries[id].m_word;
+    char* spoken = m_entries[id].m_spoken;
 
-    // RECONSTRUCTION NOTE: Ghidra's names and the inlined strlen / strcpy / strcat loops are kept as they are; the
-    // repeated _mbschr calls match the original's code. pCVar9 is the word, pCVar1 the spoken form, pCVar4 the cut.
+    if (*word == '\0') {
+        spoken[0] = '\0';
+        return;
+    }
+
     // Find the cut: a word starting with consonants is kept up to and including its first vowel; a word starting
     // with vowels is kept up to the end of that vowel group plus one consonant.
-    // ORIGINAL BUG: _mbschr also "finds" the terminating zero (the C library counts it as part of the string). So
-    // for a word made only of vowels ("a", "I") the vowel loop below steps past the word's end into whatever old
-    // bytes remain in m_word, and the cut can land beyond the word. A word with no vowels is cut one past its end.
-    puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar9);
-    pCVar4 = pCVar9;
-    if (puVar3 == NULL) {
-        puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar9);
-        while (puVar3 == NULL) {
-            pCVar4 = (char*)_mbsinc((const unsigned char*)pCVar4);
-            puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar4);
+    // FIXED (was ORIGINAL BUG): check *cut != '\0' before calling _mbschr (since _mbschr matches the terminating
+    // NUL), so all-vowel or no-vowel words never scan past the end of m_word.
+    const unsigned char* cut = (const unsigned char*)word;
+    if (_mbschr((const unsigned char*)g_vowels, *cut) == NULL) {
+        while (*cut != '\0' && _mbschr((const unsigned char*)g_vowels, *cut) == NULL) {
+            cut = _mbsinc(cut);
         }
-        puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar4);
+        if (*cut != '\0') {
+            cut = _mbsinc(cut);
+        }
     } else {
-        puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar9);
-        while (puVar3 != NULL) {
-            pCVar4 = (char*)_mbsinc((const unsigned char*)pCVar4);
-            puVar3 = _mbschr((const unsigned char*)g_vowels, (int)(char)*pCVar4);
+        while (*cut != '\0' && _mbschr((const unsigned char*)g_vowels, *cut) != NULL) {
+            cut = _mbsinc(cut);
         }
-        puVar3 = _mbschr((const unsigned char*)g_consonants, (int)(char)*pCVar4);
+        if (*cut != '\0' && _mbschr((const unsigned char*)g_consonants, *cut) != NULL) {
+            cut = _mbsinc(cut);
+        }
     }
-    pCVar5 = pCVar9;
-    ptr = pCVar1;
-    if (puVar3 != NULL) {
-        pCVar4 = (char*)_mbsinc((const unsigned char*)pCVar4);
+
+    // FIXED (was ORIGINAL BUG): copy each character before advancing the pointers so the first character of m_spoken
+    // is written properly rather than keeping whatever old character was there before.
+    const unsigned char* src = (const unsigned char*)word;
+    unsigned char* dst = (unsigned char*)spoken;
+    unsigned char* dstEnd = dst + sizeof(m_entries[id].m_spoken) - 1;
+    while (src < cut && *src != '\0' && dst < dstEnd) {
+        const unsigned char* next = _mbsinc(src);
+        size_t charLen = (size_t)(next - src);
+        if (dst + charLen > dstEnd) {
+            break;
+        }
+        memcpy(dst, src, charLen);
+        dst += charLen;
+        src = next;
     }
-    // ORIGINAL BUG: both pointers step before the copy, so the spoken form's first character is never written and
-    // keeps whatever it was before (usually the first letter of the word being replaced). Only characters 1 .. cut-1
-    // are new. When the old spoken form was empty the result is empty and Pronounce is used instead (see the end).
-    while (pCVar5 < pCVar4) {
-        ptr = (char*)_mbsinc((const unsigned char*)ptr);
-        pCVar5 = (char*)_mbsinc((const unsigned char*)pCVar5);
-        *ptr = *pCVar5;
-    }
-    uVar6 = 0xffffffff;
-    *ptr = 0;
+    *dst = '\0';
+
     // double it when short: up to 2 characters for a word under 6 letters, up to 4 for a longer word
-    do {
-        if (uVar6 == 0) break;
-        uVar6 = uVar6 - 1;
-        c = *pCVar9;
-        pCVar9 = pCVar9 + 1;
-    } while (c != 0);
-    if (~uVar6 - 1 < 6) {
-LAB_00413c52:
-        uVar6 = 0xffffffff;
-        pCVar9 = pCVar1;
-        do {
-            if (uVar6 == 0) break;
-            uVar6 = uVar6 - 1;
-            c = *pCVar9;
-            pCVar9 = pCVar9 + 1;
-        } while (c != 0);
-        if (2 < ~uVar6 - 1) goto LAB_00413caf;
-    } else {
-        uVar6 = 0xffffffff;
-        pCVar9 = pCVar1;
-        do {
-            if (uVar6 == 0) break;
-            uVar6 = uVar6 - 1;
-            c = *pCVar9;
-            pCVar9 = pCVar9 + 1;
-        } while (c != 0);
-        if (4 < ~uVar6 - 1) goto LAB_00413c52;
+    size_t wordLen = strlen(word);
+    size_t spokenLen = strlen(spoken);
+    if ((wordLen < 6 && spokenLen <= 2) || (wordLen >= 6 && spokenLen <= 4)) {
+        char local_c[12];
+        lstrcpynA(local_c, spoken, sizeof(local_c));
+        AppendStr(spoken, sizeof(m_entries[id].m_spoken), local_c);
     }
-    uVar6 = 0xffffffff;
-    pCVar9 = pCVar1;
-    do {
-        pCVar4 = pCVar9;
-        if (uVar6 == 0) break;
-        uVar6 = uVar6 - 1;
-        pCVar4 = pCVar9 + 1;
-        c = *pCVar9;
-        pCVar9 = pCVar4;
-    } while (c != 0);
-    uVar6 = ~uVar6;
-    pCVar9 = pCVar4 - uVar6;
-    pCVar4 = local_c;
-    for (uVar7 = uVar6 >> 2; uVar7 != 0; uVar7 = uVar7 - 1) {
-        *(unsigned int*)pCVar4 = *(unsigned int*)pCVar9;
-        pCVar9 = pCVar9 + 4;
-        pCVar4 = pCVar4 + 4;
-    }
-    for (uVar6 = uVar6 & 3; uVar6 != 0; uVar6 = uVar6 - 1) {
-        *pCVar4 = *pCVar9;
-        pCVar9 = pCVar9 + 1;
-        pCVar4 = pCVar4 + 1;
-    }
-    uVar6 = 0xffffffff;
-    pCVar9 = local_c;
-    do {
-        pCVar4 = pCVar9;
-        if (uVar6 == 0) break;
-        uVar6 = uVar6 - 1;
-        pCVar4 = pCVar9 + 1;
-        c = *pCVar9;
-        pCVar9 = pCVar4;
-    } while (c != 0);
-    uVar6 = ~uVar6;
-    iVar8 = -1;
-    pCVar9 = pCVar1;
-    do {
-        pCVar5 = pCVar9;
-        if (iVar8 == 0) break;
-        iVar8 = iVar8 - 1;
-        pCVar5 = pCVar9 + 1;
-        c = *pCVar9;
-        pCVar9 = pCVar5;
-    } while (c != 0);
-    pCVar9 = pCVar4 - uVar6;
-    pCVar4 = pCVar5 - 1;
-    for (uVar7 = uVar6 >> 2; uVar7 != 0; uVar7 = uVar7 - 1) {
-        *(unsigned int*)pCVar4 = *(unsigned int*)pCVar9;
-        pCVar9 = pCVar9 + 4;
-        pCVar4 = pCVar4 + 4;
-    }
-    for (uVar6 = uVar6 & 3; uVar6 != 0; uVar6 = uVar6 - 1) {
-        *pCVar4 = *pCVar9;
-        pCVar9 = pCVar9 + 1;
-        pCVar4 = pCVar4 + 1;
-    }
-LAB_00413caf:
-    if (*pCVar1 == 0) {  // nothing usable: fall back to the simple sound changes
+    if (*spoken == '\0') {  // nothing usable: fall back to the simple sound changes
         Pronounce(id);
     }
 }
@@ -519,10 +421,13 @@ LAB_00413caf:
 // 0x00413cd0
 void Creature::Pronounce(int id)
 {
+    if (id < 0 || id >= 86) {
+        return;
+    }
     const int kSoundChanges = sizeof(g_soundChanges) / sizeof(g_soundChanges[0]);
     // LOGIC NOTE: the table is tried in order, so "ss" and "sh" are checked before the single "s".
     char* spoken = m_entries[id].m_spoken;
-    strcpy(spoken, m_entries[id].m_word);
+    lstrcpynA(spoken, m_entries[id].m_word, sizeof(m_entries[id].m_spoken));
     // only the first sound change found in the word applies
     for (int i = 0; i < kSoundChanges; i++) {
         const char* spelling = g_soundChanges[i][0];
@@ -531,14 +436,15 @@ void Creature::Pronounce(int id)
             continue;
         }
         char result[32];
-        unsigned char* to = (unsigned char*)result;
-        for (const unsigned char* from = (const unsigned char*)spoken; from < at; from = _mbsinc(from)) {
-            *to = *from;
-            to = _mbsinc(to);
+        size_t prefixLen = (size_t)((const char*)at - spoken);
+        if (prefixLen >= sizeof(result)) {
+            prefixLen = sizeof(result) - 1;
         }
-        strcpy((char*)to, g_soundChanges[i][1]);
-        strcat(result, (const char*)at + strlen(spelling));
-        strcpy(spoken, result);
+        memcpy(result, spoken, prefixLen);
+        result[prefixLen] = '\0';
+        AppendStr(result, sizeof(result), g_soundChanges[i][1]);
+        AppendStr(result, sizeof(result), (const char*)at + strlen(spelling));
+        lstrcpynA(spoken, result, sizeof(m_entries[id].m_spoken));
         break;
     }
 }
@@ -547,6 +453,9 @@ void Creature::Pronounce(int id)
 // 0x00415480
 void Creature::Say(const char* text)
 {
+    if (text == NULL) {
+        return;
+    }
     if (*reinterpret_cast<int*>(g_app + 0xc4) != 0 && m_voice.SetSentence(text)) {  // g_app + 0xc4: sound on
         int sound;
         int delay;
@@ -599,6 +508,9 @@ void Creature::Kill()
 // 0x00418470
 BOOL Creature::RefersTo(Object* object)
 {
+    if (object == NULL) {
+        return FALSE;
+    }
     if (m_object440c != object && !Skeleton::RefersTo(object) && m_object4410 != object) {
         for (int i = 0; m_slots[i].m_value00 != (int)object->m_handle;) {
             i++;
@@ -614,6 +526,9 @@ BOOL Creature::RefersTo(Object* object)
 // 0x00418bd0
 void Creature::Forget(Object* object)
 {
+    if (object == NULL) {
+        return;
+    }
     Skeleton::Forget(object);
     for (int i = 0; i < 40; i++) {
         if (m_slots[i].m_value00 == (int)object->m_handle) {
@@ -816,9 +731,8 @@ void Creature::Handle24(void* message)
         m_value214 = 5;  // for 5 ticks Slot98 reports "nothing here", so the refused drop is not repeated at once
         g_object480030 = this;
         g_pointer->PlaySound(0x6c637865, 0);  // the sound 'excl' (the four bytes in memory order)
-        // ORIGINAL BUG: `room` is not checked for NULL on this path (it is above), so a creature leaving a vehicle
-        // while its position is outside every room would crash here.
-    } else if (room->m_value568 != 0) {
+        // FIXED (was ORIGINAL BUG): check `room != NULL` before dereferencing `room->m_value568`.
+    } else if (room != NULL && room->m_value568 != 0) {
         m_lastRect = m_rect;
         m_body->m_field0c = m_value254;
         m_value14 = 0;
@@ -904,7 +818,7 @@ void Creature::Hear(Object* from, const char* text)
     UINT objectStrength = 0xb4;
     UINT verbStrength = 0xb4;
 
-    if (*text == '\0') {
+    if (from == NULL || text == NULL || *text == '\0') {
         return;
     }
     Object* carried = NULL;
@@ -916,11 +830,11 @@ void Creature::Hear(Object* from, const char* text)
     }
 
     // every word: the known ones sorted into name / object / verb, the unknown ones learnt
-    // ORIGINAL BUG: the words are split by writing zeros over the spaces of the caller's text, even though it is
-    // passed as const. The hand's typed line (PointerTool::m_text) is shared by every creature that hears it
-    // (message 6 goes to all creatures in sight), so only the first creature hears the whole sentence; the others
-    // hear just its first word.
-    unsigned char* word = (unsigned char*)text;
+    // FIXED (was ORIGINAL BUG): split a local copy of `text` instead of mutating the caller's const buffer (so
+    // PointerTool::m_text is preserved intact for every creature that hears it).
+    char copy[512];
+    lstrcpynA(copy, text, sizeof(copy));
+    unsigned char* word = (unsigned char*)copy;
     for (;;) {
         unsigned char* next = word;
         while (*next != '\0' && *next != ' ') {
@@ -1040,6 +954,9 @@ void Creature::Hear(Object* from, const char* text)
 // 0x004156c0
 void Creature::Stimulate(Object* from, int stimulus, int strength)
 {
+    if (stimulus < 0 || stimulus >= 46) {
+        return;
+    }
     m_stimuli[stimulus].m_source = StimulusSource(from);
     m_stimuli[stimulus].m_creature = this;
     React(m_stimuli[stimulus], strength);
@@ -1049,6 +966,9 @@ void Creature::Stimulate(Object* from, int stimulus, int strength)
 // 0x00415720
 void Creature::StimulateGenus(int genus, int stimulus, int strength)
 {
+    if (genus < 0 || genus >= 40 || stimulus < 0 || stimulus >= 46) {
+        return;
+    }
     m_stimuli[stimulus].m_source.m_genus = genus;
     m_stimuli[stimulus].m_creature = this;
     React(m_stimuli[stimulus], strength);
@@ -1097,9 +1017,10 @@ void Creature::React(Stimulus stimulus, int strength)
     }
     // the attention slot of the source's kind remembers it: by handle, or by place when the source is hidden
     // (flag 0x10) or is the creature itself
-    // LOGIC NOTE: the genus is not range-checked; every caller supplies a source, so it is never the -1 a fresh
-    // StimulusSource holds.
     int genus = stimulus.m_source.m_genus;
+    if (genus < 0 || genus >= 40) {
+        return;
+    }
     CreatureSlot14* slot = &m_slots[genus];
     if (stimulus.m_source.m_handle == m_handle) {
         slot->m_value00 = 0;
@@ -1116,29 +1037,33 @@ void Creature::React(Stimulus stimulus, int strength)
 done_slot:
     slot->m_value04 = stimulus.m_input;
     slot->m_value05 = stimulus.m_intensity;
-    m_brain->AddToOutput(2, genus, stimulus.m_significance);
-    // the sensory input only counts for the object attended to, or for a sourceless stimulus
-    if (slot->m_value00 == (int)m_carried || slot->m_value00 == 0) {
-        if (stimulus.m_input < 0x21) {
-            m_brain->AddToOutput(5, stimulus.m_input, stimulus.m_intensity);
+    if (m_brain != NULL) {
+        m_brain->AddToOutput(2, genus, stimulus.m_significance);
+        // the sensory input only counts for the object attended to, or for a sourceless stimulus
+        if (slot->m_value00 == (int)m_carried || slot->m_value00 == 0) {
+            if (stimulus.m_input < 0x20) {
+                m_brain->AddToOutput(5, stimulus.m_input, stimulus.m_intensity);
+            }
         }
     }
-    int i = 0;
-    do {
-        int chemical = stimulus.m_chemicals[i];
-        if (chemical != 0) {
-            int amount = stimulus.m_amounts[i] + m_biochemistry->m_chemicals[chemical].concentration;
-            if (0xff < amount) {
-                amount = 0xff;
+    if (m_biochemistry != NULL) {
+        int i = 0;
+        do {
+            int chemical = stimulus.m_chemicals[i];
+            if (chemical != 0) {
+                int amount = stimulus.m_amounts[i] + m_biochemistry->m_chemicals[chemical].concentration;
+                if (0xff < amount) {
+                    amount = 0xff;
+                }
+                m_biochemistry->m_chemicals[chemical].concentration = (BYTE)amount;
             }
-            m_biochemistry->m_chemicals[chemical].concentration = (BYTE)amount;
-        }
-        i++;
-    } while (i < 4);
+            i++;
+        } while (i < 4);
+    }
     // learning: chemicals 0x23 .. 0x33 (one per drive; apparently the drive-reducing chemicals) update the
     // association of this kind of object with that drive, as a running average (4 parts old, 1 part new)
     if (stimulus.m_source.m_handle != m_handle) {
-        i = 0;
+        int i = 0;
         do {
             int k = stimulus.m_chemicals[i] - 0x23;
             if (-1 < k) {
@@ -1157,7 +1082,7 @@ done_slot:
 // 0x00414480
 void Creature::Instruct(int object, int verb, int objectStrength, int verbStrength)
 {
-    if (m_value44e4 != 0) {
+    if (m_value44e4 != 0 || m_brain == NULL) {
         return;
     }
     Object* carried;
@@ -1170,7 +1095,7 @@ void Creature::Instruct(int object, int verb, int objectStrength, int verbStreng
             carried = NULL;
         }
     }
-    if (object != -1) {
+    if (object >= 0 && object < 40) {
         if (m_slots[object].m_value00 != 0) {  // only an object of that kind the creature knows about
             m_brain->AddToOutput(4, object, (BYTE)objectStrength);
         }
@@ -1206,17 +1131,15 @@ int Creature::Hear4b()
     int best = 9999;
     int x = Slota0();
     int pointerX = g_pointer->Slota0();
-    DWORD bestHandle;  // only read when best < 150, which means it was set
+    DWORD bestHandle = 0;  // only read when best < 150, which means it was set
     Object* other = NULL;
     // the live object on the hand's side of the creature, in its sight, nearest the hand
     POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
         DWORD handle;
+        other = NULL;
         g_objects.GetNextAssoc(pos, handle, other);
-        if (other == NULL) {
-            break;  // a NULL entry ends the walk (the original's check)
-        }
-        if (other->m_killed || other == g_pointer || other == this) {
+        if (other == NULL || other->m_killed || other == g_pointer || other == this) {
             continue;
         }
         RECT bound;
@@ -1233,16 +1156,17 @@ int Creature::Hear4b()
             }
         }
     }
-    if (best >= 150) {
+    if (best >= 150 || !g_objects.Lookup(bestHandle, other) || other == NULL) {
         return g_pointer->GetGenusIndex();
     }
-    g_objects.Lookup(bestHandle, other);
     Attend(other);  // the result is ignored: the genus is returned even when the creature refuses to look
-    BYTE attention = m_brain->m_lobes[7].m_cells[1].m_output;
-    if ((UINT)m_value1dc0 < (UINT)attention) {
-        m_value1dc0 = attention;
+    if (m_brain != NULL && m_brain->m_lobeCount > 7 && m_brain->m_lobes[7].m_cells != NULL && m_brain->m_lobes[7].m_cellCount > 1) {
+        BYTE attention = m_brain->m_lobes[7].m_cells[1].m_output;
+        if ((UINT)m_value1dc0 < (UINT)attention) {
+            m_value1dc0 = attention;
+        }
+        m_brain->SetState(7, g_pointer->GetGenusIndex(), 0);
     }
-    m_brain->SetState(7, g_pointer->GetGenusIndex(), 0);
     return other->GetGenusIndex();
 }
 
@@ -1259,14 +1183,23 @@ const BYTE g_actionKinds[20] = {2, 3, 3, 3, 3, 3, 3, 1, 1, 2, 1, 1, 3, 3, 0, 0, 
 // 0x00416740
 BOOL Creature::Attend(Object* object)
 {
+    if (object == NULL) {
+        return FALSE;
+    }
     int genus = object->GetGenusIndex();
+    if (genus < 0 || genus >= 40) {
+        return FALSE;
+    }
     if (object != FindByHandle(m_slots[genus].m_value00)) {
-        BYTE threshold = m_brain->m_lobes[7].m_cells[1].m_output;
-        if (threshold == 0) {
-            threshold = (BYTE)m_value1dc0;
-        }
-        if (threshold < m_brain->m_lobes[7].m_cells[genus].m_output) {
-            return FALSE;
+        if (m_brain != NULL && m_brain->m_lobeCount > 7 && m_brain->m_lobes[7].m_cells != NULL &&
+            m_brain->m_lobes[7].m_cellCount > genus && m_brain->m_lobes[7].m_cellCount > 1) {
+            BYTE threshold = m_brain->m_lobes[7].m_cells[1].m_output;
+            if (threshold == 0) {
+                threshold = (BYTE)m_value1dc0;
+            }
+            if (threshold < m_brain->m_lobes[7].m_cells[genus].m_output) {
+                return FALSE;
+            }
         }
         m_slots[genus].m_value08 = object->Slota0();
         m_slots[genus].m_value0c = object->Slota4();
@@ -1279,23 +1212,30 @@ BOOL Creature::Attend(Object* object)
 // 0x00414770
 void Creature::AppendName(char* text)
 {
-    strcat(text, m_entries[16].m_spoken);
-    strcat(text, " ");
+    if (text == NULL) {
+        return;
+    }
+    AppendSpokenName(text, 128, m_entries[16].m_spoken);
 }
 
 // Says the text like Say, and returns in *delay how long the speech lasts so listeners can wait for it.
 // 0x004153f0
 void Creature::SayTimed(const char* text, int* delay)
 {
-    *delay = 0;
+    int localDelay = 0;
+    int* delayPtr = delay != NULL ? delay : &localDelay;
+    *delayPtr = 0;
+    if (text == NULL) {
+        return;
+    }
     if (*(int*)(g_app + 0xc4) != 0 && m_voice.SetSentence(text)) {
         int sound;
-        while (m_voice.NextSound(&sound, delay)) {
-            PlaySound(sound, *delay);
+        while (m_voice.NextSound(&sound, delayPtr)) {
+            PlaySound(sound, *delayPtr);
         }
     }
-    *delay = m_voice.GetDuration();
-    MakeBubble(text, (BYTE)(*delay + 5), FALSE, 0, 0x238c);
+    *delayPtr = m_voice.GetDuration();
+    MakeBubble(text, (BYTE)(*delayPtr + 5), FALSE, 0, 0x238c);
 }
 
 // Verb 0x4c ("what are you doing?"): the creature names its current action, sometimes with its own name
@@ -1306,42 +1246,48 @@ void Creature::Hear4c()
     if (m_value352 != 0 || m_value354 != 0 || m_value44e4 != 0) {
         return;
     }
-    char text[0x4c];
-    text[0] = 0;
-    if (RandomRange(3) == 0) {
-        AppendName(text);
-        PostToCreaturesInSight(this, 7, GetGenusIndex() + 16, 0, 0);
-    }
-    int word = g_actionWords[(signed char)m_value1a9c];
-    if (word == -1) {
-        // ORIGINAL QUIRK: the name may already have been announced to the others (message 7) but nothing is said
+    int action = (signed char)m_value1a9c;
+    if (action < 0 || action >= 16) {
         return;
     }
-    strcat(text, m_entries[word].m_spoken);
+    // FIXED (was ORIGINAL QUIRK): check that the action has a word before announcing the creature's name to others.
+    int word = g_actionWords[action];
+    if (word < 0 || word >= 86) {
+        return;
+    }
+    char text[128];
+    text[0] = '\0';
+    if (RandomRange(3) == 0) {
+        AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
+        PostToCreaturesInSight(this, 7, GetGenusIndex() + 16, 0, 0);
+    }
+    AppendStr(text, sizeof(text), m_entries[word].m_spoken);
     Object* carried = NULL;
     int delay = 0;
-    if (m_carried != 0 && g_actionTakesObject[(signed char)m_value1a9c] != 0 && RandomRange(2) == 0) {
-        if (m_carried != 0) {
-            carried = FindByHandle(m_carried);
-            if (carried == NULL) {
-                m_carried = 0;
-            }
+    if (m_carried != 0 && g_actionTakesObject[action] != 0 && RandomRange(2) == 0) {
+        carried = FindByHandle(m_carried);
+        if (carried == NULL) {
+            m_carried = 0;
         }
-        // ORIGINAL BUG: when the attended object has gone (FindByHandle gives NULL) m_carried is cleared but
-        // `carried` is still used just below, a NULL pointer call that crashes the game.
-        strcat(text, " ");
-        strcat(text, m_entries[carried->GetGenusIndex() + 16].m_spoken);
-        text[24] = 0;  // the sentence is cut to 24 characters
+    }
+    // FIXED (was ORIGINAL BUG): only append the attended object's word when `carried != NULL`, avoiding a NULL pointer
+    // dereference if the attended object vanished.
+    if (carried != NULL) {
+        int genus = carried->GetGenusIndex();
+        if (genus >= 0 && genus + 16 < 86) {
+            AppendStr(text, sizeof(text), " ");
+            AppendStr(text, sizeof(text), m_entries[genus + 16].m_spoken);
+        }
+        text[24] = '\0';  // the sentence is cut to 24 characters
         SayTimed(text, &delay);
-        PostToCreaturesInSight(this, 7, carried->GetGenusIndex() + 16, 0, delay);
+        PostToCreaturesInSight(this, 7, genus + 16, 0, delay);
     } else {
-        text[24] = 0;
+        text[24] = '\0';
         SayTimed(text, &delay);
     }
     PostToCreaturesInSight(this, 7, word, 0, delay);
-    // ORIGINAL QUIRK: SayTimed has already spoken the sentence and shown its bubble; Say does both again, so the
-    // creature says it twice over.
-    Say(text);
+    // FIXED (was ORIGINAL QUIRK): removed redundant Say(text) call; SayTimed has already spoken the sentence and
+    // shown its speech bubble.
 }
 
 // Verb 8 ("how do you feel?"): the creature names its strongest drive, e.g. "<name> very hungry, get food".
@@ -1350,349 +1296,146 @@ void Creature::Hear4c()
 // 0x00414a00
 void Creature::Hear08()
 {
-    unsigned int uVar4;
-    unsigned int uVar5;
-    int iVar3;
-    char cVar1;
-    const char* pS;
-    const char* pE;
-    char* pD;
-    char* pF;
-
     if (m_value352 != 0 || m_value354 != 0 || m_value44e4 != 0) {
         return;
     }
-    // ORIGINAL BUG: text holds 80 bytes, but the longest sentences (name, "very" word, drive, ", ", action, object)
-    // can need up to about 135 when the creature has been taught long words (each entry holds up to 26 characters);
-    // the inlined strcats below then overrun the stack buffer.
-    char text[0x50];
-    text[0] = 0;
+    // FIXED (was ORIGINAL BUG): enlarged `text` from 80 to 256 bytes and use bounded appends so the longest sentence
+    // (name, "very" word, drive, ", ", action, object) cannot overrun the stack buffer.
+    char text[256];
+    text[0] = '\0';
     BYTE strongest = 0;
-    int drive;  // set whenever strongest > 0; only read when strongest is at least 0x40
+    int drive = 0;
     for (int k = 0; k < 17; ++k) {
         if (strongest < m_drives[k]) {
             drive = k;
             strongest = m_drives[k];
         }
     }
-    const char* last;
+    const char* last = "";
+    int selfGenus = GetGenusIndex();
+    const char* selfWord = (selfGenus >= 0 && selfGenus + 16 < 86) ? m_entries[selfGenus + 16].m_spoken : "";
     if (strongest < 0x40) {
-        AppendName(text);
+        AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
         last = m_entries[73].m_spoken;  // no strong drive: "<name> ok"-style answer (entry 73)
     } else {
         // above 0xb3 the creature adds a random "very" word (entries 77 .. 81)
-        // ORIGINAL QUIRK: InitVocabulary never fills entry 77, so until the creature is taught it 1 time in 5 the
-        // "very" word is empty and the sentence just gets an extra space.
+        // FIXED (was ORIGINAL QUIRK): InitVocabulary now fills entry 77 too, and we only append the "very" word and
+        // trailing space when the entry is non-empty (protecting older saves).
         BOOL very = strongest > 0xb3;
-        // RECONSTRUCTION NOTE: the long runs below are the compiler's inlined strcat(text, ...) calls, kept as
-        // Ghidra showed them; each block of four loops appends one string.
         switch (drive) {
         case 0:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[56].m_spoken;
             break;
         case 1:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
             last = m_entries[57].m_spoken;
             break;
         case 2:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
-            uVar4 = 0xffffffff; pS = m_entries[58].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = ", ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = m_entries[6].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = " ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+            AppendStr(text, sizeof(text), m_entries[58].m_spoken);
+            AppendStr(text, sizeof(text), ", ");
+            AppendStr(text, sizeof(text), m_entries[6].m_spoken);
+            AppendStr(text, sizeof(text), " ");
             last = m_entries[22].m_spoken;
             break;
         case 3:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[59].m_spoken;
             break;
         case 4:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[60].m_spoken;
             break;
         case 5:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[61].m_spoken;
             break;
         case 6:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[62].m_spoken;
             break;
         case 7:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
-            uVar4 = 0xffffffff; pS = m_entries[63].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = ", ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = m_entries[4].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            last = m_entries[GetGenusIndex() + 16].m_spoken;
+            AppendStr(text, sizeof(text), m_entries[63].m_spoken);
+            AppendStr(text, sizeof(text), ", ");
+            AppendStr(text, sizeof(text), m_entries[4].m_spoken);
+            last = selfWord;
             break;
         case 8:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
-            uVar4 = 0xffffffff; pS = m_entries[64].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = ", ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = m_entries[5].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            last = m_entries[GetGenusIndex() + 16].m_spoken;
+            AppendStr(text, sizeof(text), m_entries[64].m_spoken);
+            AppendStr(text, sizeof(text), ", ");
+            AppendStr(text, sizeof(text), m_entries[5].m_spoken);
+            last = selfWord;
             break;
         case 9:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
-            uVar4 = 0xffffffff; pS = m_entries[65].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = ", ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+            AppendStr(text, sizeof(text), m_entries[65].m_spoken);
+            AppendStr(text, sizeof(text), ", ");
             last = m_entries[5].m_spoken;
             break;
         case 10:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[66].m_spoken;
             break;
         case 11:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[67].m_spoken;
             break;
         case 12:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
             last = m_entries[68].m_spoken;
             break;
         case 13:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[69].m_spoken;
             break;
         case 14:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[70].m_spoken;
             break;
         case 15:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             if (very) {
-                uVar4 = 0xffffffff; pS = m_entries[77 + RandomRange(5)].m_spoken;
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-                uVar4 = 0xffffffff; pS = " ";
-                do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-                uVar4 = ~uVar4; iVar3 = -1; pD = text;
-                do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-                pS = pE - uVar4; pD = pF - 1;
-                for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-                for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+                AppendVeryWord(text, sizeof(text), m_entries);
             }
-            uVar4 = 0xffffffff; pS = m_entries[71].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = ", ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = m_entries[6].m_spoken;
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
-            uVar4 = 0xffffffff; pS = " ";
-            do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-            uVar4 = ~uVar4; iVar3 = -1; pD = text;
-            do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-            pS = pE - uVar4; pD = pF - 1;
-            for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-            for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+            AppendStr(text, sizeof(text), m_entries[71].m_spoken);
+            AppendStr(text, sizeof(text), ", ");
+            AppendStr(text, sizeof(text), m_entries[6].m_spoken);
+            AppendStr(text, sizeof(text), " ");
             last = m_entries[23].m_spoken;
             break;
         case 16:
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = m_entries[72].m_spoken;
             break;
         default:
             // ORIGINAL QUIRK: unreachable, drive is always 0 .. 16; a leftover joke string
-            AppendName(text);
+            AppendSpokenName(text, sizeof(text), m_entries[16].m_spoken);
             last = " strum-baleece";
             break;
         }
     }
-    uVar4 = 0xffffffff; pS = last;
-    do { pE = pS; if (uVar4 == 0) break; uVar4 = uVar4 - 1; pE = pS + 1; cVar1 = *pS; pS = pE; } while (cVar1 != '\0');
-    uVar4 = ~uVar4; iVar3 = -1; pD = text;
-    do { pF = pD; if (iVar3 == 0) break; iVar3 = iVar3 - 1; pF = pD + 1; cVar1 = *pD; pD = pF; } while (cVar1 != '\0');
-    pS = pE - uVar4; pD = pF - 1;
-    for (uVar5 = uVar4 >> 2; uVar5 != 0; uVar5 = uVar5 - 1) { *(DWORD*)pD = *(const DWORD*)pS; pS = pS + 4; pD = pD + 4; }
-    for (uVar4 = uVar4 & 3; uVar4 != 0; uVar4 = uVar4 - 1) { *pD = *pS; pS = pS + 1; pD = pD + 1; }
+    AppendStr(text, sizeof(text), last);
     Say(text);
 }
 
@@ -1711,17 +1454,23 @@ int Creature::Slot98(int x, int y)
     }
     if (static_cast<PointerTool*>(g_pointer)->m_value24c == 0) {
         RECT bound;
-        m_limbs[0]->GetBound(&bound);
-        if (PtInWorldRect(&bound, &point)) {
-            part = 0;
+        if (m_limbs[0] != NULL) {
+            m_limbs[0]->GetBound(&bound);
+            if (PtInWorldRect(&bound, &point)) {
+                part = 0;
+            }
         }
-        m_limbs[1]->GetBound(&bound);
-        if (PtInWorldRect(&bound, &point)) {
-            part = 2;  // LOGIC NOTE: limb 1 (the body) answers 2, the same as limb 2; no part ever answers 1
+        if (m_limbs[1] != NULL) {
+            m_limbs[1]->GetBound(&bound);
+            if (PtInWorldRect(&bound, &point)) {
+                part = 2;  // LOGIC NOTE: limb 1 (the body) answers 2, the same as limb 2; no part ever answers 1
+            }
         }
-        m_limbs[2]->GetBound(&bound);
-        if (PtInWorldRect(&bound, &point)) {
-            return 2;
+        if (m_limbs[2] != NULL) {
+            m_limbs[2]->GetBound(&bound);
+            if (PtInWorldRect(&bound, &point)) {
+                return 2;
+            }
         }
     } else {
         RECT bound;
@@ -1745,7 +1494,7 @@ int Creature::Slot98(int x, int y)
 // 0x00412b30
 void Creature::Slot9c(int* x, int* y, int message)
 {
-    if (message == 1) {
+    if (message == 1 && m_body != NULL) {
         RECT bound;
         m_body->GetBound(&bound);
         *x = (bound.right - bound.left) / 2 + bound.left;
@@ -1761,6 +1510,9 @@ void Creature::Slot9c(int* x, int* y, int message)
 // 0x00412c90
 BOOL Creature::CanSee(Object* other, int range)
 {
+    if (other == NULL) {
+        return FALSE;
+    }
     BOOL inVehicle = FALSE;
     if (m_value2c != NULL && m_value2c->m_classifier.m_ids == 0x302) {
         inVehicle = TRUE;
@@ -1776,6 +1528,10 @@ BOOL Creature::CanSee(Object* other, int range)
     if (WorldRectsOverlap(&theirs, &mine)) {
         return TRUE;
     }
+    Limb* head = m_limbs[0];
+    if (head == NULL || head->m_owner == NULL || head->m_owner->m_size <= 0) {
+        return FALSE;
+    }
     // the x's are shifted by half the world's width, apparently so the comparison works across the world's wrap
     int half = g_defaultEntityField10 / 2;
     int theirX = (theirs.left + theirs.right) / 2;
@@ -1784,10 +1540,12 @@ BOOL Creature::CanSee(Object* other, int range)
     } else {
         theirX -= half;
     }
-    Limb* head = m_limbs[0];
     int frame = head->m_flag8;
     if (head->m_owner->m_size <= frame) {
         frame = head->m_owner->m_size - 1;
+    }
+    if (frame < 0) {
+        frame = 0;
     }
     int headX = (head->m_owner->m_images[frame].m_dim10 >> 1) + head->m_field10;
     if (headX < half) {
@@ -1898,7 +1656,7 @@ int __cdecl ChooseExpression(const BYTE* drives)
 // 0x00412bb0
 BOOL Creature::CanSeeObject(Object* other)
 {
-    if (other == this) {
+    if (other == NULL || other == this) {
         return FALSE;
     }
     if (other == g_pointer) {  // the hand: its tip, not its centre
@@ -1948,78 +1706,51 @@ void Creature::UpdateSound()
     }
     // the 'zzz' (m_object440c) floats 50 pixels above the creature, the stars (m_object4410) above its head, and the
     // bubbles (m_object4414) at its mouth, which side depending on which way the head faces
+    Limb* head = m_limbs[0];
+    if (head == NULL) {
+        return;
+    }
     if (m_object440c != NULL) {
         int y = Slota4() - 50;
         int x = Slota0();
         m_object440c->Slot78(x, y);
-        static_cast<SimpleObject*>(m_object440c)->SetPlane(m_limbs[0]->GetPlane() + 1);
+        static_cast<SimpleObject*>(m_object440c)->SetPlane(head->GetPlane() + 1);
     }
-    if (m_object4410 != NULL) {
-        Limb* head = m_limbs[0];
+    if (m_object4410 != NULL && head->m_owner != NULL && head->m_owner->m_size > 0) {
         CGallery* gallery = head->m_owner;
-        // RECONSTRUCTION NOTE: here and below ClampFrame is called and its result thrown away, as in the original
-        // (the compiler did not remove the calls)
-        gallery->ClampFrame(head->m_flag8);
-        gallery = head->m_owner;
         int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10;
         int y = Slota4() - 20;
         m_object4410->Slot78(x - 24, y);
-        static_cast<SimpleObject*>(m_object4410)->SetPlane(m_limbs[0]->GetPlane() + 1);
+        static_cast<SimpleObject*>(m_object4410)->SetPlane(head->GetPlane() + 1);
     }
-    if (m_object4414 == NULL) {
+    if (m_object4414 == NULL || head->m_owner == NULL || head->m_owner->m_size <= 0) {
         return;
     }
-    Limb* head = m_limbs[0];
     int facing = head->m_field24;  // the head's pose group: 0 .. 3, 4 .. 7, 9, and the rest each place the bubbles differently
     if (facing < 4) {
         CGallery* gallery = head->m_owner;
         int height = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12;
-        head->m_owner->ClampFrame(head->m_flag8);
-        Limb* head2 = m_limbs[0];
         int y = height / 2 + head->m_field14;
-        head2->m_owner->ClampFrame(head2->m_flag8);
-        gallery = head2->m_owner;
-        int x = gallery->m_images[gallery->ClampFrame(head2->m_flag8)].m_dim10 / 2 + head2->m_field10 + 8;
+        int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10 + 8;
         m_object4414->Slot78(x, y - 48);
-        static_cast<SimpleObject*>(m_object4414)->SetPlane(m_limbs[0]->GetPlane());
+        static_cast<SimpleObject*>(m_object4414)->SetPlane(head->GetPlane());
         return;
     }
     if (facing > 7) {
-        if (facing == 9) {
-            CGallery* gallery = head->m_owner;
-            int height = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12;
-            head->m_owner->ClampFrame(head->m_flag8);
-            int y = head->m_field14;
-            Limb* head2 = m_limbs[0];
-            head2->m_owner->ClampFrame(head2->m_flag8);
-            gallery = head2->m_owner;
-            int x = gallery->m_images[gallery->ClampFrame(head2->m_flag8)].m_dim10 / 2 + head2->m_field10 - 16;
-            m_object4414->Slot78(x, height / 2 + y - 48);
-            static_cast<SimpleObject*>(m_object4414)->SetPlane(m_limbs[0]->GetPlane() - 1);
-            return;
-        }
         CGallery* gallery = head->m_owner;
         int height = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12;
-        head->m_owner->ClampFrame(head->m_flag8);
         int y = head->m_field14;
-        Limb* head2 = m_limbs[0];
-        head2->m_owner->ClampFrame(head2->m_flag8);
-        gallery = head2->m_owner;
-        int x = gallery->m_images[gallery->ClampFrame(head2->m_flag8)].m_dim10 / 2 + head2->m_field10 - 16;
+        int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10 - 16;
         m_object4414->Slot78(x, height / 2 + y - 48);
-        static_cast<SimpleObject*>(m_object4414)->SetPlane(m_limbs[0]->GetPlane() + 1);
+        static_cast<SimpleObject*>(m_object4414)->SetPlane(facing == 9 ? head->GetPlane() - 1 : head->GetPlane() + 1);
         return;
     }
     CGallery* gallery = head->m_owner;
     int height = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12;
-    head->m_owner->ClampFrame(head->m_flag8);
-    Limb* head2 = m_limbs[0];
     int y = height / 2 + head->m_field14;
-    head2->m_owner->ClampFrame(head2->m_flag8);
-    gallery = head2->m_owner;
-    int x = gallery->m_images[gallery->ClampFrame(head2->m_flag8)].m_dim10 / 2 + head2->m_field10 - 40;
+    int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10 - 40;
     m_object4414->Slot78(x, y - 48);
-    static_cast<SimpleObject*>(m_object4414)->SetPlane(m_limbs[0]->GetPlane());
+    static_cast<SimpleObject*>(m_object4414)->SetPlane(head->GetPlane());
 }
 
 // Fills the creature's sense inputs that its biochemistry reads (temperature, light, crowding, time, wind, ...).
@@ -2056,8 +1787,8 @@ void Creature::UpdateSenses()
         m_senses[4] = (BYTE)-warmth;
     }
     // crowding: each visible creature adds the square of how close it is (sight range minus distance)
-    // ORIGINAL BUG: the sum is divided by 4 * range^2 and cast to a byte without a limit, so it passes 255 once
-    // more than four creatures are very close; the byte then wraps round and a packed crowd feels almost empty.
+    // FIXED (was ORIGINAL BUG): clamp crowdedness to 255 (and avoid 32-bit overflow before dividing) so a packed crowd
+    // saturates at 255 instead of wrapping round.
     int full = m_value1e8 * m_value1e8 * 4;
     unsigned int crowd = 0;
     int count = g_creatureList.GetSize();
@@ -2065,10 +1796,18 @@ void Creature::UpdateSenses()
         Creature* other = static_cast<Creature*>(g_creatureList.GetAt(i));
         if (CanSeeObject(other)) {
             int gap = m_value1e8 - WorldDeltaX(Slota0(), other->Slota0(), TRUE);
-            crowd += gap * gap;
+            if (gap > 0) {
+                crowd += (unsigned int)(gap * gap);
+            }
         }
     }
-    m_senses[7] = (BYTE)((int)(crowd * 0xff) / full);
+    if (full <= 0) {
+        m_senses[7] = 0;
+    } else if (crowd >= (unsigned int)full) {
+        m_senses[7] = 255;
+    } else {
+        m_senses[7] = (BYTE)((double)crowd * 255.0 / (double)full);
+    }
     m_senses[6] = *room->GetValue8d();  // light
     m_senses[8] = *room->GetValue95();  // radiation
     // time of day and season, as the byte negated and scaled (the exact meaning of the scaling is not known)
@@ -2078,22 +1817,26 @@ void Creature::UpdateSenses()
         m_senses[11] = 0x80;  // in a vehicle
     } else {
         Limb* head = m_limbs[0];
-        CGallery* gallery = head->m_owner;
-        int y = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12 / 2 + head->m_field14;
-        int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10;
-        CRoom* under = g_map->RoomAt(x, y);
-        if (under != NULL) {
-            m_senses[11] = g_roomTypeSenses[under->m_type];
+        if (head != NULL && head->m_owner != NULL && head->m_owner->m_size > 0) {
+            CGallery* gallery = head->m_owner;
+            int y = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12 / 2 + head->m_field14;
+            int x = gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 / 2 + head->m_field10;
+            CRoom* under = g_map->RoomAt(x, y);
+            if (under != NULL && under->m_type >= 0 && under->m_type < 4) {
+                m_senses[11] = g_roomTypeSenses[under->m_type];
+            }
         }
     }
     // wind (the room's point at +0x80): sense 12 from its x, otherwise sense 13 from its y
-    // ORIGINAL QUIRK: neither sense is ever cleared, so each keeps its last value when the wind changes; and a
-    // negative y is cast straight to a byte, giving a large value.
+    // FIXED (was ORIGINAL QUIRK): clear both wind senses first and ignore negative y so stale values and negative-to-BYTE
+    // wraparound do not occur.
     POINT wind;
     room->GetPoint80(&wind);
+    m_senses[12] = 0;
+    m_senses[13] = 0;
     if (wind.x > 0) {
         m_senses[12] = (BYTE)(wind.x > 255 ? 255 : wind.x);
-    } else {
+    } else if (wind.y > 0) {
         m_senses[13] = (BYTE)(wind.y > 255 ? 255 : wind.y);
     }
     // growing up: the chemistry sets receptor 0x0e + stage when it is time for the next life stage (same steps as
@@ -2125,11 +1868,16 @@ void Creature::UpdateSenses()
 void Creature::Slotdc()
 {
     Limb* head = m_limbs[0];
+    if (head == NULL || head->m_owner == NULL || head->m_owner->m_size <= 0 || g_map == NULL) {
+        return;
+    }
     CGallery* gallery = head->m_owner;
-    int frameY = head->m_flag8 < gallery->m_size ? head->m_flag8 : gallery->m_size - 1;
-    int y = (gallery->m_images[frameY].m_dim12 >> 1) + head->m_field14;
-    int frameX = head->m_flag8 < gallery->m_size ? head->m_flag8 : gallery->m_size - 1;
-    int x = (gallery->m_images[frameX].m_dim10 >> 1) + head->m_field10;
+    int frame = head->m_flag8 < gallery->m_size ? head->m_flag8 : gallery->m_size - 1;
+    if (frame < 0) {
+        frame = 0;
+    }
+    int y = (gallery->m_images[frame].m_dim12 >> 1) + head->m_field14;
+    int x = (gallery->m_images[frame].m_dim10 >> 1) + head->m_field10;
     CRoom* room = g_map->RoomAt(x, y);
     if (m_value44e4 == 0) {
         UpdateExpression();
@@ -2145,9 +1893,11 @@ void Creature::Slotdc()
         }
         if (m_value14 != 3 && *room->GetType() == 2 && m_value354 == 0 && m_object4414 == NULL) {
             CGallery* bubbles = AcquireBacking(0x73627562, 0, 10, 0);  // sprite file 'bubs'
-            Object* object = new SimpleObject(bubbles, g_defaultEntityField10, g_defaultEntityField14, m_limbs[0]->GetPlane(), 0x10, CClassifier(2, 1, 6, 0), 0xff, 0xff, 0xff, 0);
-            m_object4414 = object;
-            object->SendEvent(1, object, FALSE, 0, 0);
+            if (bubbles != NULL) {
+                Object* object = new SimpleObject(bubbles, g_defaultEntityField10, g_defaultEntityField14, head->GetPlane(), 0x10, CClassifier(2, 1, 6, 0), 0xff, 0xff, 0xff, 0);
+                m_object4414 = object;
+                object->SendEvent(1, object, FALSE, 0, 0);
+            }
         }
     }
     if (room != NULL && m_object4414 != NULL) {
@@ -2174,8 +1924,10 @@ void Creature::Die()
     try {
         m_register.m_state = 1;
         m_register.m_time48 = CTime::GetCurrentTime();
-        for (int i = 0; i < 0x100; ++i) {  // the chemistry at death, for the kits' post-mortem
-            m_register.m_bytes[i] = m_biochemistry->m_chemicals[i].concentration;
+        if (m_biochemistry != NULL) {
+            for (int i = 0; i < 0x100; ++i) {  // the chemistry at death, for the kits' post-mortem
+                m_register.m_bytes[i] = m_biochemistry->m_chemicals[i].concentration;
+            }
         }
         reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Update(&m_register);
     } catch (CException* e) {
@@ -2183,7 +1935,9 @@ void Creature::Die()
         e->Delete();
     }
     UpdateCreatureMenu();
-    g_mainFrame->UpdateCreatureBar();
+    if (g_mainFrame != NULL) {
+        g_mainFrame->UpdateCreatureBar();
+    }
     if (reinterpret_cast<Creature*>(g_macroTarget) == this) {
         if (g_eyeView != NULL) {
             g_eyeView->SavePosition();
@@ -2222,13 +1976,17 @@ void Creature::ReleaseAttachments()
 void Creature::Develop()
 {
     CGenome genome(m_value218, m_value44d9, m_lifeStage);
-    if (m_lifeStage == 0) {  // the brain is built once, at birth; later stages only add to the rest
+    if (m_lifeStage == 0 && m_brain != NULL) {  // the brain is built once, at birth; later stages only add to the rest
         m_brain->m_biochemistry = m_biochemistry;
         m_brain->Init(&genome);
     }
     Express(&genome, m_lifeStage);
-    m_biochemistry->ExpressGenes(&genome);
-    m_brain->ResolveLoci();
+    if (m_biochemistry != NULL) {
+        m_biochemistry->ExpressGenes(&genome);
+    }
+    if (m_brain != NULL) {
+        m_brain->ResolveLoci();
+    }
     ExpressGenes(&genome);
     BYTE genus = (BYTE)GetClassifier().m_ids;
     const char* voice;
@@ -2253,6 +2011,9 @@ void Creature::Develop()
 // 0x00411850
 void Creature::ExpressGenes(CGenome* genome)
 {
+    if (genome == NULL) {
+        return;
+    }
     const int kPoseLength = sizeof(m_poses[0]) - 1;
     const int kGaitSteps = 8;  // three digits per pose, then 'R'
 
@@ -2322,12 +2083,9 @@ void Creature::Slot8c()
     POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
         DWORD handle;
-        Object* other;
+        Object* other = NULL;
         g_objects.GetNextAssoc(pos, handle, other);
-        if (other == NULL) {
-            break;
-        }
-        if (other->m_killed) {
+        if (other == NULL || other->m_killed) {
             continue;
         }
         if (other->m_value2c == this) {
@@ -2351,12 +2109,10 @@ void Creature::Slot8c()
         m_register.m_state = 2;
         reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Update(&m_register);  // the doc's game log
     } catch (CException* e) {
-        // ORIGINAL QUIRK: the message text is fetched and never used.
-        // ORIGINAL BUG: unlike every other handler in this file the exception is not deleted (no e->Delete()), so
-        // each failed game-log update here leaks the exception object.
-        char text[0x100];
-        e->GetErrorMessage(text, sizeof(text), NULL);
+        // FIXED (was ORIGINAL QUIRK & ORIGINAL BUG): removed unused GetErrorMessage buffer and added e->Delete() so
+        // the MFC exception object does not leak.
         e->ReportError(0, 0);
+        e->Delete();
     }
     if ((BYTE)GetClassifier().m_ids == 1) {
         reinterpret_cast<CScore*>(g_doc + 0x210)->Increment4();  // the doc's score
@@ -2437,7 +2193,6 @@ void Creature::Register()
 // 0x00411bc0
 BYTE* Creature::GetLocusAddress(int type, BYTE tissue, BYTE locus)
 {
-    char text[256];
     if (type == 0) {
         switch (tissue) {
         case 0:
@@ -2517,8 +2272,7 @@ BYTE* Creature::GetLocusAddress(int type, BYTE tissue, BYTE locus)
             break;
         }
     }
-    // ORIGINAL QUIRK: the error text is formatted and never shown; an unknown locus silently gets a dummy byte.
-    sprintf(text, "Error: Locus %d %d %d does not exist.", type, tissue, locus);
+    // FIXED (was ORIGINAL QUIRK): removed unused sprintf formatting of an error message that was never shown.
     return &s_invalidLocus;
 }
 
@@ -2548,16 +2302,18 @@ void Creature::ReadGenomes(CArchive& ar)
             ++clashes;
         }
     }
-    CGenome* genome;
+    CGenome* genome = NULL;
     ar >> genome;
-    if (clashes != 0) {
-        genome->NewFileId();
-        m_value218 = genome->m_fileId;
-        m_register.m_value04 = genome->m_fileId;
+    if (genome != NULL) {
+        if (clashes != 0) {
+            genome->NewFileId();
+            m_value218 = genome->m_fileId;
+            m_register.m_value04 = genome->m_fileId;
+        }
+        genome->Save();
+        Express(genome, m_lifeStage);
+        delete genome;
     }
-    genome->Save();
-    Express(genome, m_lifeStage);
-    delete genome;
 
     if (m_value44e0 != 0) {
         int holders = 0;
@@ -2566,14 +2322,16 @@ void Creature::ReadGenomes(CArchive& ar)
                 ++holders;
             }
         }
-        CGenome* child;
+        CGenome* child = NULL;
         ar >> child;
-        if (holders != 0) {
-            child->NewFileId();
-            m_value44e0 = child->m_fileId;
+        if (child != NULL) {
+            if (holders != 0) {
+                child->NewFileId();
+                m_value44e0 = child->m_fileId;
+            }
+            child->Save();
+            delete child;
         }
-        child->Save();
-        delete child;
     }
 
     m_value14 = 2;
@@ -2691,8 +2449,13 @@ CreatureEntry38::CreatureEntry38()
 // 0x0040f4e0
 void CreatureEntry38::SetWord(const char* word)
 {
-    strcpy(m_word, word);
-    strcpy(m_spoken, word);
+    if (word != NULL) {
+        lstrcpynA(m_word, word, sizeof(m_word));
+        lstrcpynA(m_spoken, word, sizeof(m_spoken));
+    } else {
+        m_word[0] = '\0';
+        m_spoken[0] = '\0';
+    }
     m_strength = RandomRange(0x15) + 0x1e;
 }
 
@@ -2732,7 +2495,10 @@ void Creature::InitRegister()
 void Creature::InitVocabulary()
 {
     // each pick steps the game's random generator and takes 2 of its bits (0 .. 3): one of the 4 words of a group
-    const int genus = (BYTE)(GetClassifier().m_ids - 1);
+    int genus = (int)(BYTE)GetClassifier().m_ids - 1;
+    if (genus < 0 || genus >= 3) {
+        genus = 0;
+    }
     CreatureEntry38* entry = &m_entries[0];
     int count = 16;
     do {
@@ -2765,8 +2531,8 @@ void Creature::InitVocabulary()
     m_entries[75].SetWord(g_babyWords[genus][(int)((g_randomSeed >> 0x11) << 2) >> 0xf][3]);
     g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;
     m_entries[76].SetWord(g_babyWords[genus][(int)((g_randomSeed >> 0x11) << 2) >> 0xf][3]);
-    entry = &m_entries[78];
-    count = 4;
+    entry = &m_entries[77];
+    count = 5;
     do {
         g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;
         entry->SetWord(g_babyWords[genus][(int)((g_randomSeed >> 0x11) << 2) >> 0xf][4]);
@@ -2789,7 +2555,8 @@ Creature::Creature(DWORD moniker, int sex)
         int counts[2] = {0, 0};
         for (int k = 0; k < g_creatureList.GetSize(); ++k) {
             Creature* creature = (Creature*)g_creatureList.GetAt(k);
-            if ((BYTE)creature->m_classifier.m_ids == 1 && creature->m_value44e4 == 0) {
+            if (creature != NULL && (BYTE)creature->m_classifier.m_ids == 1 && creature->m_value44e4 == 0 &&
+                (creature->m_value44d9 == 1 || creature->m_value44d9 == 2)) {
                 ++counts[creature->m_value44d9 - 1];
             }
         }
@@ -2906,12 +2673,12 @@ void Creature::Serialize(CArchive& ar)
         WordList to(0x74, 0);
         for (k = 0; k < kWords; ++k) {
             CreatureEntry38& entry = m_entries[k];
-            // ORIGINAL BUG: no length check on any of these strcpy calls; a word over 24 characters (from a damaged
-            // file or a long word-list replacement) overruns m_word into m_spoken and m_strength.
+            // FIXED (was ORIGINAL BUG): bound all vocabulary copies with lstrcpynA so words over 24/26 characters
+            // cannot overrun m_word / m_spoken into m_strength.
             ar >> text;
-            strcpy(entry.m_word, text);
+            lstrcpynA(entry.m_word, text, sizeof(entry.m_word));
             ar >> text;
-            strcpy(entry.m_spoken, text);
+            lstrcpynA(entry.m_spoken, text, sizeof(entry.m_spoken));
             ar >> entry.m_strength;
             if (*reinterpret_cast<const int*>(g_doc + 0xec) != 0) {  // the doc's m_valueec
                 // the old words translated through the word lists
@@ -2923,12 +2690,12 @@ void Creature::Serialize(CArchive& ar)
                     lower = entry.m_word;
                     lower.MakeLower();
                     if (_mbscmp((const unsigned char*)(LPCSTR)item, (const unsigned char*)(LPCSTR)lower) == 0) {
-                        strcpy(entry.m_word, replacement);
+                        lstrcpynA(entry.m_word, replacement, sizeof(entry.m_word));
                     }
                     lower = entry.m_spoken;
                     lower.MakeLower();
                     if (_mbscmp((const unsigned char*)(LPCSTR)item, (const unsigned char*)(LPCSTR)lower) == 0) {
-                        strcpy(entry.m_spoken, replacement);
+                        lstrcpynA(entry.m_spoken, replacement, sizeof(entry.m_spoken));
                     }
                 }
             }
@@ -2947,8 +2714,10 @@ void Creature::Serialize(CArchive& ar)
         }
         ar >> m_brain;
         ar >> m_biochemistry;
-        m_brain->m_biochemistry = m_biochemistry;
-        m_brain->ResolveLoci();
+        if (m_brain != NULL) {
+            m_brain->m_biochemistry = m_biochemistry;
+            m_brain->ResolveLoci();
+        }
         ar >> m_value44d9;
         ar >> m_lifeStage;
         ar >> m_value4428;
@@ -2965,8 +2734,20 @@ void Creature::Serialize(CArchive& ar)
             }
         }
         ar >> m_objectCount >> m_value44d4;
-        for (k = 0; k < m_objectCount; ++k) {
-            ar >> reinterpret_cast<CInstinct*&>(m_objects[k]);
+        int loadedCount = m_objectCount;
+        if (m_objectCount < 0) {
+            m_objectCount = 0;
+        } else if (m_objectCount > 20) {
+            m_objectCount = 20;
+        }
+        for (k = 0; k < loadedCount; ++k) {
+            CInstinct* instinct = NULL;
+            ar >> instinct;
+            if (k < 20) {
+                m_objects[k] = instinct;
+            } else {
+                delete instinct;
+            }
         }
         for (k = 0; k < kAttention; ++k) {
             for (j = 0; j < kAssociations; ++j) {
@@ -3046,12 +2827,9 @@ float Creature::GetMusicThreat()
     POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
         DWORD handle;
-        Object* object;
+        Object* object = NULL;
         g_objects.GetNextAssoc(pos, handle, object);
-        if (object == NULL) {
-            break;
-        }
-        if (object->m_killed) {
+        if (object == NULL || object->m_killed) {
             continue;
         }
         if (object->CanSee(this, -1) && object->m_value1f4 != 0) {
@@ -3070,94 +2848,105 @@ float Creature::GetMusicThreat()
 // 0x004184c0
 int Creature::AppendStatus(char* text)
 {
+    if (text == NULL) {
+        return 0;
+    }
+    static const size_t kStatusBufSize = 0x1000;  // MACRO_OUTPUT_SIZE
     CString string;
     char number[32];
-    strcat(text, m_register.m_name);
-    strcat(text, "|");
+    AppendStr(text, kStatusBufSize, (LPCSTR)m_register.m_name);
+    AppendStr(text, kStatusBufSize, "|");
     string.Format("%u", m_register.m_value04);
-    strcat(text, string);
-    strcat(text, "|");
-    strcat(text, m_value44d9 == 1 ? "1" : "2");
-    strcat(text, "|");
+    AppendStr(text, kStatusBufSize, (LPCSTR)string);
+    AppendStr(text, kStatusBufSize, "|");
+    AppendStr(text, kStatusBufSize, m_value44d9 == 1 ? "1" : "2");
+    AppendStr(text, kStatusBufSize, "|");
     // the age, hours:minutes (ten ticks a second)
     int hours = m_value1a94 / 36000;
     int minutes = m_value1a94 / 600 - hours * 60;
     _itoa(hours, number, 10);
-    strcat(text, number);
+    AppendStr(text, kStatusBufSize, number);
     _itoa(minutes, number, 10);
-    strcat(text, ":");
+    AppendStr(text, kStatusBufSize, ":");
     if (minutes < 10) {
-        strcat(text, "0");
+        AppendStr(text, kStatusBufSize, "0");
     }
-    strcat(text, number);
-    strcat(text, "|");
-    // pregnancy: "N/A" for a male, "No", else the stage 1 .. 8 by chemical 108 (none above 0: the number is left as it was)
+    AppendStr(text, kStatusBufSize, number);
+    AppendStr(text, kStatusBufSize, "|");
+    // pregnancy: "N/A" for a male, "No", else the stage 1 .. 8 by chemical 108
     if (m_value44d9 == 1) {
         string.LoadString(0xef30);
-        strcat(text, string);
+        AppendStr(text, kStatusBufSize, (LPCSTR)string);
     } else if (m_value44e0 == 0) {
         string.LoadString(0xef2f);
-        strcat(text, string);
+        AppendStr(text, kStatusBufSize, (LPCSTR)string);
     } else {
-        // ORIGINAL BUG: with chemical 108 at 0 no stage is written, so the kit is shown the minutes left in `number`.
-        int level = m_biochemistry->m_chemicals[108].concentration;
+        // FIXED (was ORIGINAL BUG): default to stage "1" when chemical 108 is 0, so the kit is not shown the leftover
+        // minutes string in `number`.
+        int level = m_biochemistry != NULL ? m_biochemistry->m_chemicals[108].concentration : 0;
         int stage = 1;
+        _itoa(1, number, 10);
         for (int threshold = 0; threshold < 256; threshold += 32, stage++) {
             if (level > threshold) {
                 _itoa(stage, number, 10);
             }
         }
-        strcat(text, number);
+        AppendStr(text, kStatusBufSize, number);
     }
-    strcat(text, "|");
+    AppendStr(text, kStatusBufSize, "|");
     _itoa(GetChemical72(), number, 10);
-    strcat(text, number);
-    strcat(text, "%|");
+    AppendStr(text, kStatusBufSize, number);
+    AppendStr(text, kStatusBufSize, "%|");
     // health: "Dead"; else "Healthy", "Starving" (chemical 72 below 25) or "Sick" (any of chemicals 248 .. 255 or 234 .. 239
     // above 50)
     if (m_value44e4 != 0) {
         string.LoadString(0xef2d);
-        strcat(text, string);
+        AppendStr(text, kStatusBufSize, (LPCSTR)string);
     } else {
         BOOL sick = FALSE;
         string.LoadString(0xef2c);
-        strcpy(number, string);
-        for (int k = 0; k < 8; k++) {
-            if (m_biochemistry->m_chemicals[248 + k].concentration > 50) {
-                sick = TRUE;
+        lstrcpynA(number, string, sizeof(number));
+        if (m_biochemistry != NULL) {
+            for (int k = 0; k < 8; k++) {
+                if (m_biochemistry->m_chemicals[248 + k].concentration > 50) {
+                    sick = TRUE;
+                }
             }
-        }
-        for (int k = 0; k < 6; k++) {
-            if (m_biochemistry->m_chemicals[234 + k].concentration > 50) {
-                sick = TRUE;
+            for (int k = 0; k < 6; k++) {
+                if (m_biochemistry->m_chemicals[234 + k].concentration > 50) {
+                    sick = TRUE;
+                }
             }
         }
         if (GetChemical72() < 25) {
             string.LoadString(0x8d);
-            strcpy(number, string);
+            lstrcpynA(number, string, sizeof(number));
         }
         if (sick) {
             string.LoadString(0xef2b);
-            strcpy(number, string);
+            lstrcpynA(number, string, sizeof(number));
         }
-        strcat(text, number);
+        AppendStr(text, kStatusBufSize, number);
     }
-    strcat(text, "|");
-    _itoa(g_map->RoomIndexAt(m_x, m_y), number, 10);
-    strcat(text, number);
-    strcat(text, "|");
+    AppendStr(text, kStatusBufSize, "|");
+    _itoa(g_map != NULL ? g_map->RoomIndexAt(m_x, m_y) : -1, number, 10);
+    AppendStr(text, kStatusBufSize, number);
+    AppendStr(text, kStatusBufSize, "|");
     _itoa(m_x, number, 10);
-    strcat(text, number);
-    strcat(text, "|");
+    AppendStr(text, kStatusBufSize, number);
+    AppendStr(text, kStatusBufSize, "|");
     _itoa(m_y, number, 10);
-    strcat(text, number);
-    return strlen(text);
+    AppendStr(text, kStatusBufSize, number);
+    return (int)strlen(text);
 }
 
 // Chemical 72, shown in the status as a percentage (it appears to be the creature's life force).
 // 0x00418e30
 BYTE Creature::GetChemical72()
 {
+    if (m_biochemistry == NULL) {
+        return 0;
+    }
     return m_biochemistry->m_chemicals[72].concentration;
 }
 
@@ -3206,7 +2995,9 @@ void Creature::SetInstantGoal()
 // 0x00410fd0
 void Creature::ClearDecision()
 {
-    m_brain->SetState(6, (signed char)m_value1a9c, 0);
+    if (m_brain != NULL) {
+        m_brain->SetState(6, (signed char)m_value1a9c, 0);
+    }
 }
 
 // Picks the walking style (gait) the chemistry wants most and starts it.
@@ -3228,6 +3019,9 @@ void Creature::ChooseGait()
 // 0x00418270
 void Creature::SendToKit()
 {
+    if (g_mainFrame == NULL) {
+        return;
+    }
     if (g_mainFrame->m_kit3Dispatch == 0) {
         OpenKit(NULL, 0, 3);
     }
@@ -3241,9 +3035,16 @@ void Creature::SendToKit()
 // 0x00415d90
 void Creature::ForgetObject(Object* object)
 {
+    if (object == NULL) {
+        return;
+    }
     int cell = object->GetGenusIndex();
+    if (cell < 0 || cell >= 40) {
+        return;
+    }
     if (m_slots[cell].m_value00 == (int)object->m_handle) {
-        if (cell == 1) {
+        if (cell == 1 && m_brain != NULL && m_brain->m_lobeCount > 7 &&
+            m_brain->m_lobes[7].m_cells != NULL && m_brain->m_lobes[7].m_cellCount > 1) {
             UINT attention = m_brain->m_lobes[7].m_cells[1].m_output;
             if ((UINT)m_value1dc0 < attention) {
                 m_value1dc0 = attention;
@@ -3252,8 +3053,10 @@ void Creature::ForgetObject(Object* object)
         m_slots[cell].m_value08 = -1;
         m_slots[cell].m_value0c = -1;
         m_slots[cell].m_value00 = 0;
-        m_brain->SetState(7, cell, 0);
-        m_brain->SetOutput(2, cell, 0);
+        if (m_brain != NULL) {
+            m_brain->SetState(7, cell, 0);
+            m_brain->SetOutput(2, cell, 0);
+        }
         Step415a20();
     }
 }
@@ -3262,6 +3065,9 @@ void Creature::ForgetObject(Object* object)
 // 0x004159d0
 void Creature::ClearBrainStates()
 {
+    if (m_brain == NULL) {
+        return;
+    }
     for (int cell = 0; cell < 16; cell++) {
         m_brain->SetState(6, cell, 0);
     }
@@ -3279,7 +3085,9 @@ void Creature::ClearBrainStates()
 // 0x00415a20
 void Creature::Step415a20()
 {
-    if (m_value44e4 != 0 || m_value354 != 0) {
+    if (m_value44e4 != 0 || m_value354 != 0 || m_brain == NULL || m_brain->m_lobeCount <= 7 ||
+        m_brain->m_lobes[7].m_cells == NULL || m_brain->m_lobes[7].m_cellCount < 40 ||
+        m_brain->m_lobes[6].m_cells == NULL || m_brain->m_lobes[6].m_cellCount < 16) {
         return;
     }
     if (m_pendingDelay != 0) {
@@ -3300,7 +3108,7 @@ void Creature::Step415a20()
         m_carryPlane = 0;
         MoveCarried();
         ClearBrainStates();
-        if (m_slots[attended].m_value04 <= 32) {
+        if (m_slots[attended].m_value04 < 32) {
             m_brain->SetOutput(5, m_slots[attended].m_value04, (signed char)m_slots[attended].m_value05);
         }
         m_brain->AddToOutput(2, attended, 30);
@@ -3315,12 +3123,11 @@ void Creature::Step415a20()
         if (m_pendingObject != -1 && m_pendingDelay != 0 && m_carried != 0) {
             // an instruction waiting for this kind of object is carried out now
             Object* object = Object::FindByHandle(m_carried);
-            // ORIGINAL BUG: a vanished object is noted (m_carried cleared) but the NULL pointer is still used on the
-            // next line, a crash if the attended object was killed. The same happens in the block below.
+            // FIXED (was ORIGINAL BUG): check `object != NULL` before calling GetGenusIndex() in both blocks below so
+            // a vanished attended object does not crash.
             if (object == NULL) {
                 m_carried = 0;
-            }
-            if (object->GetGenusIndex() == m_pendingObject) {
+            } else if (object->GetGenusIndex() == m_pendingObject) {
                 m_brain->AddToOutput(3, m_pendingVerb, m_pendingStrength);
                 m_pendingObject = -1;
                 instructed = TRUE;
@@ -3330,15 +3137,16 @@ void Creature::Step415a20()
             Object* object = Object::FindByHandle(m_carried);
             if (object == NULL) {
                 m_carried = 0;
-            }
-            int genus = object->GetGenusIndex();
-            // a word it hardly knows: 1 in 5 it asks what the object is ("<what> dat?" or "<what> dis?")
-            if (m_entries[16 + genus].m_strength < 160 && RandomRange(5) == 0) {
-                m_brain->AddToOutput(2, genus, 30);
-                char question[36];
-                strcpy(question, m_entries[76].m_spoken);
-                strcat(question, RandomRange(2) == 0 ? " dat?" : " dis?");
-                Say(question);
+            } else {
+                int genus = object->GetGenusIndex();
+                // a word it hardly knows: 1 in 5 it asks what the object is ("<what> dat?" or "<what> dis?")
+                if (genus >= 0 && 16 + genus < 86 && m_entries[16 + genus].m_strength < 160 && RandomRange(5) == 0) {
+                    m_brain->AddToOutput(2, genus, 30);
+                    char question[36];
+                    lstrcpynA(question, m_entries[76].m_spoken, sizeof(question) - 6);
+                    AppendStr(question, sizeof(question), RandomRange(2) == 0 ? " dat?" : " dis?");
+                    Say(question);
+                }
             }
         }
     }
@@ -3351,7 +3159,13 @@ void Creature::Step415a20()
 // 0x004167d0
 int Creature::Notice(Object* object)
 {
+    if (object == NULL) {
+        return 80;
+    }
     int genus = object->GetGenusIndex();
+    if (genus < 0 || genus >= 40) {
+        return 80;
+    }
     if (m_slots[genus].m_value11 == 0) {
         m_slots[genus].m_value11 = 1;
         return 180;
@@ -3363,6 +3177,9 @@ int Creature::Notice(Object* object)
 // 0x004153b0
 void Creature::SayWord(int word)
 {
+    if (word < 0 || word >= 86) {
+        return;
+    }
     int delay;
     SayTimed(m_entries[word].m_spoken, &delay);
     PostToCreaturesInSight(this, 6, word, 0, delay);
@@ -3410,14 +3227,15 @@ void Creature::Step416fc0()
     for (int k = 0; k < 17; ++k) {
         weights[k] = g_driveApproachWeights[k] * m_drives[k] / 256;
     }
-    // ORIGINAL QUIRK: not a true maximum: each larger weight sets scale to a quarter of itself, so the result
-    // depends on the order of the drives.
-    int scale = 10;
+    // FIXED (was ORIGINAL QUIRK): find the true maximum drive weight before dividing by 4 (with a floor of 10), so a
+    // smaller later drive cannot reduce `scale`.
+    int maxWeight = 40;
     for (int k = 0; k < 17; ++k) {
-        if (weights[k] > scale) {
-            scale = weights[k] / 4;
+        if (weights[k] > maxWeight) {
+            maxWeight = weights[k];
         }
     }
+    int scale = maxWeight / 4;
     // each known place (slots 1 .. 39 with an x) scored by its chemical associations against the weighted drives
     for (int i = 0; i < 39; ++i) {
         scores[i] = 0;
@@ -3427,7 +3245,7 @@ void Creature::Step416fc0()
             }
         }
     }
-    int chosen;
+    int chosen = 1;
     int best = -0x7fff;
     for (int i = 1; i < 40; ++i) {
         if (scores[i - 1] > best && m_slots[i].m_value08 > -1) {
@@ -3442,13 +3260,15 @@ void Creature::Step416fc0()
     if (slot->m_value00 == 0) {
         // a place: forgotten (x / y -1) when it can be seen from the head
         Limb* head = m_limbs[0];
-        CGallery* gallery = head->m_owner;
-        int x = (gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 >> 1) + head->m_field10;
-        int y = (gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12 >> 1) + head->m_field14;
-        if (g_map->CanSee(x, y, slot->m_value08, slot->m_value0c, m_value1e4, m_value1e8)) {
-            slot->m_value08 = -1;
-            slot->m_value0c = -1;
-            return;
+        if (head != NULL && head->m_owner != NULL && head->m_owner->m_size > 0 && g_map != NULL) {
+            CGallery* gallery = head->m_owner;
+            int x = (gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim10 >> 1) + head->m_field10;
+            int y = (gallery->m_images[gallery->ClampFrame(head->m_flag8)].m_dim12 >> 1) + head->m_field14;
+            if (g_map->CanSee(x, y, slot->m_value08, slot->m_value0c, m_value1e4, m_value1e8)) {
+                slot->m_value08 = -1;
+                slot->m_value0c = -1;
+                return;
+            }
         }
     }
     if (slot->m_value00 != 0) {
@@ -3456,7 +3276,9 @@ void Creature::Step416fc0()
         if (slot->m_value00 == (int)m_carried) {
             return;
         }
-        m_brain->AddToOutput(2, chosen, (BYTE)scale);
+        if (m_brain != NULL) {
+            m_brain->AddToOutput(2, chosen, (BYTE)scale);
+        }
         return;
     }
     // the way to approach the place: each of the 12 scored by the situation, the best instructed
@@ -3479,20 +3301,19 @@ void Creature::Step416fc0()
     int right = slot->m_value08 > m_x;
     int below = slot->m_value0c > m_value28;
     int above = slot->m_value0c < m_value20;
-    // rows 17 and 18 of the approach table, read from the next table in memory (see g_driveApproachWeights)
-    const signed char* aboveRow = (const signed char*)g_driveApproachWeights;
-    const signed char* belowRow = (const signed char*)g_driveApproachWeights + 12;
+    // FIXED: use the actual left/right rows (11 / 12) and above/below rows (13 / 14) of g_approachTable instead of
+    // off-by-one [10 + right] and out-of-bounds reads into g_driveApproachWeights (rows 17 / 18).
     for (int k = 0; k < 12; ++k) {
-        ways[k] += g_approachTable[10 + right][k] + g_approachTable[8 + moved][k] + g_approachTable[6 + slot33][k] +
+        ways[k] += g_approachTable[11 + right][k] + g_approachTable[8 + moved][k] + g_approachTable[6 + slot33][k] +
                    g_approachTable[4 + slot26][k] + g_approachTable[2 + slot31][k] + g_approachTable[slot27][k];
         if (above) {
-            ways[k] += aboveRow[k];
+            ways[k] += g_approachTable[13][k];
         }
         if (below) {
-            ways[k] += belowRow[k];
+            ways[k] += g_approachTable[14][k];
         }
     }
-    int way;
+    int way = 0;
     int top = -9999;
     for (int k = 0; k < 12; ++k) {
         if (ways[k] > top) {
@@ -3534,11 +3355,12 @@ void Creature::Step412770()
     if (m_value44d4 == 0) {
         return;
     }
-    if (m_objectCount == 0) {
+    if (m_objectCount <= 0) {
         m_value44d4 = 0;
         return;
     }
-    if (static_cast<CInstinct*>(m_objects[0])->Process(m_brain, m_biochemistry, g_instinctsProcessed) != 1) {
+    if (m_objects[0] != NULL &&
+        static_cast<CInstinct*>(m_objects[0])->Process(m_brain, m_biochemistry, g_instinctsProcessed) != 1) {
         return;
     }
     delete m_objects[0];
@@ -3563,7 +3385,7 @@ void Creature::Step4126c0()
         if (m_value44e4 != 0) {
             return;
         }
-        if (m_value4428 & 1) {
+        if ((m_value4428 & 1) && m_brain != NULL) {
             m_brain->AddToOutput(6, (signed char)m_value1a9c, m_value1a9d * 2);
             BOOL unconscious = !m_brain->Update();
             if (m_value44e4 == 0) {
@@ -3576,7 +3398,9 @@ void Creature::Step4126c0()
                 Step416810();
             }
         }
-        m_biochemistry->Update(m_value4428);
+        if (m_biochemistry != NULL) {
+            m_biochemistry->Update(m_value4428);
+        }
     }
     if (m_value44e4 == 0) {
         m_value4428++;
@@ -3592,7 +3416,8 @@ void Creature::Step415d00()
             if (m_slots[cell].m_value00 != 0) {
                 Object* object = Object::FindByHandle(m_slots[cell].m_value00);
                 if (object != NULL && GetProximity(object) == 0) {
-                    if (cell == 1) {
+                    if (cell == 1 && m_brain != NULL && m_brain->m_lobeCount > 7 &&
+                        m_brain->m_lobes[7].m_cells != NULL && m_brain->m_lobes[7].m_cellCount > 1) {
                         UINT attention = m_brain->m_lobes[7].m_cells[1].m_output;
                         if ((UINT)m_value1dc0 < attention) {
                             m_value1dc0 = attention;
@@ -3600,7 +3425,9 @@ void Creature::Step415d00()
                     }
                     m_slots[cell].m_value00 = 0;
                     m_slots[cell].m_value10 = 0;
-                    m_brain->SetState(7, cell, 0);
+                    if (m_brain != NULL) {
+                        m_brain->SetState(7, cell, 0);
+                    }
                 }
             }
         }
@@ -3652,7 +3479,7 @@ void Creature::Step416010()
                     } else {
                         Stimulate(object, 6, across);
                     }
-                } else {
+                } else if (m_brain != NULL) {
                     m_brain->AddToOutput(2, object->GetGenusIndex(), (BYTE)(down / 3));
                 }
             }
@@ -3664,15 +3491,15 @@ void Creature::Step416010()
         POSITION pos = g_objects.GetStartPosition();
         while (pos != NULL) {
             DWORD handle;
-            Object* object;
+            Object* object = NULL;
             g_objects.GetNextAssoc(pos, handle, object);
-            if (object == NULL) {
-                break;
-            }
-            if (object->m_killed != 0) {
+            if (object == NULL || object->m_killed != 0) {
                 continue;
             }
             int genus = object->GetGenusIndex();
+            if (genus < 0 || genus >= 40) {
+                continue;
+            }
             CreatureSlot14& slot = m_slots[genus];
             if (slot.m_value00 == 0) {
                 if (CanSee(object, -1)) {
@@ -3683,7 +3510,9 @@ void Creature::Step416010()
                        CanSee(object, -1)) {
                 Stimulate(object, 8, Notice(object));
                 slot.m_value10 = 1;
-                m_brain->SetState(7, genus, 0);
+                if (m_brain != NULL) {
+                    m_brain->SetState(7, genus, 0);
+                }
             }
         }
         // the attended objects coming into sight are noticed again (a third as strongly); those out of sight are unmarked
@@ -3708,7 +3537,7 @@ void Creature::Step416010()
         if (m_value14 != 3) {
             int reach = Slota8() * 3 / 4;
             int distance = FindLiftDistance(0, this);
-            if (distance != -1 && m_value4418 != -1) {
+            if (reach > 0 && distance != -1 && m_value4418 != -1) {
                 int speed = abs(distance - m_value4418) * 255 / reach;
                 if (speed > 255) {
                     speed = 255;
@@ -3723,7 +3552,7 @@ void Creature::Step416010()
             }
             m_value4418 = distance;
             distance = FindLiftDistance(1, this);
-            if (distance != -1 && m_value441c != -1) {
+            if (reach > 0 && distance != -1 && m_value441c != -1) {
                 int speed = abs(distance - m_value441c) * 255 / reach;
                 if (speed > 255) {
                     speed = 255;
@@ -3745,7 +3574,7 @@ void Creature::Step416010()
         Object* object = Object::FindByHandle(m_carried);
         if (object == NULL) {
             m_carried = 0;
-        } else if (HIBYTE(object->m_classifier.m_ids) == 4) {
+        } else if (HIBYTE(object->m_classifier.m_ids) == 4 && m_brain != NULL) {
             Creature* other = (Creature*)object;
             m_brain->SetOutput(5, 15, 255);
             if (other->m_value218 == m_value21c || other->m_value218 == m_value220) {
@@ -3754,9 +3583,10 @@ void Creature::Step416010()
             if (other->m_value21c == m_value218 || other->m_value220 == m_value218) {
                 m_brain->SetOutput(5, 18, 255);
             }
-            // ORIGINAL QUIRK: no check for unknown parents, so creatures with no recorded mother (or father) appear
-            // to count as siblings of each other.
-            if (other->m_value21c == m_value21c || other->m_value220 == m_value220) {
+            // FIXED (was ORIGINAL QUIRK): require non-zero parent moniker so creatures with unknown parents do not
+            // falsely count as siblings.
+            if ((m_value21c != 0 && other->m_value21c == m_value21c) ||
+                (m_value220 != 0 && other->m_value220 == m_value220)) {
                 m_brain->SetOutput(5, 16, 255);
             }
             if (other->m_classifier.m_ids == m_classifier.m_ids && other->m_value44d9 != m_value44d9) {
@@ -3767,9 +3597,8 @@ void Creature::Step416010()
     // the edge it faces (plane row 2: right, 3: left): within 0x80 of it, with no wall found there or the floor steeper than
     // 200, lobe 5 cell 3 gets (0x7f - the distance) * 2
     if (m_value1ec != NULL) {
-        // ORIGINAL BUG: side is uninitialised for planes other than 2 and 3; the original reads a stale stack value,
-        // and when that happens to be 0 or 1 the edge check runs for a side the creature is not facing.
-        int side;
+        // FIXED (was ORIGINAL BUG): initialise `side = -1` so planes other than 2 and 3 do not read a stale stack value.
+        int side = -1;
         if (m_bodyPlane == 2) {
             side = 1;
         } else if (m_bodyPlane == 3) {
@@ -3783,14 +3612,14 @@ void Creature::Step416010()
             if (wall >= 0) {
                 int slope = m_value1ec->GetFloorSlope(wall);
                 int distance = CRoom::EdgeDistance(side, this, wall);
-                if (distance <= 0x80 && distance >= 0 && (!found || slope > 200)) {
+                if (distance <= 0x80 && distance >= 0 && (!found || slope > 200) && m_brain != NULL) {
                     m_brain->SetOutput(5, 3, (0x7f - distance) * 2);
                 }
             }
         }
     }
     // in a vehicle (or held): lobe 5 cell 4
-    if (m_value2c != NULL) {
+    if (m_value2c != NULL && m_brain != NULL) {
         m_brain->SetOutput(5, 4, 0x7f);
     }
 }
@@ -3799,6 +3628,9 @@ void Creature::Step416010()
 // 0x00412dd0
 int Creature::GetProximity(Object* object)
 {
+    if (object == NULL) {
+        return 0;
+    }
     int x;
     int y;
     object->Slot9c(&x, &y, 0);
@@ -3819,11 +3651,14 @@ int Creature::GetProximity(Object* object)
 // 0x00412e90
 BOOL Creature::IsTouching(Object* object)
 {
+    if (object == NULL) {
+        return FALSE;
+    }
     RECT bound;
     object->GetBound(&bound);
     for (int i = 0; i < g_creatures.GetSize(); i++) {
         Creature* creature = (Creature*)g_creatures.GetAt(i);
-        if (creature == object) {
+        if (creature == NULL || creature == object) {
             continue;
         }
         if ((object->m_flags & 8) != 0 && creature->m_value2c == object) {
@@ -3845,6 +3680,9 @@ void Creature::AttendDropped()
 {
     if (g_object4805b8 != NULL) {
         int genus = g_object4805b8->GetGenusIndex();
+        if (genus < 0 || genus >= 40) {
+            return;
+        }
         Object* attended = FindByHandle(m_slots[genus].m_value00);
         if (g_object4805b8 != attended) {
             if (CanSee(g_object4805b8, -1)) {
@@ -3869,10 +3707,12 @@ void Creature::SetUnconscious(BOOL unconscious)
         RECT bound;
         GetBound(&bound);
         CGallery* stars = AcquireBacking(0x72617473, 0, 10, 0);
-        Object* object = new SimpleObject(stars, m_limbs[0]->GetFrameCentre().x - 0x18, Slota4() - 0x14, m_limbs[0]->GetPlane() + 1, 0x10,
-                                          CClassifier(2, 1, 4, 0), 0xff, 0xff, 0xff, 0);
-        m_object4410 = object;
-        object->SendEvent(1, object, FALSE, 0, 0);
+        if (stars != NULL && m_limbs[0] != NULL) {
+            Object* object = new SimpleObject(stars, m_limbs[0]->GetFrameCentre().x - 0x18, Slota4() - 0x14, m_limbs[0]->GetPlane() + 1, 0x10,
+                                              CClassifier(2, 1, 4, 0), 0xff, 0xff, 0xff, 0);
+            m_object4410 = object;
+            object->SendEvent(1, object, FALSE, 0, 0);
+        }
         m_carried = 0;
         ReleaseMacrosOf(this);
         Slotc8(0x3a, 0);
@@ -3895,10 +3735,12 @@ void Creature::SetAsleep(BOOL asleep)
             SetUnconscious(FALSE);
         }
         CGallery* zs = AcquireBacking(0x7a7a7a7a, 0, 0x11, 0);
-        m_object440c = new SimpleObject(zs, Slota0(), Slota4() - 0x32, m_limbs[0]->GetPlane() + 1, 0x10, CClassifier(2, 1, 5, 0), 0xff, 0xff,
-                                        0xff, 0);
-        BYTE genus = (BYTE)GetClassifier().m_ids;
-        m_object440c->SendEvent(genus == 2 ? 2 : 1, m_object440c, FALSE, 0, 0);
+        if (zs != NULL && m_limbs[0] != NULL) {
+            m_object440c = new SimpleObject(zs, Slota0(), Slota4() - 0x32, m_limbs[0]->GetPlane() + 1, 0x10, CClassifier(2, 1, 5, 0), 0xff, 0xff,
+                                            0xff, 0);
+            BYTE genus = (BYTE)GetClassifier().m_ids;
+            m_object440c->SendEvent(genus == 2 ? 2 : 1, m_object440c, FALSE, 0, 0);
+        }
     } else if (m_object440c != NULL) {
         m_object440c->SendEvent(0, m_object440c, FALSE, 0, 0);
         m_object440c->Kill();
@@ -3918,7 +3760,7 @@ void Creature::Step415e30()
         Object* carried = Object::FindByHandle(m_carried);
         if (carried == NULL) {
             m_carried = 0;
-        } else {
+        } else if (m_brain != NULL) {
             m_brain->SetOutput(5, 13, carried->m_value34 != 0 ? 0xff : 0);
             int distance = WorldDeltaX(Slota0(), m_carryX, TRUE);
             if (distance < 0x80) {
@@ -3954,8 +3796,10 @@ void Creature::Step415e30()
         Stimulate(this, 0x27, landing);
         m_value34c = 0;
     }
-    for (int drive = 0; drive < 17; drive++) {
-        m_brain->SetOutput(1, drive, m_drives[drive]);
+    if (m_brain != NULL) {
+        for (int drive = 0; drive < 17; drive++) {
+            m_brain->SetOutput(1, drive, m_drives[drive]);
+        }
     }
 }
 
@@ -3963,10 +3807,13 @@ void Creature::Step415e30()
 // 0x00410db0
 void Creature::SetName(const char* name)
 {
+    if (name == NULL) {
+        return;
+    }
     try {  // the original's catch (0x00410e5c): ReportError(0, 0), Delete
         m_register.m_name = name;
-        // ORIGINAL BUG: SetWord copies without a length check; a name over 24 characters overruns m_word (25 bytes)
-        // and m_spoken (27) into m_strength and the next entry. SetRecord below has the same problem.
+        // FIXED (was ORIGINAL BUG): CreatureEntry38::SetWord now bounds copies with lstrcpynA so names over 24
+        // characters cannot overrun m_word / m_spoken (fixes both SetName and SetRecord).
         m_entries[16].SetWord(name);
         m_entries[16].m_strength = 0xff;
         reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Update(&m_register);
@@ -3987,20 +3834,25 @@ void Creature::SetName(const char* name)
 // 0x00410e80
 void Creature::SetRecord(const char* record)
 {
+    if (record == NULL) {
+        return;
+    }
     try {  // the original's catch (0x00410f5d): ReportError(0, 0), Delete
         m_register.ParseRecord(record);
         CString name((LPCSTR)m_register.m_name);  // CString(LPCSTR) #537 (0x00410ec5), not the copy constructor
         UpdateCreatureMenu();
-        m_entries[16].SetWord(name.GetBuffer(0x19));
+        m_entries[16].SetWord((LPCSTR)name);
         m_entries[16].m_strength = 0xff;
-        // ORIGINAL QUIRK: unlike SetName, the game log is updated only when this is the selected creature.
+        // FIXED (was ORIGINAL QUIRK): update the game log unconditionally (matching SetName), not only when selected.
+        reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Update(&m_register);
         if (reinterpret_cast<Creature*>(g_macroTarget) == this) {
-            reinterpret_cast<CGameLog*>(g_doc + 0x1f0)->Update(&m_register);
             NotifyClients(2, 7, 0, 0);
             if (g_eyeView != NULL) {
                 g_eyeView->Retarget();
             }
-            g_mainFrame->UpdateTitle();
+            if (g_mainFrame != NULL) {
+                g_mainFrame->UpdateTitle();
+            }
         }
     } catch (CException* e) {
         e->ReportError(0, 0);
@@ -4024,12 +3876,15 @@ void Creature::LearnAllWords()
         int length = words.GetLength();
         int entry = 0;
         for (int i = 0; entry < 86 && i < length; i++) {
-            // ORIGINAL QUIRK: a name longer than 24 characters is cut, one character skipped and the rest taken as
-            // the next word. If the list does not end in '|' the copy runs on past the end of the text (at most 24 bytes).
+            // FIXED (was ORIGINAL QUIRK): stop at end of string (`i < length`), and skip any trailing characters up to
+            // the next '|' when a word exceeds 24 characters instead of splitting it into the next entry.
             char word[0x2c];
             char* out = word;
-            while (((LPCSTR)words)[i] != '|' && out - word < 0x18) {
-                *out++ = ((LPCSTR)words)[i++];
+            while (i < length && ((LPCSTR)words)[i] != '|') {
+                if (out - word < 0x18) {
+                    *out++ = ((LPCSTR)words)[i];
+                }
+                i++;
             }
             *out = '\0';
             m_entries[entry].SetWord(word);
@@ -4064,12 +3919,9 @@ void Creature::DropAll()
     POSITION pos = g_objects.GetStartPosition();
     while (pos != NULL) {
         DWORD handle;
-        Object* object;
+        Object* object = NULL;
         g_objects.GetNextAssoc(pos, handle, object);
-        if (object == NULL) {
-            break;
-        }
-        if (object->m_killed != 0) {
+        if (object == NULL || object->m_killed != 0) {
             continue;
         }
         if (object->m_value2c == this) {
@@ -4090,7 +3942,9 @@ void Creature::Step416810()
 {
     int best = 0;
     int choice = 0;
-    if (m_value44d4 != 0 || m_value354 != 0 || (m_value1f5 & 2) != 0 || (signed char)m_value1a9e > -1) {
+    if (m_value44d4 != 0 || m_value354 != 0 || (m_value1f5 & 2) != 0 || (signed char)m_value1a9e > -1 ||
+        m_brain == NULL || m_brain->m_lobeCount <= 6 || m_brain->m_lobes[6].m_cells == NULL ||
+        m_brain->m_lobes[6].m_cellCount < 16) {
         return;
     }
     // the instincts: each pair of m_senses[0x22 ..] is a level and a delay; a waiting one counts its delay down, a ready one
@@ -4183,6 +4037,6 @@ void Creature::PerformAction(int action)
     }
     script.Assign(GetClassifier());
     script.SetEvent(event);
-    if (!FireScript(this, this, script, FALSE, 0, 0))
+    if (!FireScript(this, this, script, FALSE, 0, 0) && m_brain != NULL)
         m_brain->SetState(6, (char)m_value1a9c, 0);
 }

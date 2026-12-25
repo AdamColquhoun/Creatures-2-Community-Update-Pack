@@ -61,7 +61,6 @@ static const UINT kPageTimer = 0x38;
 static const UINT kTimerPeriod = 100;             // ms
 static const int kTicksPerReading = 20;           // the organs and the temperature are read every 2 seconds
 static const int kTraceStepsPerTick = 3;
-static const int kNoSelection = -1;               // COrganList::m_selected
 static const int kDib24Bit = 6;                   // Dib::Create format
 static const UINT kRedraw = RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE;
 
@@ -123,10 +122,12 @@ CRuntimeClass* CPhysicalPage::GetRuntimeClass() const
 // 0x0040c880
 CPhysicalPage::CPhysicalPage() : CBasePage(IDD_PHYSICAL, 0)
 {
-    // ORIGINAL QUIRK: m_tick and m_fahrenheit are left unset (EnableTimer and OnInitDialog set them before use)
+    // FIXED (was ORIGINAL QUIRK): initialise m_tick and m_fahrenheit in the constructor
     m_game = NULL;
     m_sheet = NULL;
     m_timerId = 0;
+    m_tick = 0;
+    m_fahrenheit = FALSE;
 }
 
 // Nothing to do: the members clean themselves up.
@@ -244,8 +245,9 @@ BOOL CPhysicalPage::OnInitDialog()
             m_fahrenheit = measure[0] != '0';  // "0" metric, "1" U.S.
         else
             m_fahrenheit = FALSE;
-        m_digits.images[m_fahrenheit ? kFahrenheitSign : kCelsiusSign]->DrawOpaque(&m_temperatureDib,
-                                                                                   kDigits * kDigitWidth, 0);
+        int signIndex = m_fahrenheit ? kFahrenheitSign : kCelsiusSign;
+        if (signIndex < m_digits.images.GetSize() && m_digits.images[signIndex] != NULL)
+            m_digits.images[signIndex]->DrawOpaque(&m_temperatureDib, kDigits * kDigitWidth, 0);
         m_temperature.SetBitmap(m_temperatureDib.hBitmap);
         OnCreatureChanged();
         m_organList.SetFocus();
@@ -287,7 +289,7 @@ void CPhysicalPage::EnableTimer(BOOL enable)
 void CPhysicalPage::OnCreatureChanged()
 {
     CWaitDialog wait;
-    if (m_hWnd == NULL)  // the page's window is created the first time the page is shown
+    if (m_hWnd == NULL || m_sheet == NULL)  // the page's window is created the first time the page is shown
         return;
 
     try
@@ -310,17 +312,25 @@ void CPhysicalPage::OnCreatureChanged()
         }
         else
         {
-            const BITMAPINFOHEADER& header = m_heartDib.info->bmiHeader;
-            m_heartDib.FillRect(0, 0, header.biWidth, abs(header.biHeight), RGB(0, 0, 0));
-            m_heartMonitor.RedrawWindow(NULL, NULL, kRedraw);
-            for (int digit = 0; digit < kDigits; digit++)
-                m_digits.images[kBlankDigit]->DrawOpaque(&m_temperatureDib, digit * kDigitWidth, 0);
-            m_temperature.RedrawWindow(NULL, NULL, kRedraw);
+            if (m_heartDib.IsValid())
+            {
+                const BITMAPINFOHEADER& header = m_heartDib.info->bmiHeader;
+                m_heartDib.FillRect(0, 0, header.biWidth, abs(header.biHeight), RGB(0, 0, 0));
+                m_heartMonitor.RedrawWindow(NULL, NULL, kRedraw);
+            }
+            if (m_temperatureDib.IsValid() && kBlankDigit < m_digits.images.GetSize() && m_digits.images[kBlankDigit] != NULL)
+            {
+                for (int digit = 0; digit < kDigits; digit++)
+                    m_digits.images[kBlankDigit]->DrawOpaque(&m_temperatureDib, digit * kDigitWidth, 0);
+                m_temperature.RedrawWindow(NULL, NULL, kRedraw);
+            }
             m_organList.SetOrgans(NULL);
         }
     }
     catch (CKitException e)
     {
+        if (wait.m_hWnd != NULL)
+            wait.DestroyWindow();
         EnableTimer(FALSE);
         e.Show();
     }
@@ -331,7 +341,7 @@ void CPhysicalPage::OnCreatureChanged()
 // tick moves the trace three steps
 void CPhysicalPage::OnTimer(UINT nIDEvent)
 {
-    if (nIDEvent == m_timerId)
+    if (m_timerId != 0 && nIDEvent == m_timerId && m_sheet != NULL)
     {
         try
         {
@@ -383,7 +393,7 @@ void CPhysicalPage::ShowOrganDetails()
 {
     CString text;
     int row = m_organList.m_selected;
-    if (row != kNoSelection)
+    if (row >= 0 && row < m_organs.m_count && m_organs.m_organs != NULL)
     {
         const Organ& organ = m_organs.m_organs[row];
         text.Format("%d", organ.m_reactionCount);
@@ -405,6 +415,8 @@ void CPhysicalPage::ShowOrganDetails()
 // 0x0040d510
 void CPhysicalPage::UpdateTemperature()
 {
+    if (m_sheet == NULL)
+        return;
     CString macro;
     macro.Format("inst,dde: putv chem %d,dde: putv chem %d,endm", kHotChemical, kColdChemical);
     LPCSTR reply = m_sheet->m_game.SendMacro(macro);
@@ -435,10 +447,13 @@ void CPhysicalPage::ShowTemperature(int celsius)
         if (tens == 0)
             tens = kBlankDigit;
     }
-    // ORIGINAL BUG: the digit images are not checked. If led.s16 could not be loaded (OnInitDialog reports the error and
-    // carries on), the image array is empty and this dereferences a NULL pointer; so does OnCreatureChanged's blanking.
-    m_digits.images[hundreds]->DrawOpaque(&m_temperatureDib, 0, 0);
-    m_digits.images[tens]->DrawOpaque(&m_temperatureDib, kDigitWidth, 0);
-    m_digits.images[units]->DrawOpaque(&m_temperatureDib, 2 * kDigitWidth, 0);
-    m_temperature.RedrawWindow(NULL, NULL, kRedraw);
+    // FIXED (was ORIGINAL BUG): check m_digits.images bounds and non-NULL pointers before drawing digits
+    if (m_temperatureDib.IsValid() && m_digits.images.GetSize() > kBlankDigit &&
+        m_digits.images[hundreds] != NULL && m_digits.images[tens] != NULL && m_digits.images[units] != NULL)
+    {
+        m_digits.images[hundreds]->DrawOpaque(&m_temperatureDib, 0, 0);
+        m_digits.images[tens]->DrawOpaque(&m_temperatureDib, kDigitWidth, 0);
+        m_digits.images[units]->DrawOpaque(&m_temperatureDib, 2 * kDigitWidth, 0);
+        m_temperature.RedrawWindow(NULL, NULL, kRedraw);
+    }
 }

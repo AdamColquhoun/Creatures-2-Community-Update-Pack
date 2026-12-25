@@ -75,13 +75,14 @@ MapData::MapData(int withBacking)
 }
 
 // Releases the backing store and deletes every room.
-// ORIGINAL BUG: in NornVerter.exe m_backing is always NULL, and ReleaseBacking reads its reference count before its
-// NULL test, so deleting any MapData would crash.
+// FIXED (was ORIGINAL BUG): check m_backing != NULL before calling ReleaseBacking (which also now guards NULL).
 // 0x00408ae0
 MapData::~MapData()
 {
-    ReleaseBacking(m_backing);
-    m_backing = NULL;
+    if (m_backing != NULL) {
+        ReleaseBacking(m_backing);
+        m_backing = NULL;
+    }
     for (int i = 0; i < 300; i++) {
         if (m_slots[i] != NULL) {
             delete m_slots[i];

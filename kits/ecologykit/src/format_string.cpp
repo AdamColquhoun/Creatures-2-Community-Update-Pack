@@ -7,13 +7,21 @@
 // RE_HOOK(FormatString, 0x00408520)
 // RE_HOOK(FormatResourceString, 0x00408540)
 
-// Formats text into the caller's buffer, printf-style.
-// 0x00408520: vsprintf of a literal format into `buffer`; returns `buffer`.
+// Formats text into the caller's buffer, printf-style (bounded to CKitException's 512-byte buffer).
+// 0x00408520: bounded _vsnprintf of a literal format into `buffer`; returns `buffer`.
 char* __cdecl FormatString(char* buffer, const char* format, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
+    if (format == NULL) {
+        buffer[0] = '\0';
+        return buffer;
+    }
     va_list args;
     va_start(args, format);
-    vsprintf(buffer, format, args);
+    _vsnprintf(buffer, 511, format, args);
+    buffer[511] = '\0';
     va_end(args);
     return buffer;
 }
@@ -24,14 +32,20 @@ static char g_formatBuffer[256];  // 0x00413990, the original buffer: the link b
 
 // Formats a string-table message into the caller's buffer.
 // 0x00408540: loads string resource `id` (max 255 chars) into g_formatBuffer, formats it
-// with the variadic arguments into `buffer` (no bounds check, as in the original), returns `buffer`.
-// ORIGINAL BUG: vsprintf has no length limit, so a long message overruns the caller's buffer (usually 512 bytes).
+// with the variadic arguments into `buffer` (bounded to 511 chars + NUL), returns `buffer`.
+// FIXED (was ORIGINAL BUG): use _vsnprintf capped to 511 chars + NUL instead of unbounded vsprintf.
 char* __cdecl FormatResourceString(char* buffer, UINT id, ...)
 {
+    if (buffer == NULL) {
+        return NULL;
+    }
     va_list ap;
+    g_formatBuffer[0] = '\0';
     LoadStringA(NULL, id, g_formatBuffer, sizeof g_formatBuffer);
+    g_formatBuffer[sizeof(g_formatBuffer) - 1] = '\0';
     va_start(ap, id);
-    vsprintf(buffer, g_formatBuffer, ap);
+    _vsnprintf(buffer, 511, g_formatBuffer, ap);
+    buffer[511] = '\0';
     va_end(ap);
     return buffer;
 }

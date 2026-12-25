@@ -14,22 +14,32 @@
 // 0x00401c20
 void __cdecl DeleteFiles(LPCSTR directory, LPCSTR pattern)
 {
+    if (directory == NULL || pattern == NULL)
+        return;
     CString search(directory);
     search += pattern;
     WIN32_FIND_DATA found;
     HANDLE find = FindFirstFile(search, &found);
     if (find == INVALID_HANDLE_VALUE)
         return;
-    do {
-        CString path(directory);
-        path += found.cFileName;
-        // ORIGINAL BUG: only a CFileException is caught; any other exception from Remove leaves the find handle open
-        try {
-            CFile::Remove(path);
-        } catch (CFileException* e) {
-            // ORIGINAL BUG: the caught exception is reported but never deleted (no e->Delete()): it leaks
-            e->ReportError(MB_OK, 0);
-        }
-    } while (FindNextFile(find, &found));
+    try {
+        do {
+            if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            CString path(directory);
+            path += found.cFileName;
+            // FIXED (was ORIGINAL BUG): outer try/catch(...) closes find if any unexpected exception is thrown
+            try {
+                CFile::Remove(path);
+            } catch (CFileException* e) {
+                // FIXED (was ORIGINAL BUG): delete the caught MFC exception to prevent leaking it
+                e->ReportError(MB_OK, 0);
+                e->Delete();
+            }
+        } while (FindNextFile(find, &found));
+    } catch (...) {
+        FindClose(find);
+        throw;
+    }
     FindClose(find);
 }

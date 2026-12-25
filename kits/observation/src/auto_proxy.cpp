@@ -146,7 +146,19 @@ const AFX_INTERFACEMAP* CObservationKitAutoProxy::GetInterfaceMap() const
 // 0x00407a70
 BOOL CObservationKitAutoProxy::Communicate(VARIANT* message, VARIANT* reply)
 {
-    long value = message->lVal;
-    ((CObservationKitApp*)AfxGetApp())->m_pSheet->HandleMessage((BYTE*)&value);
+    if (message == NULL)
+        return FALSE;
+    long value;
+    if (message->vt == VT_I4) {
+        value = message->lVal;
+    } else if (message->vt == (VT_I4 | VT_BYREF) && message->plVal != NULL) {
+        value = *message->plVal;
+    } else {
+        return FALSE;
+    }
+    CObservationKitApp* app = (CObservationKitApp*)AfxGetApp();
+    if (app == NULL || app->m_pSheet == NULL)
+        return FALSE;
+    app->m_pSheet->HandleMessage((BYTE*)&value);
     return TRUE;
 }

@@ -10,18 +10,23 @@
 // RE_HOOK(SetSpokenWord, 0x00410b70)
 
 // Sets the written form of vocabulary word `index`.
-// ORIGINAL BUG: strcpy has no length check. The entry holds 24 characters (m_word[0x19]), but the converter passes
-// words read with a length byte (up to 255) and, for the name word, the creature's register name; a longer word runs
-// into m_spoken and the next entry. SetSpokenWord has the same flaw (26 characters).
+// FIXED (was ORIGINAL BUG): range-check index and use strncpy + NUL terminator for m_word and m_spoken so long words
+// cannot overrun into adjacent fields or entries.
 // 0x00410b20
 void Creature::SetWord(int index, CString word)
 {
-    strcpy(m_entries[index].m_word, word);
+    if (index < 0 || index >= NUM_WORDS)
+        return;
+    strncpy(m_entries[index].m_word, word, sizeof(m_entries[index].m_word) - 1);
+    m_entries[index].m_word[sizeof(m_entries[index].m_word) - 1] = '\0';
 }
 
 // Sets the spoken (as the creature pronounces it) form of vocabulary word `index`.
 // 0x00410b70
 void Creature::SetSpokenWord(int index, CString spoken)
 {
-    strcpy(m_entries[index].m_spoken, spoken);
+    if (index < 0 || index >= NUM_WORDS)
+        return;
+    strncpy(m_entries[index].m_spoken, spoken, sizeof(m_entries[index].m_spoken) - 1);
+    m_entries[index].m_spoken[sizeof(m_entries[index].m_spoken) - 1] = '\0';
 }

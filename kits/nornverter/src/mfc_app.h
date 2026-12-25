@@ -1064,8 +1064,12 @@ public:
 // m_bOpenFileDialog (+0xac), m_szFileTitle (+0xb4), m_szFileName (+0xf4), m_pofnTemp (+0x1f8) are not modelled;
 // m_strFilter is (the implicit destructor destroys it).
 // (the same values as commdlg.h's; redefined so the header also builds without it)
+#ifndef OFN_HIDEREADONLY
 #define OFN_HIDEREADONLY 0x00000004
+#endif
+#ifndef OFN_OVERWRITEPROMPT
 #define OFN_OVERWRITEPROMPT 0x00000002
+#endif
 class CCommonDialog : public CDialog {  // 0x60 bytes
 public:
     CCommonDialog(CWnd* pParentWnd);  // ordinal 315 (not called directly: CFileDialog's constructor does)

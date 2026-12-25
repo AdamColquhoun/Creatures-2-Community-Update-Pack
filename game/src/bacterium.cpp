@@ -175,37 +175,29 @@ void CBacterium::Reproduce(CBacterium* child)
 
     int roll = RandomRange(101);
     if (roll > 80) {
-        // Two generator steps merged by the compiler, then one shared r for slot and toxin.
-        // RECONSTRUCTION NOTE: written out by hand to match the original; it is two inlined RandomRange calls whose
-        // first result is lost.
-        // LOGIC NOTE: because slot and toxin come from the same random number they are correlated (slot k gets a
-        // toxin of about k * 1.5).
-        // ORIGINAL QUIRK: the new toxin is chemical 0 .. 5 (0 meaning none), not the 234 .. 239 range the constructor
-        // uses, so a mutated toxin slot usually holds an unrelated low chemical or nothing. It looks as if the
-        // constructor's "- 22" offset was left out here.
-        g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;
-        g_randomSeed = g_randomSeed * 0x19660d + 0x3c6ef35f;
-        UINT r = g_randomSeed >> 17;
-        child->m_values[(int)(r * 4) >> 15] = (BYTE)((int)(r * 6) >> 15);
+        // FIXED (was ORIGINAL QUIRK): draw the slot and toxin independently, and place the mutated toxin in the
+        // 234 .. 239 toxin chemical range (matching the constructor) instead of 0 .. 5.
+        int slot = RandomRange(4);
+        child->m_values[slot] = (BYTE)(RandomRange(6) - 22);
         child->m_value4 = 1;
         return;
     }
     if (roll > 70) {
-        BYTE value = (BYTE)(child->m_value7 + RandomRange(21) - 10);
-        child->m_value7 = value;
-        if (value > 0x82) {  // the activation level is capped at 130 (the byte may also have wrapped below 0)
-            child->m_value7 = 0x82;
-            child->m_value4 = 1;
-            return;
+        int value = (int)child->m_value7 + RandomRange(21) - 10;
+        if (value < 0) {
+            value = 0;
+        } else if (value > 0x82) {  // the activation level is capped at 130
+            value = 0x82;
         }
+        child->m_value7 = (BYTE)value;
     } else if (roll > 60) {
-        BYTE value = (BYTE)(child->m_value6 + RandomRange(21) - 10);
-        child->m_value6 = value;
-        if (value < 0x82) {  // the cure level is never below 130
-            child->m_value6 = 0x82;
-            child->m_value4 = 1;
-            return;
+        int value = (int)child->m_value6 + RandomRange(21) - 10;
+        if (value > 0xff) {
+            value = 0xff;
+        } else if (value < 0x82) {  // the cure level is never below 130
+            value = 0x82;
         }
+        child->m_value6 = (BYTE)value;
     } else if (roll > 50) {
         child->m_value5 = (BYTE)(RandomRange(8) - 8);
     }

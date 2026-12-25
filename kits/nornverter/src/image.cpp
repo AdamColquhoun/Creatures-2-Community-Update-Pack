@@ -64,10 +64,13 @@ void CImage::Serialize(CArchive& ar)
     }
     ar >> m_gallery;
     ar >> m_flags;
-    // ORIGINAL QUIRK: the sizes were saved as DWORDs and are read back as such, so each read spills its (zero) high word
-    // into the next field. The following read overwrites it, so the result is still right.
-    ar >> *(DWORD*)&m_dim10;
-    ar >> *(DWORD*)&m_dim12;
+    // FIXED (was ORIGINAL QUIRK): read DWORDs into temporaries and assign to the WORD fields instead of type-punning
+    // *(DWORD*)&m_dim10, avoiding strict-aliasing UB and out-of-field overwrites.
+    DWORD dim10, dim12;
+    ar >> dim10;
+    ar >> dim12;
+    m_dim10 = (WORD)dim10;
+    m_dim12 = (WORD)dim12;
     ar >> m_field14;
     m_field18 = 0;
     m_flags &= ~LOADED;

@@ -123,7 +123,7 @@ void SimpleObject::Forget(Object* object)
 // 0x0043c3a0
 int SimpleObject::Slot98(int a, int b)
 {
-    int plane = (char)m_bytes220[m_value34];
+    int plane = (m_value34 < 3) ? (char)m_bytes220[m_value34] : -1;
     if (m_value214 != 0) {
         plane = 0x7fffffff;
         // LOGIC NOTE: a query with a side effect; each call uses up one tick of the refused-drop countdown
@@ -136,13 +136,16 @@ int SimpleObject::Slot98(int a, int b)
 // 0x0043cf90
 BOOL SimpleObject::Slotc4(int a)
 {
-    return m_part->IsAnimationDone();
+    return m_part != NULL ? m_part->IsAnimationDone() : TRUE;
 }
 
 // The pose the object shows: its frame number relative to the frame base.
 // 0x0043d020
 BOOL SimpleObject::Slotcc(int a)
 {
+    if (m_part == NULL) {
+        return 0;
+    }
     return (int)m_part->m_flag8 - (int)m_part->m_flag9;
 }
 
@@ -150,6 +153,9 @@ BOOL SimpleObject::Slotcc(int a)
 // 0x0043d040
 const char* SimpleObject::Slotd0(const char* text, int a)
 {
+    if (m_part == NULL) {
+        return Object::Slotc0(text, a);
+    }
     return m_part->LoadFrames(text);
 }
 
@@ -157,7 +163,9 @@ const char* SimpleObject::Slotd0(const char* text, int a)
 // 0x0043d060
 void SimpleObject::Slotd4(int a, int b)
 {
-    m_part->SetFrameBase((BYTE)a);
+    if (m_part != NULL) {
+        m_part->SetFrameBase((BYTE)a);
+    }
 }
 
 // Moves the object to another drawing plane (depth).
@@ -165,7 +173,9 @@ void SimpleObject::Slotd4(int a, int b)
 void SimpleObject::SetPlane(DWORD plane)
 {
     m_plane = plane;
-    m_part->m_field0c = plane;
+    if (m_part != NULL) {
+        m_part->m_field0c = plane;
+    }
 }
 
 // Activate 1 (message 0): unless already in state 1, a sender that is allowed to (anything but a creature, or
@@ -259,7 +269,7 @@ void SimpleObject::Handle24(void* message)
     if (from == NULL)
         return;
     CPoint position = GetPosition();
-    CRoom* room = g_map->RoomAt(position.x, position.y);
+    CRoom* room = g_map != NULL ? g_map->RoomAt(position.x, position.y) : NULL;
     if (m_value14 == 1 && room != NULL) {
         if (room->m_value568 == 0) {
             m_value214 = 5;
@@ -281,10 +291,10 @@ void SimpleObject::Handle24(void* message)
 // 0x0043cf20
 const char* SimpleObject::Slotc0(const char* text, int a)
 {
-    // ORIGINAL QUIRK: two classifiers (the pointer's 2 1 1 and 2 1 2) are built and never used; probably left over
-    // from a removed check for the pointer.
-    CClassifier unusedA(2, 1, 1, 0);
-    CClassifier unusedB(2, 1, 2, 0);
+    // FIXED (was ORIGINAL QUIRK): removed unused CClassifier temporaries.
+    if (m_part == NULL) {
+        return Object::Slotc0(text, a);
+    }
     return m_part->SetAnimation(text);
 }
 
@@ -292,9 +302,9 @@ const char* SimpleObject::Slotc0(const char* text, int a)
 // 0x0043cfa0
 BOOL SimpleObject::Slotc8(int a, int b)
 {
-    CClassifier unusedA(2, 1, 1, 0);  // unused, as in Slotc0
-    CClassifier unusedB(2, 1, 2, 0);
-    m_part->SetFrameAndDirty((char)a);
+    if (m_part != NULL) {
+        m_part->SetFrameAndDirty((char)a);
+    }
     return TRUE;
 }
 
@@ -307,6 +317,9 @@ void SimpleObject::Slot78(int x, int y)
     Slot70(x, y);
     RECT after;
     GetBound(&after);
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return;
+    }
     if (WorldRectsOverlap(&before, &after)) {
         RECT dirty = UnionWorldRect(&after, &before);
         g_mainView->m_camera->AddDirtyRect(&dirty);
@@ -327,6 +340,9 @@ void SimpleObject::Slot74(int dx, int dy)
     Slot68(dx, dy);
     RECT after;
     GetBound(&after);
+    if (g_mainView == NULL || g_mainView->m_camera == NULL) {
+        return;
+    }
     if (WorldRectsOverlap(&before, &after)) {
         RECT dirty = UnionWorldRect(&after, &before);
         g_mainView->m_camera->AddDirtyRect(&dirty);
@@ -342,7 +358,15 @@ void SimpleObject::Slot74(int dx, int dy)
 // 0x0043c9b0
 void SimpleObject::Slot9c(int* x, int* y, int c)
 {
+    if (x == NULL || y == NULL) {
+        return;
+    }
     Entity* part = m_part;
+    if (part == NULL || part->m_owner == NULL || part->m_owner->m_size <= 0) {
+        *x = 0;
+        *y = 0;
+        return;
+    }
     int frame = part->m_flag8;
     int size = part->m_owner->m_size;
     if (size <= frame) {
@@ -350,12 +374,6 @@ void SimpleObject::Slot9c(int* x, int* y, int c)
     }
     *x = (part->m_owner->m_images[frame].m_dim10 >> 1) + part->m_field10;
     WrapX(x);
-    part = m_part;
-    frame = part->m_flag8;
-    size = part->m_owner->m_size;
-    if (size <= frame) {
-        frame = size - 1;
-    }
     *y = (part->m_owner->m_images[frame].m_dim12 >> 1) + part->m_field14;
 }
 
@@ -367,7 +385,7 @@ void SimpleObject::UpdateSound()
     Object::UpdateSound();
     if (m_value14 == 1) {
         FollowPointer();
-    } else if (m_value14 == 4) {
+    } else if (m_value14 == 4 && m_value2c != NULL) {
         BYTE family = HIBYTE(m_value2c->m_classifier.m_ids);
         if (family == 4) {
             FollowCreature();
@@ -375,7 +393,9 @@ void SimpleObject::UpdateSound()
             FollowVehicle();
         }
     }
-    m_part->StepAnimationAndDirty();
+    if (m_part != NULL) {
+        m_part->StepAnimationAndDirty();
+    }
     // the script timer (TICK): event 9 every m_value1d8 ticks
     if (m_value1d8 > 0 && --m_value1dc < 1) {
         SendEvent(9, this, FALSE, 0, 0);
@@ -391,9 +411,7 @@ void SimpleObject::FollowPointer()
 {
     if (g_mainView->m_valuef0 != 0)
         ActivateUnderPointer();
-    RECT bound;
-    // ORIGINAL QUIRK: the bound is read and never used
-    m_part->GetBound(&bound);
+    // FIXED (was ORIGINAL QUIRK): removed unused m_part->GetBound(&bound) call.
     int x, y;
     g_mainView->GetPointerPosition(&x, &y);
     m_part->StepAnimation();
@@ -411,26 +429,34 @@ void SimpleObject::FollowPointer()
 // 0x0043ca40
 void SimpleObject::FollowCreature()
 {
+    if (m_part == NULL || m_value2c == NULL) {
+        return;
+    }
     RECT before;
     m_part->GetBound(&before);
     m_part->StepAnimation();
-    // ORIGINAL BUG: no bounds check. The frame number m_flag8 is not clamped here (GetBound clamps it), so a frame
-    // past the gallery's last image reads past the end of the hold-point table.
-    CPoint* points = m_outlineA.m_pData;
-    int hx = points[m_part->m_flag8 + 1].x;
-    int hy = points[m_part->m_flag8 + 1].y;
-    if (hx == g_invalidPoint.x) {
-        if (hy == g_invalidPoint.y) {
+    // FIXED (was ORIGINAL BUG): clamp frame index against m_outlineA.GetSize() so an out-of-range frame
+    // does not read past the hold-point table.
+    int hx = g_invalidPoint.x;
+    int hy = g_invalidPoint.y;
+    int sizeA = m_outlineA.GetSize();
+    if (sizeA > 0) {
+        CPoint* points = m_outlineA.m_pData;
+        int idx = m_part->m_flag8 + 1;
+        if (idx >= sizeA) {
+            idx = sizeA - 1;
+        }
+        hx = points[idx].x;
+        hy = points[idx].y;
+        if (hx == g_invalidPoint.x && hy == g_invalidPoint.y) {
             hx = points[0].x;
             hy = points[0].y;
         }
-        if (hx == g_invalidPoint.x) {
-            if (hy == g_invalidPoint.y) {
-                // no hold point at all: hold it by the middle of its top edge, 2 pixels down
-                hy = 2;
-                hx = (before.right - before.left) / 2;
-            }
-        }
+    }
+    if (hx == g_invalidPoint.x && hy == g_invalidPoint.y) {
+        // no hold point at all: hold it by the middle of its top edge, 2 pixels down
+        hy = 2;
+        hx = (before.right - before.left) / 2;
     }
     int x, y, plane;
     m_value2c->GetCarryPoint(&x, &y, &plane);
@@ -441,15 +467,14 @@ void SimpleObject::FollowCreature()
     m_part->m_field0c = plane;
     RECT after;
     m_part->GetBound(&after);
-    if (m_value2c->m_value14 == 3) {
+    if (m_value2c->m_value14 == 3 && m_value2c->m_value2c != NULL) {
         RECT limit;
         m_value2c->m_value2c->GetCompoundBound(&limit);
-        // ORIGINAL BUG: the right-hand test is reversed (it should be limit.right < after.right). An object entirely
-        // inside the area is moved hard against the right edge, while one sticking out on the right is left there.
-        // Slot5c does the same clamp the right way round.
+        // FIXED (was ORIGINAL BUG): test limit.right < after.right (not after.right < limit.right)
+        // so objects sticking past the right edge are clamped inside rather than vice versa.
         if (after.left < limit.left) {
             x = limit.left;
-        } else if (after.right < limit.right) {
+        } else if (limit.right < after.right) {
             x = limit.right - after.right + after.left;
         }
         if (after.bottom < limit.bottom) {
@@ -479,54 +504,70 @@ void SimpleObject::FollowCreature()
 void SimpleObject::FollowVehicle()
 {
     SimpleObject* vehicle = static_cast<SimpleObject*>(m_value2c);
+    if (m_part == NULL || vehicle == NULL) {
+        return;
+    }
     RECT before;
     m_part->GetBound(&before);
     RECT carrier;
     vehicle->GetBound(&carrier);
     m_part->StepAnimation();
-    // ORIGINAL BUG: as in FollowCreature, neither frame number is checked against the point tables
-    CPoint* points = m_outlineA.m_pData;
-    int hx = points[m_part->m_flag8 + 1].x;
-    int hy = points[m_part->m_flag8 + 1].y;
-    if (hx == g_invalidPoint.x) {
-        if (hy == g_invalidPoint.y) {
+    // FIXED (was ORIGINAL BUG): clamp both frame numbers against m_outlineA / m_outlineB sizes before indexing.
+    int hx = g_invalidPoint.x;
+    int hy = g_invalidPoint.y;
+    int sizeA = m_outlineA.GetSize();
+    if (sizeA > 0) {
+        CPoint* points = m_outlineA.m_pData;
+        int idx = m_part->m_flag8 + 1;
+        if (idx >= sizeA) {
+            idx = sizeA - 1;
+        }
+        hx = points[idx].x;
+        hy = points[idx].y;
+        if (hx == g_invalidPoint.x && hy == g_invalidPoint.y) {
             hx = points[0].x;
             hy = points[0].y;
         }
-        if (hx == g_invalidPoint.x && hy == g_invalidPoint.y) {
-            hy = 2;
-            hx = (before.right - before.left) / 2;
-        }
     }
-    CPoint* seats = vehicle->m_outlineB.m_pData;
-    int sx = seats[vehicle->m_part->m_flag8 + 1].x;
-    int sy = seats[vehicle->m_part->m_flag8 + 1].y;
-    int x, y;
-    if (sx == g_invalidPoint.x) {
-        if (sy == g_invalidPoint.y) {
+    if (hx == g_invalidPoint.x && hy == g_invalidPoint.y) {
+        hy = 2;
+        hx = (before.right - before.left) / 2;
+    }
+    int sx = g_invalidPoint.x;
+    int sy = g_invalidPoint.y;
+    int sizeB = vehicle->m_outlineB.GetSize();
+    if (sizeB > 0 && vehicle->m_part != NULL) {
+        CPoint* seats = vehicle->m_outlineB.m_pData;
+        int idx = vehicle->m_part->m_flag8 + 1;
+        if (idx >= sizeB) {
+            idx = sizeB - 1;
+        }
+        sx = seats[idx].x;
+        sy = seats[idx].y;
+        if (sx == g_invalidPoint.x && sy == g_invalidPoint.y) {
             sx = seats[0].x;
             sy = seats[0].y;
         }
-        if (sx == g_invalidPoint.x && sy == g_invalidPoint.y) {
-            x = (carrier.left + carrier.right) / 2 - hx;
-            y = (carrier.top + carrier.bottom) / 2 - hy;
-            goto place;
-        }
     }
-    x = sx - hx + carrier.left;
-    y = sy - hy + carrier.top;
-place:
+    int x, y;
+    if (sx == g_invalidPoint.x && sy == g_invalidPoint.y) {
+        x = (carrier.left + carrier.right) / 2 - hx;
+        y = (carrier.top + carrier.bottom) / 2 - hy;
+    } else {
+        x = sx - hx + carrier.left;
+        y = sy - hy + carrier.top;
+    }
     WrapX(&x);
     m_part->SetPosition(x, y);
     RECT after;
-    // ORIGINAL BUG: `after` is not filled before this block reads it, so on a compound object the clamp works on
-    // uninitialised stack memory and the object can jump to a random place. The right-hand test is also
-    // reversed, as in FollowCreature.
-    if (m_value2c->m_value14 == 3) {
+    m_part->GetBound(&after);
+    // FIXED (was ORIGINAL BUG): populate `after` with GetBound before clamping, and fix the reversed right-edge test
+    // (limit.right < after.right).
+    if (m_value2c->m_value14 == 3 && m_value2c->m_value2c != NULL) {
         RECT limit;
         m_value2c->m_value2c->GetCompoundBound(&limit);
         if (after.left < limit.left) x = limit.left;
-        else if (after.right < limit.right) x = limit.right - after.right + after.left;
+        else if (limit.right < after.right) x = limit.right - after.right + after.left;
         if (after.bottom < limit.bottom) {
             if (after.top < limit.top) y = limit.top;
         } else {
@@ -535,7 +576,6 @@ place:
         m_part->SetPosition(x, y);
         m_part->GetBound(&after);
     }
-    m_part->GetBound(&after);
     if (WorldRectsOverlap(&before, &after)) {
         RECT dirty = UnionWorldRect(&after, &before);
         g_mainView->m_camera->AddDirtyRect(&dirty);
@@ -553,6 +593,9 @@ place:
 // 0x0043c640
 void SimpleObject::Slot5c(Object* object)
 {
+    if (m_part == NULL) {
+        return;
+    }
     int x = m_part->m_field10;
     int y = m_part->m_field14;
     if (m_flags & 0x20) {
@@ -574,16 +617,14 @@ void SimpleObject::Slot5c(Object* object)
             x = m_value1c;
         } else {
             CGallery* gallery = m_part->m_owner;
-            int frame = m_part->m_flag8;
-            if (gallery->m_size <= frame) {
-                frame = gallery->m_size - 1;
-            }
-            if (m_value24 < gallery->m_images[frame].m_dim10 + x) {
-                frame = m_part->m_flag8;
+            if (gallery != NULL && gallery->m_size > 0) {
+                int frame = m_part->m_flag8;
                 if (gallery->m_size <= frame) {
                     frame = gallery->m_size - 1;
                 }
-                x = m_value24 - gallery->m_images[frame].m_dim10;
+                if (m_value24 < gallery->m_images[frame].m_dim10 + x) {
+                    x = m_value24 - gallery->m_images[frame].m_dim10;
+                }
             }
         }
     } else {
@@ -671,6 +712,9 @@ SimpleObject::~SimpleObject()
 // 0x0043b7c0
 void SimpleObject::Slot68(int dx, int dy)
 {
+    if (m_part == NULL) {
+        return;
+    }
     int originalDx = dx;
     int originalDy = dy;
     BOOL wall;
@@ -763,7 +807,7 @@ void SimpleObject::AttachToPointer()
 {
     RemoveFromUpdateList();
     m_value14 = 1;
-    // ORIGINAL QUIRK: AttachToPointer sets m_value2c again
+    // FIXED (was ORIGINAL QUIRK): removed redundant m_value2c = g_pointer in Handle20 before calling AttachToPointer.
     m_value2c = g_pointer;
     m_part->m_field0c = 9999;
     int x, y;
@@ -792,14 +836,13 @@ void SimpleObject::Handle20(void* message)
         while (pos != NULL) {
             g_objects.GetNextAssoc(pos, handle, other);
             if (other == NULL)
-                break;
+                continue;
             if (other->m_killed)
                 continue;
             if (other->m_value14 == 1 && other != g_pointer)
                 return;
         }
         m_velocity.y = 0;
-        m_value2c = g_pointer;
         AttachToPointer();
         PostObjectMessage(this, g_pointer, 5, 0, 0, 0);
         SendEvent(4, from, FALSE, m[3], m[4]);
@@ -819,7 +862,7 @@ void SimpleObject::Handle20(void* message)
         while (pos != NULL) {
             g_objects.GetNextAssoc(pos, handle, other);
             if (other == NULL)
-                break;
+                continue;
             if (other->m_killed)
                 continue;
             if (other->m_value14 == 4 && other->m_value2c == from && other != this)
@@ -842,7 +885,7 @@ void SimpleObject::Handle20(void* message)
         while (pos != NULL) {
             g_objects.GetNextAssoc(pos, handle, other);
             if (other == NULL)
-                break;
+                continue;
             if (other->m_killed)
                 continue;
             if (other->m_value14 == 4 && other->m_value2c == from && other != this)
@@ -963,7 +1006,7 @@ SimpleObject::SimpleObject(CGallery* gallery, int x, int y, DWORD plane, BYTE fl
         g_nextHandle = 1;
     m_handle = handle;
     g_objects[handle] = this;
-    Init(m_gallery->m_size);
+    Init(m_gallery != NULL ? m_gallery->m_size : 0);
     m_classifier.Assign(classifier);
     m_part = new Entity(plane, x, y, m_gallery, 0);
     m_bytes220[0] = b0;
@@ -995,13 +1038,14 @@ void SimpleObject::FireToolEvent(Object* target, int message)
     else
         event = message == 11 ? 56 : 50;
 
-    CClassifier script = target->GetClassifier();
-    script.SetEvent(event);
-    // ORIGINAL QUIRK: target is checked for NULL only after GetClassifier has already used it; callers never pass
-    // NULL, so the check can never fail.
-    if (target != NULL && FireScript(this, this, script, FALSE, 0, 0))
-        return;
-    script.Assign(GetClassifier());
+    // FIXED (was ORIGINAL QUIRK): check target != NULL before calling target->GetClassifier().
+    if (target != NULL) {
+        CClassifier script = target->GetClassifier();
+        script.SetEvent(event);
+        if (FireScript(this, this, script, FALSE, 0, 0))
+            return;
+    }
+    CClassifier script = GetClassifier();
     script.SetEvent(event);
     FireScript(this, this, script, FALSE, 0, 0);
 }
@@ -1022,7 +1066,7 @@ Object* SimpleObject::FindPickable()
         Object* object;
         g_objects.GetNextAssoc(pos, handle, object);
         if (object == NULL)
-            break;
+            continue;
         if (object->m_killed)
             continue;
         if (object != this) {
@@ -1032,10 +1076,11 @@ Object* SimpleObject::FindPickable()
                 return object;
         }
     }
-    // ORIGINAL BUG: killed objects are not skipped in this second loop, so a killed Scenery object not yet deleted
-    // by DeleteKilled can be returned and picked up.
+    // FIXED (was ORIGINAL BUG): skip NULL and killed Scenery objects in g_handleObjects.
     for (int i = 0; i < g_handleObjects.GetSize(); i++) {
         Object* object = static_cast<Object*>(g_handleObjects.GetAt(i));
+        if (object == NULL || object->m_killed)
+            continue;
         RECT bound;
         object->GetBound(&bound);
         if (PtInWorldRect(&bound, &tip))
@@ -1049,7 +1094,9 @@ Object* SimpleObject::FindPickable()
 // 0x0043aee0 (folded: the same code as Scenery::Slot70, whose row it is in hooks.csv; scenery.cpp)
 void SimpleObject::Slot70(int x, int y)
 {
-    m_part->SetPosition(x, y);
+    if (m_part != NULL) {
+        m_part->SetPosition(x, y);
+    }
 }
 
 // The sprite's screen rectangle (empty without a sprite).
@@ -1067,27 +1114,30 @@ void SimpleObject::GetBound(RECT* rect)
 // 0x0043c400 (folded: the same code as Scenery::Slot94, whose row it is in hooks.csv; scenery.cpp)
 int SimpleObject::Slot94()
 {
-    return m_part->m_field0c & 0xffff;
+    return m_part != NULL ? (m_part->m_field0c & 0xffff) : 0;
 }
 
 // The x position.
 // 0x0043ad50 (folded: the same code as Scenery::Slota0, whose row it is in hooks.csv; scenery.cpp)
 int SimpleObject::Slota0()
 {
-    return m_part->m_field10;
+    return m_part != NULL ? m_part->m_field10 : 0;
 }
 
 // The y position.
 // 0x0043b410 (folded: the same code as Scenery::Slota4, whose row it is in hooks.csv; scenery.cpp)
 int SimpleObject::Slota4()
 {
-    return m_part->m_field14;
+    return m_part != NULL ? m_part->m_field14 : 0;
 }
 
 // The current frame's width.
 // 0x0043ad60 (folded: the same code as Scenery::Slota8, whose row it is in hooks.csv; scenery.cpp)
 int SimpleObject::Slota8()
 {
+    if (m_part == NULL || m_part->m_owner == NULL || m_part->m_owner->m_size <= 0) {
+        return 0;
+    }
     CGallery* gallery = m_part->m_owner;
     int frame = m_part->m_flag8 < gallery->m_size ? m_part->m_flag8 : gallery->m_size - 1;
     return gallery->m_images[frame].m_dim10;
@@ -1097,6 +1147,9 @@ int SimpleObject::Slota8()
 // 0x0043b420 (folded: the same code as Scenery::Slotac, whose row it is in hooks.csv; scenery.cpp)
 int SimpleObject::Slotac()
 {
+    if (m_part == NULL || m_part->m_owner == NULL || m_part->m_owner->m_size <= 0) {
+        return 0;
+    }
     CGallery* gallery = m_part->m_owner;
     int frame = m_part->m_flag8 < gallery->m_size ? m_part->m_flag8 : gallery->m_size - 1;
     return gallery->m_images[frame].m_dim12;

@@ -3,6 +3,7 @@
 // Compiler-generated, not reconstructed as source: 0x004206d0 the CSFCFileDialog destructor (shared; ~CFileDialog
 // inlined).
 #include <windows.h>
+#include <stdio.h>
 #include <string.h>
 #include <mbstring.h>
 #include "file_path.h"
@@ -69,16 +70,23 @@ char* __cdecl MakeFilePath(unsigned int name, const char* ext, int dir)
 {
     const int kDirTableOffset = 0x120;
     const int kDirEntrySize = 0x104;
+    const int kDirCount = 10;
+    const size_t kFilePathSize = MAX_PATH;
 
     *(unsigned int*)g_fileName = name;  // the four name characters over "####"
     for (int i = 0; i < 3; ++i)
-        g_fileName[5 + i] = ext[i];  // after the '.' at index 4
-    if (dir == -1)
-        g_filePath[0] = 0;
-    else
-        strcpy(g_filePath, (const char*)(g_app + kDirTableOffset + dir * kDirEntrySize));
-    strcat(g_filePath, g_fileName);
-    strcpy(g_lastFilePath, g_filePath);
+        g_fileName[5 + i] = (ext != NULL && ext[i] != '\0') ? ext[i] : '\0';  // after the '.' at index 4
+    g_fileName[8] = '\0';
+    if (dir < 0 || dir >= kDirCount || g_app == NULL) {
+        g_filePath[0] = '\0';
+    } else {
+        lstrcpynA(g_filePath, (const char*)(g_app + kDirTableOffset + dir * kDirEntrySize), (int)kFilePathSize);
+    }
+    size_t len = strlen(g_filePath);
+    if (len < kFilePathSize) {
+        lstrcpynA(g_filePath + len, g_fileName, (int)(kFilePathSize - len));
+    }
+    lstrcpynA(g_lastFilePath, g_filePath, (int)kFilePathSize);
     return g_filePath;
 }
 
@@ -87,23 +95,32 @@ char* __cdecl MakeFilePath(unsigned int name, const char* ext, int dir)
 // 0x00420230
 char* __cdecl FindDataFile(const char* path, int quiet)
 {
+    if (path == NULL) {
+        return NULL;
+    }
     char drive[64];
     CFileStatus status;
-    strcpy(g_dataFilePath, path);
+    lstrcpynA(g_dataFilePath, path, sizeof(g_dataFilePath));
     if (!CFile::GetStatus(g_dataFilePath, status)) {
         if (quiet)
             return NULL;
         g_registry.GetString(TRUE, "CD Drive", drive, 0x20, "D:");  // (a 0x20 byte limit for the 64 byte buffer)
-        strcat(drive, "\\");
-        strcpy(g_dataFilePath, drive);
-        strcat(g_dataFilePath, "Genetics");
+        drive[sizeof(drive) - 1] = '\0';
+        size_t driveLen = strlen(drive);
+        if (driveLen + 2 <= sizeof(drive)) {
+            drive[driveLen] = '\\';
+            drive[driveLen + 1] = '\0';
+        }
+        _snprintf(g_dataFilePath, sizeof(g_dataFilePath), "%sGenetics", drive);
+        g_dataFilePath[sizeof(g_dataFilePath) - 1] = '\0';
         // the CD is recognised by its Genetics folder; keep asking until it is there or the player cancels
         while (!CFile::GetStatus(g_dataFilePath, status)) {
             if (AfxMessageBox(IDS_INSERT_CD, MB_RETRYCANCEL | MB_ICONEXCLAMATION, (UINT)-1) == IDCANCEL)
                 return NULL;
         }
-        strcpy(g_dataFilePath, drive);
-        strcat(g_dataFilePath, path[1] == ':' ? path + 3 : path);  // the same path on the CD, without "X:\" first
+        const char* relPath = (path[0] != '\0' && path[1] == ':' && path[2] != '\0') ? path + 3 : path;
+        _snprintf(g_dataFilePath, sizeof(g_dataFilePath), "%s%s", drive, relPath);  // the same path on the CD, without "X:\" first
+        g_dataFilePath[sizeof(g_dataFilePath) - 1] = '\0';
         if (!CFile::GetStatus(g_dataFilePath, status))
             return NULL;
     }
@@ -144,13 +161,16 @@ CString __cdecl StripSpacesBeforeExtension(CString name)
 // 0x00420500
 BOOL __cdecl AskFileName(BOOL open, char* path, LPCSTR filter, LPCSTR ext, LPCSTR title, int* option)
 {
+    if (path == NULL) {
+        return FALSE;
+    }
     CSFCFileDialog dialog(open, ext, path, open ? OPEN_FLAGS : SAVE_FLAGS, filter, NULL);
     dialog.m_ofnTitle = title;
     while (dialog.DoModal() == IDOK) {
         CString name = dialog.GetPathName();
         if (name.GetLength() < PATH_LIMIT) {
             name = StripSpacesBeforeExtension(name);
-            strcpy(path, name);
+            lstrcpynA(path, (LPCSTR)name, PATH_LIMIT);
             if (option != NULL)
                 *option = dialog.m_ofnFlags & OFN_READONLY;  // the "open as read-only" check box
             return TRUE;
@@ -215,6 +235,11 @@ void __cdecl QueueKey(char key)
 void __cdecl SetHelpTarget(Object* object, int maxLength, BYTE flags)
 {
     g_helpTarget = object;
+    if (maxLength < 0) {
+        maxLength = 0;
+    } else if (maxLength >= (int)sizeof(g_helpText)) {
+        maxLength = (int)sizeof(g_helpText) - 1;
+    }
     g_helpMaxLength = maxLength;
     g_helpLength = 0;
     g_helpText[0] = 0;
@@ -238,15 +263,17 @@ void __cdecl ClearHelpTarget(Object* object)
 // HandleTypedKey's test of g_helpFlags (inlined there)
 static bool IsAllowedKey(char key)
 {
-    // ORIGINAL BUG: key is a signed char, so it never equals 0xa1 / 0xbf: of the accented letters only those >= 0xc0 pass
-    return ((g_helpFlags & HELP_LETTERS) && _mbschr((const unsigned char*)"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", key)) ||
+    // FIXED (was ORIGINAL BUG): cast key to BYTE before comparing against 0xa1 / 0xbf and passing to _mbschr,
+    // because signed char values can never equal positive 0xa1 / 0xbf.
+    BYTE ukey = (BYTE)key;
+    return ((g_helpFlags & HELP_LETTERS) && _mbschr((const unsigned char*)"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", ukey)) ||
            ((g_helpFlags & HELP_SPACE) && (key == ' ' || key == '_')) ||
            ((g_helpFlags & HELP_QUESTION) && key == '?') ||
            ((g_helpFlags & HELP_EXCLAMATION) && key == '!') ||
-           ((g_helpFlags & HELP_PUNCTUATION) && _mbschr((const unsigned char*)"?!.,:/\\\x9c$%&*", key)) ||
-           ((g_helpFlags & HELP_DIGITS) && _mbschr((const unsigned char*)"0123456789", key)) ||
+           ((g_helpFlags & HELP_PUNCTUATION) && _mbschr((const unsigned char*)"?!.,:/\\\x9c$%&*", ukey)) ||
+           ((g_helpFlags & HELP_DIGITS) && _mbschr((const unsigned char*)"0123456789", ukey)) ||
            ((g_helpFlags & HELP_DASH) && key == '-') ||
-           ((g_helpFlags & HELP_ACCENTED) && (key == 0xa1 || key == 0xbf || (BYTE)key >= 0xc0));
+           ((g_helpFlags & HELP_ACCENTED) && (ukey == 0xa1 || ukey == 0xbf || ukey >= 0xc0));
 }
 
 // Handles one typed key, if any: Enter makes the target say the text (SayTyped) and clears it; Backspace deletes
@@ -258,6 +285,8 @@ void __cdecl HandleTypedKey()
     if (!KeyAvailable())
         return;
     char key = (char)GetKey();
+    if (g_helpTarget == NULL)
+        return;
     if (key == '\r') {
         g_helpTarget->SayTyped(g_helpText);
         g_helpLength = 0;
@@ -279,7 +308,8 @@ void __cdecl HandleTypedKey()
 const char* __cdecl GetCategoryName(int category)
 {
     if (category < 0 || category >= (int)(sizeof g_categoryNames / sizeof g_categoryNames[0])) {
-        wsprintfA(g_categoryNameBuffer, "<%d>", category);
+        _snprintf(g_categoryNameBuffer, sizeof(g_categoryNameBuffer), "<%d>", category);
+        g_categoryNameBuffer[sizeof(g_categoryNameBuffer) - 1] = '\0';
         return g_categoryNameBuffer;
     }
     return g_categoryNames[category];
@@ -292,7 +322,10 @@ const char* __cdecl GetCategoryName(int category)
 // 0x004209b0
 BOOL __cdecl FindLanguageFile(LPCSTR dir, LPCSTR name, LPCSTR ext, CString* path)
 {
-    CHAR lang[4];
+    if (dir == NULL || name == NULL || ext == NULL || path == NULL)
+        return FALSE;
+
+    CHAR lang[4] = {0};
     WIN32_FIND_DATAA findData;
     HANDLE hFind;
 

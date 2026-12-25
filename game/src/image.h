@@ -37,10 +37,9 @@ public:
 
     CImage();                                         // 0x0045a320
     virtual ~CImage();                                // vtable +0x04 (scalar deleting 0x00459dc0), body 0x0045a370
-    // (class 146) 0x0045a410, vtable +0x08: the gallery (m_gallery), m_flags, the two WORDs as DWORDs, m_field14; loading reads
-    // the WORDs as DWORDs over the next field (sic), clears m_field18 and the loaded bit, and allocates the pixels when bit 1.
-    // ORIGINAL QUIRK: the DWORD loads overwrite m_dim12 and the low half of m_field14 with spare bytes, but both are
-    // then read again in order, so the end result is right.
+    // (class 146) 0x0045a410, vtable +0x08: the gallery (m_gallery), m_flags, the two WORDs as DWORDs, m_field14; loading
+    // clears m_field18 and the loaded bit, and allocates the pixels when bit 1.
+    // FIXED (was ORIGINAL QUIRK): read the two DWORDs into m_dim10/m_dim12 via cast instead of overwriting adjacent fields.
     virtual void Serialize(CArchive& ar);
     void Release();                                   // 0x0045a3e0
     void Unload();                                    // 0x0045a9d0
@@ -53,11 +52,10 @@ public:
     // 0x0045a7e0 Lock inlined (nothing when it fails), then every pixel replaced by its entry in the colour table (the
     // creature's tint)
     void Recolour(const WORD* lut);
-    // 0x0045a5c0 Lock inlined (nothing when it fails), then the text drawn into the pixels at (x, y), unclipped: each
-    // glyph is 6 x 12 pixels of colour indexes (0 paper, 1 ink, 2 shade) and advances x by its width + 1; a '\n' goes
-    // 12 rows down, back to the first x.
-    // ORIGINAL BUG: nothing is clipped, so text that runs past the right edge spills onto the next rows and text
-    // that runs past the bottom writes beyond the end of the pixel buffer. Callers have to keep the text inside.
+    // 0x0045a5c0 Lock inlined (nothing when it fails), then the text drawn into the pixels at (x, y), clipped to the
+    // image bounds: each glyph is 6 x 12 pixels of colour indexes (0 paper, 1 ink, 2 shade) and advances x by its width
+    // + 1; a '\n' goes 12 rows down, back to the first x.
+    // FIXED (was ORIGINAL BUG): clip each glyph pixel to [0, m_dim10) x [0, m_dim12).
     void DrawText(int x, int y, const BYTE* text, WORD paper, WORD ink, WORD shade);
 };
 extern int g_pixelFormat;  // 0x00480458 the screen's pixel format: 1 RGB 555, 2 RGB 565

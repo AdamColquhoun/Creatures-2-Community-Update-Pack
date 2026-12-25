@@ -47,15 +47,18 @@ void SpriteFile::Load(LPCSTR path)
 {
     BYTE* buffer = NULL;
     char text[512];
+    if (path == NULL)
+        throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"\""));
     try {
         CFile file(path, CFile::modeRead);  // inside the try: open failures reach the CFileException handler
         CFileStatus status;
 
-        if (!file.GetStatus(status))
+        if (!file.GetStatus(status) || status.m_size < (LONG)sizeof(S16Header))
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
 
-        buffer = new BYTE[status.m_size];
-        if (file.Read(buffer, status.m_size) != (UINT)status.m_size)
+        DWORD fileSize = (DWORD)status.m_size;
+        buffer = new BYTE[fileSize];
+        if (file.Read(buffer, fileSize) != fileSize)
             throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
         file.Close();
 
@@ -63,30 +66,45 @@ void SpriteFile::Load(LPCSTR path)
         const S16Entry* entries = (const S16Entry*)(buffer + sizeof(S16Header));
         int count = header->count;
 
-        // ORIGINAL BUG: neither count nor the entries' offsets and sizes are checked against the file size, so a
-        // truncated or corrupt .s16 file makes Create read past the end of buffer.
+        // FIXED (was ORIGINAL BUG): validate header table size and each entry's offset and pixel byte size against
+        // fileSize so a truncated or corrupt .s16 file cannot make Create read past the end of buffer.
+        if (sizeof(S16Header) + (ULONGLONG)count * sizeof(S16Entry) > fileSize)
+            throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+
+        for (int i = 0; i < count; i++) {
+            ULONGLONG pixelBytes = (ULONGLONG)entries[i].width * (ULONGLONG)entries[i].height * sizeof(WORD);
+            if (entries[i].offset > fileSize || pixelBytes > (ULONGLONG)(fileSize - entries[i].offset))
+                throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
+        }
+
+        Clear();
         images.SetSize(count);
+        for (int i = 0; i < count; i++)
+            images[i] = NULL;
         for (int i = 0; i < count; i++) {
             Sprite* sprite = new Sprite;
+            images[i] = sprite;
             sprite->Create((const WORD*)(buffer + entries[i].offset), entries[i].width, entries[i].height,
                            header->flags & 1, TRUE);
-            images[i] = sprite;
         }
 
         delete[] buffer;
     }
     catch (CFileException* e) {
         delete[] buffer;
+        Clear();
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error reading file \"%s\"", path));
     }
     catch (CMemoryException* e) {
         delete[] buffer;
+        Clear();
         e->Delete();
         throw CKitException(*(CKitException*)FormatString(text, "Error allocating memory"));
     }
     catch (CKitException e) {
         delete[] buffer;
+        Clear();
         throw e;
     }
 }

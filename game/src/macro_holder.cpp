@@ -50,6 +50,7 @@ CRuntimeClass* CMacroHolder::GetRuntimeClass() const
 // 0x00421b30
 CMacroHolder::CMacroHolder(DWORD param)
 {
+    m_field04 = 0;
     m_param = param;
     m_macro = new Macro(0);
     m_handlers[0] = (void*)&CMacroHolder::RestartMacro;
@@ -78,11 +79,13 @@ static const int kHandlerSetSize = 5;
 
 // Handles a request message with the chosen handler, after pointing the macro at the currently selected creature
 // (g_macroTarget).
-// LOGIC NOTE: m_param is not range checked; a value of 5 or more would call into the text handlers or past the table.
-// ORIGINAL QUIRK: m_macro is used here without a NULL check, so the NULL checks inside the handlers can never matter.
+// FIXED (was ORIGINAL QUIRK): check m_macro != NULL and m_param < kHandlerSetSize before dereferencing or indexing.
 // 0x00421c60
 int CMacroHolder::HandleMessage(const MacroMessage* msg)
 {
+    if (m_macro == NULL || m_param >= (DWORD)kHandlerSetSize) {
+        return 0;
+    }
     m_macro->m_target = g_macroTarget;
     typedef int (__fastcall *HandlerFn)(CMacroHolder*, int, const MacroMessage*);
     return ((HandlerFn)m_handlers[m_param])(this, 0, msg);
@@ -92,6 +95,9 @@ int CMacroHolder::HandleMessage(const MacroMessage* msg)
 // 0x00421c80
 int CMacroHolder::HandleText(char* text)
 {
+    if (m_macro == NULL || m_param >= (DWORD)kHandlerSetSize) {
+        return 0;
+    }
     m_macro->m_target = g_macroTarget;
     typedef int (__fastcall *TextHandler)(CMacroHolder*, int, char*);
     return ((TextHandler)m_handlers[kHandlerSetSize + m_param])(this, 0, text);
@@ -101,7 +107,7 @@ int CMacroHolder::HandleText(char* text)
 // 0x00421ca0
 int __fastcall CMacroHolder::RunMessage(CMacroHolder* self, int, const MacroMessage* msg)
 {
-    if (self->m_macro != NULL) {
+    if (self->m_macro != NULL && msg != NULL && msg->m_text != NULL) {
         try {
             self->m_macro->Run(msg->m_text);  // the output is written back over the same buffer
             return 1;
@@ -118,11 +124,11 @@ int __fastcall CMacroHolder::RunMessage(CMacroHolder* self, int, const MacroMess
 // 0x00421d20
 int __fastcall CMacroHolder::FormatToMessage(CMacroHolder* self, int, const MacroMessage* msg)
 {
-    char* out = msg->m_text;
-    if (self->m_macro == NULL) {
+    if (msg == NULL || msg->m_text == NULL || self->m_macro == NULL || self->m_macro->m_field20c == NULL ||
+        self->m_macro->m_field20c->m_kind != 4 || self->m_macro->m_field20c->m_body == NULL) {
         return 0;
     }
-    // No check that the target exists or is a creature.
+    char* out = msg->m_text;
     MacroTargetBody* body = self->m_macro->m_field20c->m_body;
     // ORIGINAL QUIRK: Format returns the text length including the zero, never 0, so this always reports success
     return body->Format(out, self->m_macro->m_slots[0], self->m_macro->m_slots[1]) != 0;
@@ -135,10 +141,13 @@ int __fastcall CMacroHolder::ReturnTrue(CMacroHolder* self, int, void* arg)
     return 1;
 }
 
-// Restarts the macro from the beginning of its script (no NULL check on m_macro).
+// Restarts the macro from the beginning of its script.
 // 0x00421d70
 int __fastcall CMacroHolder::RestartMacro(CMacroHolder* self, int, void* arg)
 {
+    if (self->m_macro == NULL) {
+        return 0;
+    }
     self->m_macro->Restart();
     return 1;
 }
@@ -147,13 +156,13 @@ int __fastcall CMacroHolder::RestartMacro(CMacroHolder* self, int, void* arg)
 // 0x00421d80
 int __fastcall CMacroHolder::RunText(CMacroHolder* self, int, char* text)
 {
-    if (self->m_macro != NULL) {
+    if (self->m_macro != NULL && text != NULL) {
         try {
             self->m_macro->Run(text);
             return 1;
         } catch (...) {  // 0x00421dd3
-            // ORIGINAL QUIRK: "during a externally" (RunMessage's copy of the text says "an")
-            AfxMessageBox("An exception was encountered during a externally invoked Macro command.\n"
+            // FIXED (was ORIGINAL QUIRK): corrected grammar "during a externally" -> "during an externally"
+            AfxMessageBox("An exception was encountered during an externally invoked Macro command.\n"
                           " You are advised to exit Creatures now and restart it.\n", MB_ICONEXCLAMATION, 0);
         }
     }
@@ -164,7 +173,8 @@ int __fastcall CMacroHolder::RunText(CMacroHolder* self, int, char* text)
 // 0x00421e00
 int __fastcall CMacroHolder::FormatToText(CMacroHolder* self, int, char* text)
 {
-    if (self->m_macro == NULL) {
+    if (text == NULL || self->m_macro == NULL || self->m_macro->m_field20c == NULL ||
+        self->m_macro->m_field20c->m_kind != 4 || self->m_macro->m_field20c->m_body == NULL) {
         return 0;
     }
     MacroTargetBody* body = self->m_macro->m_field20c->m_body;

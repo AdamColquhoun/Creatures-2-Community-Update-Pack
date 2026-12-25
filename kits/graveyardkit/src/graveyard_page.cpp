@@ -132,11 +132,18 @@ BOOL CGraveyardPage::OnInitDialog()
 {
     CBitmap icon;
     CBasePage::OnInitDialog();
+    if (m_sheet == NULL)
+        return TRUE;
     try {
         SetBackground(m_sheet->m_background.hBitmap);
         m_log.SetDirectory(m_sheet->GetDirectory(kHistoryDirectory));
-        CRect frame;
-        GetDlgItem(IDC_GRAVE_FRAME)->GetWindowRect(&frame);
+        CRect frame(0, 0, 0, 0);
+        CWnd* frameWnd = GetDlgItem(IDC_GRAVE_FRAME);
+        if (frameWnd == NULL) {
+            char buffer[512];
+            throw CKitException(*(CKitException*)FormatString(buffer, kGraveCreateFailed));
+        }
+        frameWnd->GetWindowRect(&frame);
         ScreenToClient(&frame);
         BOOL created;
         {
@@ -172,12 +179,18 @@ BOOL CGraveyardPage::OnInitDialog()
 void CGraveyardPage::FillList()
 {
     CCreatureRegister record;
-    CString text;  // ORIGINAL QUIRK: constructed and destroyed, never used
+    // FIXED (was ORIGINAL QUIRK): removed unused local CString.
     m_deceasedList.DeleteAllItems();
     m_log.Scan();
     for (int i = 0; i < m_log.GetCount(); i++) {
         DWORD moniker = m_log.GetMoniker(i);
-        m_log.Load(moniker, &record);
+        try {
+            m_log.Load(moniker, &record);
+        }
+        catch (CException* e) {
+            e->Delete();
+            continue;
+        }
         if (record.m_state == kDead && record.m_value54 != 0) {
             int item = m_deceasedList.InsertItem(LVIF_TEXT | LVIF_IMAGE, i, record.m_name, 0, 0, kGraveIcon, 0);
             if (item != -1)
@@ -189,25 +202,30 @@ void CGraveyardPage::FillList()
 
 // Loads a creature's record and puts it on the gravestone.
 // 0x00406fe0: a logged creature replaces the one on the gravestone (the previous register is deleted); an unknown one
-// empties the stone. A CException (from Load) is reported; the new register then stays in m_record, the stone keeps the
-// previous one, which is not deleted.
+// empties the stone. A CException (from Load) is reported without leaking the new register or corrupting m_record.
 void CGraveyardPage::ShowCreature(DWORD moniker)
 {
+    CCreatureRegister* newRecord = NULL;
     try {
-        CCreatureRegister* previous;  // ORIGINAL BUG: only set when the register exists; the else path deletes garbage
-                                      // (a crash or heap corruption if a listed creature's file has since gone)
+        // FIXED (was ORIGINAL BUG): always initialise record pointers safely so the else path never deletes garbage,
+        // and clean up newRecord if Load throws so nothing leaks or dangles.
+        // FIXED (was ORIGINAL QUIRK): removed unused local CString.
         if (m_log.Exists(moniker)) {
-            CString text;  // ORIGINAL QUIRK: constructed and destroyed, never used
-            previous = m_record;
-            m_record = new CCreatureRegister;
-            m_log.Load(moniker, m_record);
+            newRecord = new CCreatureRegister;
+            m_log.Load(moniker, newRecord);
+            CCreatureRegister* previous = m_record;
+            m_record = newRecord;
+            newRecord = NULL;
             m_grave.SetRecord(m_record);
+            delete previous;
         } else {
-            m_grave.SetRecord(NULL);  // m_record is kept; `previous` is uninitialised here (see above)
+            m_grave.SetRecord(NULL);
+            delete m_record;
+            m_record = NULL;
         }
-        delete previous;
     }
     catch (CException* e) {
+        delete newRecord;
         e->ReportError();
         e->Delete();
     }
@@ -225,7 +243,12 @@ void CGraveyardPage::Refresh()
 // 0x004070f0: a click on an item (its icon, label or state icon) shows that creature's gravestone instead of the list
 void CGraveyardPage::OnListClick(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    CPoint point(GetCurrentMessage()->pt);
+    if (pResult != NULL)
+        *pResult = 0;
+    const MSG* msg = GetCurrentMessage();
+    if (msg == NULL)
+        return;
+    CPoint point(msg->pt);
     m_deceasedList.ScreenToClient(&point);
     UINT flags;
     int item = m_deceasedList.HitTest(point, &flags);
@@ -236,7 +259,6 @@ void CGraveyardPage::OnListClick(NMHDR* pNMHDR, LRESULT* pResult)
         m_grave.ShowWindow(SW_SHOW);
         m_back.ShowWindow(SW_SHOW);
     }
-    *pResult = 0;
 }
 
 // "Back" button: return to the list.
@@ -271,5 +293,6 @@ BOOL CGraveyardPage::OnKillActive()
 // 0x00407250
 void CGraveyardPage::OnListItemChanged(NMHDR* pNMHDR, LRESULT* pResult)
 {
-    *pResult = 0;
+    if (pResult != NULL)
+        *pResult = 0;
 }

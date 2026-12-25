@@ -51,10 +51,8 @@ static const UINT IDS_FIRST_LIFE_STAGE = 0x1901;  // "Baby" .. 0x1907 "Senile"
 static const int kLifeStages = 7;
 
 // CBaseSheet::GetDirectory
-static const int kAppletDataDirectory = 3;
 static const int kHistoryDirectory = 6;
 
-static const char kSpriteFileName[] = "StatSprites.s16";  // in the Applet Data directory
 static const char kGameLogName[] = "GameLog";             // in the History directory
 static const int kLineLength = 128;                       // GameLog lines and their fields
 static const char kDateFormat[] = "%d-%B-%y";
@@ -130,13 +128,11 @@ const AFX_MSGMAP* CLifeSpanPage::GetMessageMap() const
 // CKitException is shown.
 BOOL CLifeSpanPage::OnInitDialog()
 {
-    CString directory;
     CString heading;
     CBasePage::OnInitDialog();
     try {
         SetBackground(m_sheet->m_background.hBitmap);
-        directory = m_sheet->GetDirectory(kAppletDataDirectory);
-        m_sprites.Load(directory + kSpriteFileName);  // ORIGINAL QUIRK: loaded and never drawn by this page
+        // FIXED (was ORIGINAL QUIRK): skipped loading unused StatSprites.s16 (never drawn by this page).
         m_log.SetDirectory(m_sheet->GetDirectory(kHistoryDirectory));
         heading.LoadString(IDS_DATE);
         m_list.InsertColumn(kDateColumn, heading, LVCFMT_LEFT, kDateWidth, kDateColumn);
@@ -157,30 +153,35 @@ BOOL CLifeSpanPage::OnInitDialog()
 // (nothing while the page has no window). Any MFC exception is reported.
 void CLifeSpanPage::Update()
 {
-    CCreatureRegister creature;
     CString monikerText;
     if (m_hWnd == NULL)
         return;
 
     try {
-        // ORIGINAL BUG: only ShowEvents clears the list, so without an owner or a register the previous creature's
-        // events stay listed
+        // FIXED (was ORIGINAL BUG): always clear the list first so stale events do not remain when no owner or register exists.
+        m_list.DeleteAllItems();
         if (m_sheet->m_hasOwner) {
             m_sheet->GetCreatureMoniker(monikerText);
+            if (monikerText.GetLength() < 4)
+                return;
             // the four characters, the first in the lowest byte (as CGameLog::MonikerString writes them)
-            // ORIGINAL QUIRK: the characters are sign-extended chars, so one above 0x7f sets every higher byte
-            DWORD moniker = (DWORD)monikerText[3];
-            moniker = moniker << 8 | (DWORD)monikerText[2];
-            moniker = moniker << 8 | (DWORD)monikerText[1];
-            moniker = moniker << 8 | (DWORD)monikerText[0];
+            // FIXED (was ORIGINAL QUIRK): cast chars to BYTE to avoid sign-extension.
+            DWORD moniker = (DWORD)(BYTE)monikerText[3];
+            moniker = (moniker << 8) | (DWORD)(BYTE)monikerText[2];
+            moniker = (moniker << 8) | (DWORD)(BYTE)monikerText[1];
+            moniker = (moniker << 8) | (DWORD)(BYTE)monikerText[0];
             if (!m_log.Exists(moniker))
                 return;
-            m_log.Load(moniker, &creature);  // ORIGINAL QUIRK: the register is read and never used
+            // FIXED (was ORIGINAL QUIRK): removed unused CCreatureRegister read.
             ShowEvents(moniker);
         }
     }
+    catch (CKitException e) {
+        e.Show();
+    }
     catch (CException* e) {
-        e->ReportError();  // ORIGINAL BUG: the exception is never deleted (no e->Delete()): it leaks
+        e->ReportError();
+        e->Delete();  // FIXED (was ORIGINAL BUG): delete the MFC exception so it does not leak.
     }
 }
 
@@ -215,7 +216,7 @@ void CLifeSpanPage::ShowEvents(DWORD moniker)
 
         ReadReplyField(&cursor, field, sizeof field);
         const char* argument = field + 1;
-        switch (tolower(field[0])) {
+        switch (tolower((unsigned char)field[0])) {
         case 'a': {
             int stage = atoi(argument);
             details.LoadString(IDS_NEW_LIFE_STAGE);

@@ -1,21 +1,17 @@
-# Creatures 2 — Community Update Pack (Windows 95 / Windows 98 / Windows 2000)
-
+# Creatures 2 — Community Update Pack
 ![Creatures 2 title screen](docs/title.png)
 
-A standalone bug-fix, hardening, and official content **Update Pack for *Creatures 2* (1998)** targeting authentic **Windows 95, Windows 98, and Windows 2000** systems. Rebuilt from the reconstructed C++/MFC 4.2 source code of all 15 executables and paired with audited, bug-fixed official patches, genomes, world scripts, COB agents, and a zero-dependency native Win95/98/2000 GUI installer.
-
-Based on upstream [AdamColquhoun/Creatures-2-Decompilation](https://github.com/AdamColquhoun/Creatures-2-Decompilation).
+A standalone bug-fix, hardening, and official content **Update Pack for *Creatures 2* (1998)**.
 
 ---
 
-## Developer Changelog
+## Changelog
 
 ### Build & Platform Compatibility
 - **Target OS:** Strict **Windows 95, Windows 98, and Windows 2000** compatibility across all 15 executables and the standalone installer (PE Subsystem `4.0` / `WINDOWS_GUI`, zero Win98+/NT+/XP+ API imports, binary-compatible MFC 4.2 / VC6 object layout with `layout_check.h` preserved).
 - **Standalone Win95/98/2000 Installer ([installer/](installer/), [tools/build_installer.py](tools/build_installer.py)):** Self-contained single-file GUI Setup (`dist/Creatures2_Community_Update_Pack_Setup.exe`, ~11.7 MB) compiled with `-nostdlib` (zero `MSVCRT.DLL` dependency — imports only 61 Windows 95 RTM core DLL functions). Includes registry auto-detection of `Main Directory`, Win95 `SHBrowseForFolderA`, per-component checkboxes, raw RFC 1951 DEFLATE decompression with per-file IEEE CRC32 verification, automatic backups to `Backup\`, CRLF `UpdatePack_Changelog.txt`, and unattended CLI mode (`/S /D=C:\Path\To\Creatures 2`).
 - **Resource Linking:** All 15 executables link directly against original retail `.rsrc` resources extracted from a legal *Creatures 2* installation (`-DC2_ORIGINAL_DIR`).
 - **Build Cleanliness:** Compiles and links with 0 errors and 0 warnings across both Clang (`clang-msvc-i686` + `lld-link`) and MinGW targets.
-- **No-CD Patch:** Removed CD-ROM volume/media verification checks from both `Creatures2.exe` and `Launcher.exe`.
 - **Developer Mode Enabled by Default:** Set `m_privilege = 1` by default in `Creatures2.exe` so developer menus, CAOS/diagnostic tools, and expression/gait debug commands are active out of the box (can still be turned off by setting registry value `"Privileges"` to `"Off"` or `"0"`).
 
 ---
@@ -95,47 +91,6 @@ Audited all 32 English/add-on `.cob` files (19 add-on/extra COBs + `Cheese.cob` 
 - **`bony.cob` (Bony Grendels):** Added `rscr` (`scrx 4 2 0 200`) for clean uninstall.
 - **`Puffer Fish.cob` (`addons/official_updates/Objects/`, bundled from `Extra/`):** Fixed `mulv var0 10` -> `addv var0 10` spawn typo (2nd fish no longer spawns out of water at `x = 6860`); gave each fish its own `2 1 60` water-sensor dummy; fixed `subr expa`/`cont` direction checks (`ov00 eq 0` -> `ov50 lt 0`) so left-facing animations play; added `rtar`/`xist ov05` guards; updated `rscr` to release carried creatures and unregister `scrx 2 20 13 9`.
 
----
-
-## The 15 Executables
-
-| Folder | Executable | What it is |
-|---|---|---|
-| `game/` | `Creatures2.exe` | Main engine (v1.0.38 + 462 fixes + no-CD + Dev Mode + built-in genome upgrade) |
-| `kits/launcher/` | `Launcher.exe` | Splash screen and World Switcher (no-CD) |
-| `kits/emergency/` | `Emergency.exe` | World backup & recovery tool |
-| `kits/hatchery/` | `Hatchery.exe` | Egg hatchery (with AdvHatchery v1.1 hover description overlay) |
-| `kits/nornverter/` | `NornVerter.exe` | Creatures 1 → Creatures 2 converter |
-| `kits/breederskit/` | `BreedersKit.exe` | Breeding and reproduction |
-| `kits/chronicles/` | `ChroniclesKit.exe` | Creature diary and history |
-| `kits/ecologykit/` | `EcologyKit.exe` | Weather, plants, disasters |
-| `kits/graveyardkit/` | `GraveyardKit.exe` | Dead creatures and epitaphs |
-| `kits/healthkit/` | `HealthKit.exe` | Drives, fitness, medicines |
-| `kits/injectorkit/` | `InjectorKit.exe` | COB agent injector |
-| `kits/neurosciencekit/` | `NeuroscienceKit.exe` | Brain layout and activity |
-| `kits/observation/` | `ObservationKit.exe` | Watch creatures, set alarms |
-| `kits/ownerkit/` | `OwnerKit.exe` | Certificates, family tree, photos |
-| `kits/sciencekit/` | `ScienceKit.exe` | Biochemistry, genetics, syringe |
-
----
-
-## Building & Installing
-
-You need a legal copy of *Creatures 2* (its original `.exe` resources are extracted at link time via `C2_ORIGINAL_DIR`; see [docs/BUILDING.md](docs/BUILDING.md)):
-
-```sh
-# Configure & build all 15 executables (Clang Microsoft ABI + lld-link)
-cmake -S . -B build-clang -DCMAKE_TOOLCHAIN_FILE=toolchain/clang-msvc-i686.cmake -DC2_ORIGINAL_DIR=/path/to/Creatures2
-cmake --build build-clang -j
-
-# Build the self-contained Windows 95 / Windows 98 / Windows 2000 Setup EXE
-# Output: dist/Creatures2_Community_Update_Pack_Setup.exe
-cmake --build build-clang --target build_installer
-
-# Or install directly into C2_ORIGINAL_DIR via CMake
-cmake --build build-clang --target install_update_pack
-```
-
 ### Installing on Windows 95 / Windows 98 / Windows 2000
 - **Recommended (GUI Installer):** Copy `dist/Creatures2_Community_Update_Pack_Setup.exe` to your Windows 95, Windows 98, or Windows 2000 machine and double-click it. It auto-detects your *Creatures 2* folder from the registry, lets you choose components, backs up original executables and superseded eggs/COBs to `Backup\`, and verifies every extracted file with CRC32.
 - **Unattended / Silent Install:** `Creatures2_Community_Update_Pack_Setup.exe /S /D=C:\Program Files\Creatures 2`
@@ -145,7 +100,3 @@ cmake --build build-clang --target install_update_pack
 Both installers automatically back up original executables, superseded `52`/`54`-series starter eggs, and obsolete `Objects\Cage Swing.cob` into `Backup\`.
 
 ---
-
-## Licence & Attribution
-
-This is an unofficial, non-commercial preservation and bug-fix update pack, not affiliated with or endorsed by the rights holders of *Creatures 2*. Upstream decompilation work is by [Adam Colquhoun](https://github.com/AdamColquhoun/Creatures-2-Decompilation) under the [MIT licence](LICENSE). *Creatures 2*, its artwork, official patches, Life Kits, and Bony Grendels belong to their respective rights holders.

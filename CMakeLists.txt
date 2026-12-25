@@ -1,7 +1,7 @@
 # Creatures 2 (1998) reconstructed source: build definition.
 #
-# Builds one static library per program from every translation unit in <program>/src (game/ and kits/<kit>/). With the reference (clang)
-# toolchain it also links each library into its executable; see docs/BUILDING.md.
+# Builds one static library per program from every translation unit in <program>/src (game/ and kits/<kit>/). With the clang
+# toolchain it also links each library into its Windows 95/98/2000 executable.
 #
 #   cmake -S . -B build-clang -DCMAKE_TOOLCHAIN_FILE=toolchain/clang-msvc-i686.cmake   (reference build)
 #   cmake -S . -B build-mingw -DCMAKE_TOOLCHAIN_FILE=toolchain/mingw-i686.cmake        (GCC build)
@@ -30,7 +30,7 @@ set(CMAKE_CXX_EXTENSIONS ON)
 # -O1, as checked: optimisation does not change behaviour, but -O1 keeps code shapes comparable.
 set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O1 -g")
 
-# Warnings that the reconstruction triggers on purpose, everywhere. Each is explained in docs/BUILDING.md.
+# Warnings suppressed for legacy MFC 4.2 / VC6 code compatibility.
 set(C2_QUIET_WARNINGS
     -Wno-invalid-offsetof          # layout_check.h checks MFC-style class layouts with offsetof
     -Wno-macro-redefined           # mfc_app.h repeats a few Win32 flags with the same values
@@ -122,7 +122,7 @@ function(c2_link_program folder path exe mfc_version)
     foreach(lib ${C2_WINDOWS_LIBS})
         list(APPEND winlibs ${C2_MINGW_LIB}/lib${lib}.a)
     endforeach()
-    # <folder>/link/link_aliases.txt: /alternatename options for the names in docs/link-gaps.md; '#' lines are comments,
+    # <folder>/link/link_aliases.txt: /alternatename linker options; '#' lines are comments,
     # which lld-link's response files do not allow, so the options are copied to one in the build directory
     set(link_options)
     set(link_rsp)

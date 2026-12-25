@@ -61,7 +61,7 @@ static const char* kSupersededEggs[] = {
 };
 
 static const char* kCompLabels[C2COMP_COUNT] = {
-    "Rebuilt & Fixed Executables (15 programs: v1.0.38, 462 fixes, No-CD, Dev Mode)",
+    "Rebuilt & Fixed Executables (15 programs: v1.0.38, 462 fixes, Dev Mode)",
     "Official 1.0.38 World, Fixed Base Genomes & Puffer Fish COB",
     "Life Kit #1 (Golden Desert Norns, Female Sprites, 8 Fixed COBs, Help)",
     "Life Kit #2 (Creation & Diversity Packs, Frog Norns, 9 Fixed COBs, Help)",
